@@ -1,0 +1,19 @@
+{
+  "type": "record",
+  "name": "CancelExecution",
+  "namespace": "com.xogtatech.raaga.v1",
+  "doc": "Idempotent request for the owning Agent to cancel a dispatched execution.",
+  "fields": [
+    {"name": "command_id", "type": "string"},
+    {"name": "target_message_id", "type": "string"},
+    {"name": "tenant_id", "type": "string"},
+    {"name": "project_id", "type": "string"},
+    {"name": "target_agent_id", "type": "string"},
+    {"name": "job_id", "type": "string"},
+    {"name": "run_id", "type": "string"},
+    {"name": "requested_by", "type": "string"},
+    {"name": "requested_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "reason", "type": ["null", "string"], "default": null},
+    {"name": "schema_version", "type": "string", "default": "1.0.0"}
+  ]
+}

@@ -1,0 +1,221 @@
+# Raaga
+
+Controlled multi-Airflow central orchestration engine — orchestration without a DAG per job.
+
+## Licensing
+
+Raaga is proprietary software and is not distributed under an open-source
+license. All rights are reserved by XogtaTech. See [LICENSE](LICENSE) for the
+current terms. Third-party dependencies retain their respective licenses.
+
+## Shape
+- **master/** — on-prem trusted control plane: authoring UI backend, global scheduler, dispatcher, registry, outcome consumer.
+- **agent/** — distributed Child / scheduler agents: consume work over Kafka, run the ONE generic DAG, launch typed runtimes via drivers, report outcomes.
+- **schemas/** — source-of-truth ③/④ message contracts (standard envelope + extra_attributes tail).
+- **libs/** — shared core, kafka, identity (② chain), storage, calendar, secrets.
+- **ui/** — ⑤ scheduling UI (Tidal/Control-M/Autosys-like).
+- **runtime_images/** — Raaga-provided local runtime images.
+- **deploy/** — Helm charts + per-cloud overlays (onprem/aks/gke/eks) + terraform + Kafka + external-secrets.
+- **migration/** — Autosys / Control-M / Tidal importers. AutoSys: real-dump
+	tolerant (comment banners, insert_machine blocks, split job_type lines,
+	box containers as no-op markers with STARTED edges to children, word
+	operators, minute-threshold alarms). Control-M: Command/Script/
+	EmbeddedScript jobs (both field spellings), Defaults.Job scoping,
+	SubFolder nesting, Type:Flow sequences as SUCCESS edges, Automation-API If
+	blocks (Mail → NOTIFY, corrective Run → FORCE_DOWNSTREAM), MonthDays +
+	WeekDays compiled into exact cron. Tidal JSON plus the documented TES servlet XML (the format Tidal's own
+	REST API and Transporter speak — job elements, repeat-interval crons,
+	duration timeouts, concurrency; dependencies/calendars live in separate
+	Tidal objects). Semantics without exact
+	Raaga equivalents are rejected explicitly, never approximated silently.
+	Validated against public corpora: an 82-job real-world JIL and BMC's
+	official automation-api-quickstart samples.
+
+## Key invariants
+- Master/Child communication = Kafka by default (real-time bus), with an
+  explicit opt-in PostgreSQL transport (`RAAGA_TRANSPORT=postgres`) running the
+  identical MessageBus contract for mature workspaces without Kafka
+  ([ADR 0002](docs/adr/0002-postgres-transport-fallback-and-shared-agent-journal.md)).
+  PostgreSQL may persist Master control-plane state and Airflow metadata, but is
+  never an implicit comms bus.
+- One generic, attribute-driven DAG. New standard field = update it once; new extra_attributes key = zero DAG change.
+- Runtime job = runtime_type (what) x Target Environment (where: k8s_cluster | dedicated cloud project). Agent->environment is 1:N.
+- Master safely on-prem; children/agents distributed across on-prem/AKS/GKE/EKS.
+
+See docs/ and the "Raaga" project design docs for the full rationale.
+The [implemented architecture and gap register](docs/architecture.md) shows the
+current runtime topology and production-readiness gaps.
+
+## Implemented foundation
+
+The first executable vertical slice is available:
+
+- Versioned Avro contracts for `work.dispatch`, `outcome.progress`, and
+	`outcome.final`, with full-transitive registry policy.
+- Python domain models and Avro codecs that preserve `extra_attributes` as
+	opaque bytes.
+- Kafka-shaped transport boundary with deterministic tenant/project topics and
+	an in-memory at-least-once adapter for local tests, plus a production
+	`confluent-kafka` adapter with idempotent publishing and manual commits.
+- Target Environment registry, scoped identity resolution, Master dispatcher,
+	Agent work consumer, local runtime driver, outcome reporter, and Master
+	outcome consumer.
+- SQLite-backed reference environment/job registry with optimistic versions, persistent
+	agent bindings and delegation grants, environment/dependency references, and
+	dependency-cycle rejection.
+- A PostgreSQL-backed environment/job registry validated against PostgreSQL 17;
+	production API and daemon wiring plus the remaining state stores are pending.
+- Pluggable workload-identity lease interfaces for IRSA, GKE/Azure workload
+	identity, Vault, and SPIFFE. Job-level identity overrides require an explicit
+	environment grant.
+- Progress/final correlation and downstream signal collection.
+- Project-scoped governance storage and APIs for OpenLineage 2.0.2 run events,
+	with idempotent append, run/job queries, arbitrary facet preservation, and
+	shared SQLite/PostgreSQL persistence.
+- Opt-in governance handoff for ETL, parq, and Artio producers. Local executions
+	materialize a private canonical context, collect schema `1.1.0` evidence, and
+	place bundles up to 512 KiB in the final outcome. Larger or managed-runtime
+	bundles use credential-free durable URIs through injected publisher/resolver
+	adapters. Evidence is signed over canonical JSON with Ed25519 and verified
+	against the trusted key bound to the outcome source. Master enforces the
+	outcome correlation root and imports artifacts, dataset versions, evidence
+	events, and OpenLineage events idempotently before acknowledging the outcome.
+	Malformed governance evidence is quarantined without blocking later outcomes.
+- A single generic DAG interpreter that maps every standard dispatch field into
+	an immutable execution plan, selects drivers by `runtime_type`, and forwards
+	opaque job attributes byte-for-byte.
+- Shared named business calendars with holiday/override rules and positive or
+	negative nth-business-day resolution for Master-side time triggers.
+- Master-side evaluation for calendar/cron time triggers, cross-project and
+	named-signal dependencies, events, global resources/concurrency, and start/SLA
+	guards, with local file-watch details forwarded to agents.
+- Agent-side arrival/modify/delete file watches with size, stability, and timeout
+	rules, plus local resource leases that block execution without acknowledging
+	the Kafka work record.
+- Resumable managed-service execution within a live Agent process across
+	Databricks, Lambda, Dataflow, Cloud Functions, EMR, Dataproc, Glue, Azure
+	Synapse, and Azure Functions, with stable run correlation, driver cancellation,
+	and terminal acknowledgement. Managed clients are constructed from chart
+	values (`RAAGA_MANAGED_RUNTIMES`, optional `raaga[aws|gcp|azure]` SDK extras),
+	retry transient provider faults with capped exponential backoff (client
+	errors fail fast), paginate reconciliation scans, and persist synchronous
+	invocation results durably so agent restarts still deliver terminal
+	outcomes. Live provider-API validation remains deployment-owned.
+- Local executions stream stdout/stderr to per-run log files while running,
+	cap in-memory capture at 1 MiB per stream, kill whole process groups on
+	timeout, and refuse container runtimes without an explicit command.
+- The scheduler jumps cron triggers directly between matching minutes,
+	evaluates jobs in priority order, escalates `must_complete_by` breaches of
+	active work through the notification outbox exactly once per deadline, and
+	is load-tested at 10,000 schedules with concurrent-leader contention drills.
+- Agent Helm deployment pinned to the official Airflow `1.22.0` chart with
+	KubernetesExecutor, triggerer, external metadata Postgres, one mounted generic
+	DAG, and a hardened Kafka consumer pod.
+- Provider-neutral Airflow task specifications mapping local plans to
+	KubernetesPodOperator settings and managed-service plans to deferrable provider
+	operators without importing Airflow into shared orchestration libraries.
+	- Executable Agent process bootstrap with validated environment configuration,
+	  secure Kafka/TLS wiring, continuous polling, and graceful SIGTERM/SIGINT
+	  shutdown for Kubernetes operation.
+
+## Local development
+
+Requires Python 3.9 or newer.
+
+From the source-only delivery root, use the bootstrap so the bundled governance
+bindings are installed before Raaga's exact `1.1.0` dependency is resolved:
+
+```bash
+./bootstrap-python.sh raaga
+raaga/.venv/bin/python -m pytest raaga/tests
+```
+
+For a manual install, install the bundled package first:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install --upgrade pip setuptools
+.venv/bin/python -m pip install -e ../xogtatech-platform-shared/governance-contract/generated/python
+.venv/bin/python -m pip install -e '.[dev]'
+.venv/bin/pytest
+```
+
+Install the optional native Kafka client when connecting to a broker:
+
+```bash
+.venv/bin/python -m pip install -e '.[kafka]'
+```
+
+Production clients require `SASL_SSL`, SCRAM credentials, a trusted CA, and
+mounted client certificate/key paths. Broker credentials and private keys are
+never read from repository configuration.
+
+The Strimzi chart in `deploy/helm/kafka` provisions an on-prem KRaft cluster,
+durable topics, and literal per-project ACLs. Render the included example with:
+
+```bash
+helm lint deploy/helm/kafka -f deploy/helm/kafka/values.example.yaml
+helm template raaga-kafka deploy/helm/kafka \
+	--namespace raaga-kafka \
+	-f deploy/helm/kafka/values.example.yaml
+```
+
+The integration test in `tests/integration/test_local_orchestration.py` runs the
+whole implemented flow without external infrastructure. For Kubernetes chart
+and API validation, run `sh ci/smoke-kind.sh`; it always runs that flow and can
+create a disposable two-node kind cluster when `RAAGA_RUN_KIND_SMOKE=1`.
+SQLite remains the local/reference backend. PostgreSQL registry integration is
+tested against a real PostgreSQL service in CI, as is the optional PostgreSQL
+transport bus (`RAAGA_TEST_POSTGRES_DSN` gates those suites). In postgres
+transport mode agents may run multiple replicas against the shared execution
+journal ([ADR 0002](docs/adr/0002-postgres-transport-fallback-and-shared-agent-journal.md));
+Kafka mode remains single-replica per agent. The kind preflight builds the
+Master and Agent images locally, loads them onto both nodes, installs the
+Strimzi operator, and waits for the Kafka cluster; the remaining installed
+define-to-outcome assertion is tracked as G9 in `docs/architecture.md`.
+
+## Manual governance handoff
+
+Governance is disabled unless dispatch `extra_attributes` is a JSON object with
+a `raaga_governance` object. The required fields are `dataset_id`,
+`identity_audit_handle`, `component_version`, and `definition_version`.
+`retention_class`, `classification`, `causation_id`, and `trace_id` are
+optional. Remote executions additionally require credential-free absolute
+`context_uri` and `evidence_uri` values.
+
+Local jobs receive `--raaga-context <path> --evidence-out <path>` by default;
+the option names may be overridden with `context_argument` and
+`evidence_argument`. Managed clients pass a versioned URI descriptor through
+their native payload or argument surface. Runtime wrappers are responsible for
+writing context and a signed `{bundle, attestation}` envelope at the declared
+evidence URI. The canonical evidence `correlation_id` is the dispatch message
+ID, which is also the final outcome envelope correlation ID.
+
+Applications using URI transport must inject an adapter with
+`publish_json(path, uri)` into `AgentApplication` and an adapter with
+`read_json(uri)` into `OutcomeConsumerApplication`. These adapters own cloud
+SDK selection and workload credentials; credentials must not be embedded in
+the governance URIs or dispatch metadata.
+
+Governed evidence fails closed unless signing is configured. The Agent reads an
+Ed25519 private PEM from `RAAGA_GOVERNANCE_SIGNING_KEY`; its
+`RAAGA_GOVERNANCE_SIGNING_KEY_ID` defaults to `RAAGA_AGENT_ID`. The Master reads
+`RAAGA_GOVERNANCE_VERIFICATION_KEYS` as a JSON object mapping key IDs to mounted
+public PEM paths. By default an outcome source must equal its attestation key
+ID; rotations can use `RAAGA_GOVERNANCE_SOURCE_KEYS`, a JSON object mapping
+source IDs to trusted key IDs. Private key bytes never enter Kafka metadata.
+
+Inline and URI bundles are verified before any governance write. Invalid
+schema, fields, tenant/project/run linkage, correlation, signature, or missing
+URI configuration raises a governance rejection and is sent to dead letters.
+Resolver and database operational failures retain the normal durable retry
+path. Local context, evidence, and spool directory are deleted after collection
+or failed reporting so governed executions do not accumulate temporary files.
+
+## Operator console
+
+The scheduling UI builds to static assets (`ui/dist`) and ships inside the
+Master image; set `master.api.console.enabled=true` (default) to serve it from
+the API process. Runtime configuration — API base, bus label, auth mode —
+comes from `/ui-config.js` at load time, so one image serves Kafka and
+PostgreSQL transports without rebuilding.

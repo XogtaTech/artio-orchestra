@@ -1,0 +1,35 @@
+agent:
+  id: finance-agent-a
+  tenantId: xogta
+  projectId: finance
+  serviceAccount:
+    create: true
+    name: raaga-agent
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::REPLACE_AWS_ACCOUNT_ID:role/REPLACE_AGENT_IRSA_ROLE
+  podLabels: {}
+  image:
+    repository: REPLACE_AWS_ACCOUNT_ID.dkr.ecr.REPLACE_AWS_REGION.amazonaws.com/raaga-agent
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  targetEnvironments:
+    - finance-eks
+
+kafka:
+  bootstrapServers: REPLACE_MSK_BOOTSTRAP_BROKERS
+  secretName: raaga-agent-kafka
+
+airflow:
+  postgresql:
+    enabled: false
+  data:
+    metadataSecretName: raaga-agent-airflow-metadata
+    resultBackendSecretName: raaga-agent-airflow-metadata
+    metadataConnection: null
+  workers:
+    kubernetes:
+      serviceAccount:
+        create: true
+        name: raaga-runtime
+        annotations:
+          eks.amazonaws.com/role-arn: arn:aws:iam::REPLACE_AWS_ACCOUNT_ID:role/REPLACE_RUNTIME_IRSA_ROLE

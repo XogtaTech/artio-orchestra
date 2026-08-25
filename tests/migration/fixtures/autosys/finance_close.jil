@@ -1,0 +1,34 @@
+# Representative AutoSys finance-close export.
+insert_job: daily_close
+job_type: b
+date_conditions: 1
+start_times: "06:00"
+days_of_week: mo,tu,we,th,fr
+
+insert_job: extract_ledger job_type: c
+command: /opt/jobs/extract-ledger.sh
+date_conditions: 0
+
+insert_job: load_rates job_type: c
+command: /opt/jobs/load-rates.sh
+date_conditions: 0
+
+insert_job: daily_ledger job_type: c
+description: "Daily ledger"
+command: /opt/jobs/ledger.sh --close
+date_conditions: 1
+start_times: "09:30,17:00"
+days_of_week: mo,tu,we,th,fr
+run_calendar: us_business_days
+condition: s(extract_ledger, 04.30) & d(load_rates)
+box_name: daily_close
+n_retrys: 3
+term_run_time: 45
+alarm_if_fail: 1
+
+insert_job: load_arrivals job_type: cmd
+command: /opt/jobs/load-arrivals.sh
+date_conditions: 0
+watch_file: /landing/ledger.ready
+watch_file_min_size: 128
+condition: f(daily_ledger) | f(load_rates)

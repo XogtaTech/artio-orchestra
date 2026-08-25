@@ -1,0 +1,39 @@
+groups:
+  - name: raaga-platform
+    rules:
+      - alert: RaagaWorkerStalled
+        expr: time() - raaga_worker_last_success_timestamp_seconds{worker=~"scheduler|outcome-consumer|notification-delivery"} > 120
+        for: 5m
+        labels:
+          severity: critical
+          service: raaga
+        annotations:
+          summary: Raaga worker is stalled
+          description: A Raaga worker has not completed a successful cycle for more than two minutes.
+      - alert: RaagaWorkerFailures
+        expr: increase(raaga_worker_failures_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: raaga
+        annotations:
+          summary: Raaga worker failures detected
+          description: One or more Raaga worker loops have failed recently.
+      - alert: RaagaRetentionFailures
+        expr: increase(raaga_retention_failures_total[24h]) > 0
+        for: 10m
+        labels:
+          severity: warning
+          service: raaga
+        annotations:
+          summary: Raaga retention cleanup failed
+          description: Retention cleanup requires operator investigation.
+      - alert: RaagaApiUnavailable
+        expr: up{job=~".*raaga.*"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          service: raaga
+        annotations:
+          summary: Raaga API is unavailable
+          description: Prometheus cannot scrape the Raaga API metrics endpoint.

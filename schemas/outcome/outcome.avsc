@@ -1,0 +1,29 @@
+{
+  "type": "record",
+  "name": "Outcome",
+  "namespace": "com.xogtatech.raaga.v1",
+  "doc": "Agent-to-master final or progress outcome. Envelope is registered as a schema reference.",
+  "fields": [
+    {"name": "envelope", "type": "com.xogtatech.raaga.v1.Envelope"},
+    {"name": "job_id", "type": "string"},
+    {"name": "run_id", "type": "string"},
+    {"name": "schedule_instance_id", "type": "string", "default": ""},
+    {"name": "attempt_id", "type": "string", "default": ""},
+    {"name": "attempt_number", "type": "int", "default": 0},
+    {"name": "parent_attempt_id", "type": ["null", "string"], "default": null},
+    {
+      "name": "status",
+      "type": {"type": "enum", "name": "OutcomeStatus", "symbols": ["SUCCESS", "FAILED", "RUNNING", "SKIPPED", "CANCELLED"]}
+    },
+    {"name": "started_at", "type": ["null", {"type": "long", "logicalType": "timestamp-millis"}], "default": null},
+    {"name": "ended_at", "type": ["null", {"type": "long", "logicalType": "timestamp-millis"}], "default": null},
+    {"name": "duration_ms", "type": ["null", "long"], "default": null},
+    {"name": "exit_code", "type": ["null", "int"], "default": null},
+    {"name": "error", "type": ["null", "string"], "default": null},
+    {"name": "metrics", "type": {"type": "map", "values": "double"}, "default": {}},
+    {"name": "outputs", "type": {"type": "map", "values": "string"}, "default": {}},
+    {"name": "artifact_refs", "type": {"type": "array", "items": "string"}, "default": []},
+    {"name": "produced_datasets", "type": {"type": "array", "items": "string"}, "default": []},
+    {"name": "downstream_signals", "type": {"type": "array", "items": "string"}, "default": []}
+  ]
+}

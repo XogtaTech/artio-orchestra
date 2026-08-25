@@ -1,0 +1,111 @@
+agent:
+  id: finance-agent-a
+  tenantId: xogta
+  projectId: finance
+  childAirflowRef: finance-child
+  heartbeatSeconds: 30
+  consumerRetry:
+    maxAttempts: 5
+    baseBackoffSeconds: 2
+    maxBackoffSeconds: 300
+  airflowVersion: "3.2.2"
+  genericDagVersion: "1.0.0"
+  health:
+    workerMaxAgeSeconds: 120
+  networkPolicy:
+    ingressEnabled: true
+    egressEnabled: false
+    egressRules: []
+  serviceAccount:
+    create: true
+    name: ""
+    annotations: {}
+  podLabels: {}
+  image:
+    repository: ghcr.io/xogtatech/raaga-agent
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  replicas: 1
+  state:
+    existingClaim: ""
+    storageClassName: ""
+    size: 1Gi
+  # Managed runtimes this agent may launch. Only the AWS aliases (lambda,
+  # glue, emr) are constructible from chart values alone; they require the
+  # agent image to include the AWS SDK extra (pip install 'raaga[aws]').
+  managedRuntimes: []
+  logs:
+    # Stream job stdout/stderr to per-run files under the state volume.
+    # Files follow the state claim lifecycle; size the claim accordingly.
+    enabled: false
+    path: /var/lib/raaga/logs
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  targetEnvironments: []
+
+# Master/Child transport: kafka (default) or postgres. The postgres bus runs
+# the same MessageBus contract over a durable database for mature workspaces
+# that operate PostgreSQL but not Kafka.
+transport: kafka
+
+bus:
+  postgres:
+    secretName: raaga-bus-database
+    secretKey: dsn
+    # How long a claimed-but-unacknowledged record stays exclusive before
+    # another replica may reclaim it; also the failover detection window.
+    leaseSeconds: 300
+
+kafka:
+  bootstrapServers: kafka.raaga.internal:9094
+  secretName: raaga-agent-kafka
+
+airflow:
+  # Child Airflow is installed by default; set false to deploy only the Raaga
+  # agent consumer (used by the kind smoke, which asserts the Kafka path).
+  enabled: true
+  executor: KubernetesExecutor
+  triggerer:
+    enabled: true
+    replicas: 1
+    persistence:
+      enabled: false
+  postgresql:
+    enabled: false
+  data:
+    metadataConnection:
+      user: airflow
+      pass: ""
+      protocol: postgresql
+      host: postgres.example.internal
+      port: 5432
+      db: airflow_agent
+      sslmode: require
+  dags:
+    persistence:
+      enabled: false
+  scheduler:
+    extraVolumes:
+      - name: raaga-generic-dag
+        configMap:
+          name: raaga-generic-dag
+    extraVolumeMounts:
+      - name: raaga-generic-dag
+        mountPath: /opt/airflow/dags/raaga_generic.py
+        subPath: raaga_generic.py
+        readOnly: true
+  workers:
+    extraVolumes:
+      - name: raaga-generic-dag
+        configMap:
+          name: raaga-generic-dag
+    extraVolumeMounts:
+      - name: raaga-generic-dag
+        mountPath: /opt/airflow/dags/raaga_generic.py
+        subPath: raaga_generic.py
+        readOnly: true

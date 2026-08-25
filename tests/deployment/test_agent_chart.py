@@ -1,0 +1,180 @@
+import ast
+import json
+from pathlib import Path
+
+
+REPOSITORY_ROOT = Path(__file__).parents[2]
+CHART_ROOT = REPOSITORY_ROOT / "deploy/helm/agent"
+
+
+def read(relative_path: str) -> str:
+    return (CHART_ROOT / relative_path).read_text(encoding="utf-8")
+
+
+def test_chart_pins_official_airflow_dependency() -> None:
+    chart = read("Chart.yaml")
+    lock = read("Chart.lock")
+
+    assert "name: airflow" in chart
+    assert "version: 1.22.0" in chart
+    assert "repository: https://airflow.apache.org" in chart
+    assert "version: 1.22.0" in lock
+
+
+def test_airflow_uses_kubernetes_executor_triggerer_and_external_postgres() -> None:
+    values = read("values.yaml")
+
+    assert "executor: KubernetesExecutor" in values
+    assert "triggerer:\n    enabled: true" in values
+    assert "postgresql:\n    enabled: false" in values
+    assert "sslmode: require" in values
+    assert "mountPath: /opt/airflow/dags/raaga_generic.py" in values
+
+
+def test_agent_consumer_is_hardened_and_uses_secret_reference() -> None:
+    deployment = read("templates/agent-deployment.yaml")
+
+    assert "automountServiceAccountToken: false" in deployment
+    assert "runAsNonRoot: true" in deployment
+    assert "allowPrivilegeEscalation: false" in deployment
+    assert 'drop: ["ALL"]' in deployment
+    assert "readOnlyRootFilesystem: true" in deployment
+    assert "secretRef:" in deployment
+    assert "mountPath: /var/run/raaga/kafka" in deployment
+    assert "mountPath: /var/run/raaga/runtime-credentials" in deployment
+    assert "name: runtime-credentials" in deployment
+    assert "medium: Memory" in deployment
+    assert "sizeLimit: 16Mi" in deployment
+    assert "RAAGA_KAFKA_SSL_CA_LOCATION" in deployment
+    assert "RAAGA_REPOSITORY_ROOT" in deployment
+    assert "RAAGA_STATE_DATABASE" in deployment
+    assert "RAAGA_CONSUMER_RETRY_MAX_ATTEMPTS" in deployment
+    assert "RAAGA_CONSUMER_RETRY_BASE_SECONDS" in deployment
+    assert "RAAGA_CONSUMER_RETRY_MAX_SECONDS" in deployment
+    assert "mountPath: /var/lib/raaga" in deployment
+    assert "kind: PersistentVolumeClaim" in deployment
+    for forbidden in ("sasl.password", "private-key", "password:"):
+        assert forbidden not in deployment.lower()
+
+
+def test_agent_has_heartbeat_based_health_probes() -> None:
+    deployment = read("templates/agent-deployment.yaml")
+    schema = json.loads(read("values.schema.json"))
+
+    assert deployment.count("raaga_core.health") == 2
+    assert "health" in schema["properties"]["agent"]["required"]
+    assert schema["properties"]["agent"]["properties"]["health"]["properties"][
+        "workerMaxAgeSeconds"
+    ]["exclusiveMinimum"] == 0
+
+
+def test_agent_network_policy_denies_ingress_and_requires_explicit_egress() -> None:
+    policy = read("templates/network-policy.yaml")
+    values = read("values.yaml")
+    schema = json.loads(read("values.schema.json"))
+
+    assert "name: {{ include \"raaga-agent.name\" . }}-deny-ingress" in policy
+    assert "ingress: []" in policy
+    assert "kubernetes.io/metadata.name: kube-system" in policy
+    assert "cidr: {{ .cidr | quote }}" in policy
+    assert "ingressEnabled: true" in values
+    assert "egressEnabled: false" in values
+    network = schema["properties"]["agent"]["properties"]["networkPolicy"]
+    assert network["allOf"][0]["then"]["properties"]["egressRules"]["minItems"] == 1
+
+
+def test_single_generic_dag_is_unscheduled_and_parameterized() -> None:
+    source = read("files/dags/raaga_generic.py")
+    tree = ast.parse(source)
+
+    dag_calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "DAG"
+    ]
+    assert len(dag_calls) == 1
+    assert 'dag_id="raaga_generic"' in source
+    assert "schedule=None" in source
+    assert 'params={"dispatch": {}}' in source
+    assert "extra_attributes_base64" in source
+
+
+def test_values_schema_rejects_invalid_identity_shapes() -> None:
+    schema = json.loads(read("values.schema.json"))
+
+    replicas = schema["properties"]["agent"]["properties"]["replicas"]
+    assert replicas["minimum"] == 1
+    document_rules = schema["allOf"]
+    kafka_rule = next(
+        rule
+        for rule in document_rules
+        if rule["if"]["properties"].get("transport") == {"const": "kafka"}
+    )
+    assert kafka_rule["then"]["properties"]["agent"]["properties"]["replicas"] == {
+        "const": 1
+    }
+    assert "state" in schema["properties"]["agent"]["required"]
+    assert "consumerRetry" in schema["properties"]["agent"]["required"]
+    assert schema["definitions"]["id"]["pattern"].startswith("^")
+    assert schema["properties"]["agent"]["properties"]["serviceAccount"]["properties"][
+        "annotations"
+    ]["additionalProperties"]["type"] == "string"
+    assert schema["properties"]["agent"]["properties"]["podLabels"][
+        "additionalProperties"
+    ]["type"] == "string"
+    assert schema["properties"]["agent"]["properties"]["serviceAccount"]["allOf"][0][
+        "then"
+    ]["properties"]["name"]["minLength"] == 1
+
+
+def test_agent_supports_annotated_workload_identity_service_account() -> None:
+    service_account = read("templates/service-account.yaml")
+    deployment = read("templates/agent-deployment.yaml")
+
+    assert "kind: ServiceAccount" in service_account
+    assert ".Values.agent.serviceAccount.annotations" in service_account
+    assert "automountServiceAccountToken: false" in service_account
+    assert ".Values.agent.podLabels" in deployment
+    assert "serviceAccountName:" in deployment
+
+
+def test_managed_runtimes_and_log_streaming_render_conditionally() -> None:
+    values = read("values.yaml")
+    schema = json.loads(read("values.schema.json"))
+    agent_schema = schema["properties"]["agent"]["properties"]
+
+    assert "managedRuntimes: []" in values
+    assert "enabled: false" in values
+    assert "path: /var/lib/raaga/logs" in values
+    # Only bare-boto3-constructible runtimes may be enabled through values.
+    assert agent_schema["managedRuntimes"]["items"]["enum"] == [
+        "lambda",
+        "glue",
+        "emr",
+    ]
+    assert agent_schema["logs"]["properties"]["path"]["pattern"] == "^/"
+    assert "managedRuntimes" in schema["properties"]["agent"]["required"]
+    assert "logs" in schema["properties"]["agent"]["required"]
+
+    deployment = read("templates/agent-deployment.yaml")
+    assert "{{- if .Values.agent.managedRuntimes }}" in deployment
+    assert "RAAGA_MANAGED_RUNTIMES" in deployment
+    assert "{{- if .Values.agent.logs.enabled }}" in deployment
+    assert "RAAGA_AGENT_LOG_DIRECTORY" in deployment
+
+
+def test_postgres_transport_enables_multi_replica_and_shared_journal() -> None:
+    deployment = read("templates/agent-deployment.yaml")
+    values = read("values.yaml")
+
+    assert "RAAGA_TRANSPORT" in deployment
+    assert "RAAGA_BUS_DATABASE" in deployment
+    assert "{{- if eq .Values.transport \"postgres\" }}" in deployment
+    # Kafka-only plumbing is conditional in postgres mode.
+    assert "{{- if eq .Values.transport \"kafka\" }}" in deployment
+    # In postgres mode the journal is shared: per-pod state is ephemeral.
+    assert "# Durable agent state (execution journal) lives in PostgreSQL" in deployment
+    assert "transport: kafka" in values
+    assert "secretName: raaga-bus-database" in values

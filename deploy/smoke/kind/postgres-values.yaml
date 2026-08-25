@@ -1,0 +1,36 @@
+# Ephemeral single-writer PostgreSQL for the kind smoke.
+#
+# TLS is disabled here because the smoke asserts the Kafka-backed orchestration
+# path, not the database transport; production values keep `tls.enabled: true`
+# with a real server certificate. Backups and restore drills are deployment-owned
+# (G7) and would only slow the disposable cluster down.
+fullnameOverride: raaga-postgres
+
+postgres:
+  database: raaga
+  username: raaga
+  auth:
+    existingSecret: raaga-postgres-auth
+    passwordKey: password
+  tls:
+    enabled: false
+    existingSecret: raaga-postgres-tls
+    certKey: tls.crt
+    keyKey: tls.key
+    caKey: ca.crt
+  storage:
+    storageClassName: standard
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+  networkPolicy:
+    enabled: true
+  backup:
+    enabled: false
+  restoreTest:
+    enabled: false

@@ -1,0 +1,8 @@
+apiVersion: v2
+name: raaga-kafka
+description: On-premises Strimzi Kafka bus for the Raaga control plane
+type: application
+version: 0.1.0
+appVersion: "3.8.0"
+annotations:
+  artifacthub.io/containsSecurityUpdates: "false"

@@ -1,0 +1,66 @@
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaNodePool
+metadata:
+  name: {{ include "raaga-kafka.name" . }}-brokers
+  labels:
+    strimzi.io/cluster: {{ include "raaga-kafka.name" . }}
+    {{- include "raaga-kafka.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.kafka.replicas }}
+  roles:
+    - controller
+    - broker
+  storage:
+    type: persistent-claim
+    size: {{ .Values.kafka.storage.size }}
+    deleteClaim: false
+    {{- with .Values.kafka.storage.storageClass }}
+    class: {{ . }}
+    {{- end }}
+  resources:
+    {{- toYaml .Values.kafka.resources | nindent 4 }}
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: Kafka
+metadata:
+  name: {{ include "raaga-kafka.name" . }}
+  labels:
+    {{- include "raaga-kafka.labels" . | nindent 4 }}
+  annotations:
+    strimzi.io/node-pools: enabled
+    strimzi.io/kraft: enabled
+spec:
+  kafka:
+    version: {{ .Values.kafka.version | quote }}
+    metadataVersion: {{ .Values.kafka.metadataVersion | quote }}
+    listeners:
+      - name: internal
+        port: 9093
+        type: internal
+        tls: true
+        authentication:
+          type: scram-sha-512
+      {{- if .Values.kafka.external.enabled }}
+      - name: external
+        port: 9094
+        type: {{ .Values.kafka.external.type }}
+        tls: true
+        authentication:
+          type: scram-sha-512
+        configuration:
+          bootstrap:
+            alternativeNames:
+              - {{ .Values.kafka.external.bootstrapHost | quote }}
+      {{- end }}
+    authorization:
+      type: simple
+    config:
+      default.replication.factor: {{ .Values.topics.replicationFactor }}
+      min.insync.replicas: {{ sub .Values.topics.replicationFactor 1 }}
+      offsets.topic.replication.factor: {{ .Values.topics.replicationFactor }}
+      transaction.state.log.replication.factor: {{ .Values.topics.replicationFactor }}
+      transaction.state.log.min.isr: {{ sub .Values.topics.replicationFactor 1 }}
+      auto.create.topics.enable: false
+  entityOperator:
+    topicOperator: {}
+    userOperator: {}

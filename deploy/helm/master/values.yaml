@@ -1,0 +1,126 @@
+master:
+  tenantId: xogta
+  replicas: 1
+  storageBackend: sqlite
+  serviceAccount:
+    create: true
+    name: ""
+    annotations: {}
+  podLabels: {}
+  api:
+    port: 8080
+    heartbeatStaleSeconds: 90
+    console:
+      # Serve the operator console from the Master API pod. Authentication
+      # follows master.auth.mode: jwks/jwt deployments must inject a session
+      # token (window.__RAAGA_API_TOKEN__) via their identity proxy until the
+      # browser OIDC flow ships; header mode works out of the box.
+      enabled: true
+
+  auth:
+    mode: jwks
+    secretName: raaga-master-oidc
+    secretKey: hmac-secret
+    issuer: https://identity.example.com/
+    audience: raaga
+    jwksUrl: https://identity.example.com/.well-known/jwks.json
+    jwksCacheSeconds: 300
+  observability:
+    serviceMonitor:
+      enabled: false
+      interval: 30s
+      scrapeTimeout: 10s
+      labels: {}
+  registry:
+    postgres:
+      enabled: false
+      secretName: raaga-master-registry
+      secretKey: dsn
+  health:
+    workerMaxAgeSeconds: 120
+  consumerRetry:
+    maxAttempts: 5
+    baseBackoffSeconds: 2
+    maxBackoffSeconds: 300
+  networkPolicy:
+    ingressEnabled: true
+    apiIngressNamespaceSelector: {}
+    egressEnabled: false
+    egressRules: []
+  scheduler:
+    pollSeconds: 15
+    leaderLeaseSeconds: 60
+    maxCatchupDispatches: 100
+    maxCatchupMinutes: 10080
+  notifications:
+    secretName: raaga-notification-webhooks
+    secretKey: webhooks.json
+    pollSeconds: 5
+    retrySeconds: 60
+    leaseSeconds: 60
+    batchSize: 100
+    timeoutSeconds: 10
+  state:
+    existingClaim: ""
+    storageClassName: ""
+    size: 5Gi
+  backup:
+    enabled: true
+    existingClaim: ""
+    storageClassName: ""
+    size: 10Gi
+    intervalSeconds: 86400
+    retentionDays: 30
+  image:
+    repository: ghcr.io/xogtatech/raaga-master
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+# Master/Child transport: kafka (default) or postgres. The postgres bus runs
+# the same MessageBus contract over a durable database for mature workspaces
+# that operate PostgreSQL but not Kafka.
+transport: kafka
+
+bus:
+  postgres:
+    secretName: raaga-bus-database
+    secretKey: dsn
+    # How long a claimed-but-unacknowledged record stays exclusive before
+    # another replica may reclaim it; also the failover detection window.
+    leaseSeconds: 300
+
+kafka:
+  bootstrapServers: kafka.raaga.internal:9094
+  secretName: raaga-master-kafka
+
+airflow:
+  # Master Airflow is installed by default; set false to deploy only the Raaga
+  # control plane (used by the kind smoke, which asserts the Kafka path).
+  enabled: true
+  executor: KubernetesExecutor
+  triggerer:
+    enabled: true
+    replicas: 1
+    persistence:
+      enabled: false
+  postgresql:
+    enabled: false
+  data:
+    metadataConnection:
+      user: airflow
+      pass: ""
+      protocol: postgresql
+      host: postgres.master.internal
+      port: 5432
+      db: airflow_master
+      sslmode: require
+  dags:
+    persistence:
+      enabled: false

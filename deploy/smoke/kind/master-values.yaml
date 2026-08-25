@@ -1,0 +1,47 @@
+# Master control plane for the kind smoke.
+#
+# `storageBackend: postgres` exercises the production persistence mode (G1).
+# `auth.mode: header` is the explicit compatibility mode: the smoke asserts
+# orchestration, and standing up an OIDC issuer to mint JWKS-signed tokens is
+# out of scope for a disposable cluster. Airflow is disabled because the
+# asserted path is define -> dispatch -> Kafka -> Child -> outcome.
+master:
+  tenantId: xogta
+  replicas: 1
+  storageBackend: postgres
+  auth:
+    mode: header
+  registry:
+    postgres:
+      enabled: true
+      secretName: raaga-master-registry
+      secretKey: dsn
+  scheduler:
+    pollSeconds: 5
+    leaderLeaseSeconds: 30
+  notifications:
+    secretName: raaga-notification-webhooks
+    secretKey: webhooks.json
+    pollSeconds: 5
+  backup:
+    enabled: false
+  image:
+    repository: raaga-master
+    tag: smoke
+    pullPolicy: Never
+  # Applied per container (api, scheduler, notification-delivery). Kept small so
+  # a RollingUpdate surge pod still schedules on the single kind worker.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 768Mi
+
+kafka:
+  bootstrapServers: raaga-kafka-bootstrap.raaga-smoke.svc:9093
+  secretName: raaga-master-kafka
+
+airflow:
+  enabled: false

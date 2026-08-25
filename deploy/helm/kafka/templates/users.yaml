@@ -1,0 +1,152 @@
+{{- range $tenant := .Values.tenants }}
+{{- range $project := $tenant.projects }}
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: {{ $project.agentId }}
+  labels:
+    strimzi.io/cluster: {{ include "raaga-kafka.name" $ }}
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: raaga.{{ $tenant.id }}.{{ $project.id }}.work.dispatch
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: raaga.{{ $tenant.id }}.{{ $project.id }}.control
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: raaga.{{ $tenant.id }}.outcomes
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: raaga.{{ $tenant.id }}.child-heartbeats
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: raaga.{{ $tenant.id }}.dead-letter
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: group
+          name: raaga-agent-{{ $project.agentId }}
+          patternType: literal
+        operations: [Read]
+      - resource:
+          type: group
+          name: raaga-agent-{{ $project.agentId }}-control
+          patternType: literal
+        operations: [Read]
+{{- end }}
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: raaga-dead-letter-operator-{{ $tenant.id }}
+  labels:
+    strimzi.io/cluster: {{ include "raaga-kafka.name" $ }}
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource:
+          type: topic
+          name: raaga.{{ $tenant.id }}.dead-letter
+          patternType: literal
+        operations: [Read, Describe]
+      {{- range $project := $tenant.projects }}
+      - resource:
+          type: topic
+          name: raaga.{{ $tenant.id }}.{{ $project.id }}.work.dispatch
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: raaga.{{ $tenant.id }}.{{ $project.id }}.control
+          patternType: literal
+        operations: [Write, Describe]
+      {{- end }}
+      - resource:
+          type: topic
+          name: raaga.{{ $tenant.id }}.outcomes
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: raaga.{{ $tenant.id }}.child-heartbeats
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: group
+          name: raaga-dead-letter-operator-inspect
+          patternType: literal
+        operations: [Read]
+      - resource:
+          type: group
+          name: raaga-dead-letter-operator-replay
+          patternType: literal
+        operations: [Read]
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaUser
+metadata:
+  name: raaga-master-{{ $tenant.id }}
+  labels:
+    strimzi.io/cluster: {{ include "raaga-kafka.name" $ }}
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      {{- range $project := $tenant.projects }}
+      - resource:
+          type: topic
+          name: raaga.{{ $tenant.id }}.{{ $project.id }}.work.dispatch
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: topic
+          name: raaga.{{ $tenant.id }}.{{ $project.id }}.control
+          patternType: literal
+        operations: [Write, Describe]
+      {{- end }}
+      - resource:
+          type: topic
+          name: raaga.{{ $tenant.id }}.outcomes
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: raaga.{{ $tenant.id }}.child-heartbeats
+          patternType: literal
+        operations: [Read, Describe]
+      - resource:
+          type: topic
+          name: raaga.{{ $tenant.id }}.dead-letter
+          patternType: literal
+        operations: [Write, Describe]
+      - resource:
+          type: group
+          name: raaga-master-outcomes
+          patternType: literal
+        operations: [Read]
+      - resource:
+          type: group
+          name: raaga-master-heartbeats
+          patternType: literal
+        operations: [Read]
+{{- end }}

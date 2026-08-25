@@ -1,0 +1,45 @@
+clusterName: raaga
+
+kafka:
+  version: "3.8.0"
+  metadataVersion: "3.8-IV0"
+  replicas: 3
+  storage:
+    size: 100Gi
+    storageClass: ""
+  resources:
+    requests:
+      cpu: "1"
+      memory: 4Gi
+    limits:
+      cpu: "2"
+      memory: 8Gi
+  external:
+    enabled: true
+    type: loadbalancer
+    bootstrapHost: kafka.raaga.internal
+
+topics:
+  work:
+    partitions: 6
+    retentionMs: 604800000
+  control:
+    partitions: 6
+    retentionMs: 604800000
+  outcomes:
+    partitions: 12
+    retentionMs: 2592000000
+  heartbeats:
+    partitions: 6
+    retentionMs: 604800000
+  deadLetters:
+    partitions: 6
+    retentionMs: 2592000000
+  replicationFactor: 3
+
+# Add one entry per tenant and project. IDs must be lowercase DNS/Kafka-safe names.
+tenants: []
+# - id: xogta
+#   projects:
+#     - id: finance
+#       agentId: finance-agent-a

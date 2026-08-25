@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Corpus: documented TES servlet XML (Cisco TWA REST API Reference Guide,
+     Job.create example). Provenance in README.md. -->
+<entry xmlns="http://purl.org/atom/ns#">
+<tes:Job.create xmlns:tes="http://www.tidalsoftware.com/client/tesservlet">
+<tes:job>
+<tes:name>abc_job1</tes:name>
+<tes:type>2</tes:type>
+<tes:active>Y</tes:active>
+<tes:command>hostname</tes:command>
+<tes:description>Finance extract</tes:description>
+<tes:priority>50</tes:priority>
+<tes:concurrency>2</tes:concurrency>
+<tes:durationmaximum>60</tes:durationmaximum>
+<tes:repeatinterval>15</tes:repeatinterval>
+<tes:parentname>Finance Group</tes:parentname>
+</tes:job>
+<tes:job>
+<tes:name>abc_job2</tes:name>
+<tes:type>2</tes:type>
+<tes:active>N</tes:active>
+<tes:command>echo disabled</tes:command>
+</tes:job>
+</tes:Job.create>
+</entry>

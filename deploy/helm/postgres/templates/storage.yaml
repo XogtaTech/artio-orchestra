@@ -1,0 +1,33 @@
+{{- if not .Values.postgres.storage.existingClaim }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "raaga-postgres.fullname" . }}-data
+  labels:
+    {{- include "raaga-postgres.labels" . | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- if .Values.postgres.storage.storageClassName }}
+  storageClassName: {{ .Values.postgres.storage.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.postgres.storage.size }}
+{{- end }}
+{{- if and .Values.postgres.backup.enabled (not .Values.postgres.backup.existingClaim) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "raaga-postgres.fullname" . }}-backups
+  labels:
+    {{- include "raaga-postgres.labels" . | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- if .Values.postgres.backup.storageClassName }}
+  storageClassName: {{ .Values.postgres.backup.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.postgres.backup.size }}
+{{- end }}

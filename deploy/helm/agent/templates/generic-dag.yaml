@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: raaga-generic-dag
+  labels:
+    {{- include "raaga-agent.labels" . | nindent 4 }}
+data:
+  raaga_generic.py: |
+{{ .Files.Get "files/dags/raaga_generic.py" | indent 4 }}

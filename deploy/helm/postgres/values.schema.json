@@ -1,0 +1,66 @@
+{
+  "$schema": "http://json-schema.org/schema#",
+  "type": "object",
+  "required": ["postgres"],
+  "properties": {
+    "postgres": {
+      "type": "object",
+      "required": ["database", "username", "auth", "tls", "storage", "backup"],
+      "properties": {
+        "database": {"type": "string", "minLength": 1},
+        "username": {"type": "string", "minLength": 1},
+        "auth": {
+          "type": "object",
+          "required": ["existingSecret", "passwordKey"],
+          "properties": {
+            "existingSecret": {"type": "string", "minLength": 1},
+            "passwordKey": {"type": "string", "minLength": 1}
+          }
+        },
+        "tls": {
+          "type": "object",
+          "required": ["enabled", "existingSecret", "certKey", "keyKey", "caKey"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "existingSecret": {"type": "string", "minLength": 1},
+            "certKey": {"type": "string", "minLength": 1},
+            "keyKey": {"type": "string", "minLength": 1},
+            "caKey": {"type": "string", "minLength": 1}
+          }
+        },
+        "storage": {
+          "type": "object",
+          "required": ["size"],
+          "properties": {
+            "existingClaim": {"type": "string"},
+            "storageClassName": {"type": "string"},
+            "size": {"type": "string", "minLength": 1}
+          }
+        },
+        "backup": {
+          "type": "object",
+          "required": ["enabled", "schedule", "retentionDays"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "schedule": {"type": "string", "minLength": 1},
+            "existingClaim": {"type": "string"},
+            "storageClassName": {"type": "string"},
+            "size": {"type": "string", "minLength": 1},
+            "retentionDays": {"type": "integer", "minimum": 1},
+            "successfulJobsHistoryLimit": {"type": "integer", "minimum": 0},
+            "failedJobsHistoryLimit": {"type": "integer", "minimum": 0}
+          }
+        },
+        "restoreTest": {
+          "type": "object",
+          "required": ["enabled", "schedule"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "schedule": {"type": "string", "minLength": 1},
+            "existingBackupClaim": {"type": "string"}
+          }
+        }
+      }
+    }
+  }
+}

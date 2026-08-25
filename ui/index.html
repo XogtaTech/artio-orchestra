@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f7f7f8" />
+    <meta name="description" content="Raaga orchestration control plane by XogtaTech" />
+    <title>Overview · Raaga Orchestration</title>
+    <!-- Runtime configuration is served by the Master API in production;
+         local dev and tests fall back to built-in defaults. -->
+    <script>
+      (function () {
+        var bootstrap = document.createElement("script");
+        bootstrap.src = "/ui-config.js";
+        bootstrap.onerror = function () {
+          window.__RAAGA_CONFIG_MISSING__ = true;
+        };
+        document.head.appendChild(bootstrap);
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

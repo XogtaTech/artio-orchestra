@@ -1,0 +1,6 @@
+apiVersion: v2
+name: raaga-postgres
+description: Portable PostgreSQL for Raaga Master control-plane state and isolated Airflow metadata
+type: application
+version: 0.1.0
+appVersion: "17"

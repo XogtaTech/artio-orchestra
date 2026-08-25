@@ -1,0 +1,132 @@
+{
+  "type": "record",
+  "name": "WorkDispatch",
+  "namespace": "com.xogtatech.raaga.v1",
+  "doc": "Master-to-agent work request. Envelope is registered as a schema reference.",
+  "fields": [
+    {"name": "envelope", "type": "com.xogtatech.raaga.v1.Envelope"},
+    {"name": "child_airflow_ref", "type": "string"},
+    {"name": "environment", "type": "string"},
+    {"name": "job_id", "type": "string"},
+    {"name": "job_type", "type": "string"},
+    {"name": "schedule_instance_id", "type": "string", "default": ""},
+    {"name": "attempt_id", "type": "string", "default": ""},
+    {"name": "attempt_number", "type": "int", "default": 0},
+    {"name": "parent_attempt_id", "type": ["null", "string"], "default": null},
+    {"name": "priority", "type": "int", "default": 0},
+    {
+      "name": "dependencies",
+      "type": {
+        "type": "array",
+        "items": {
+          "type": "record",
+          "name": "JobDependency",
+          "fields": [
+            {"name": "job_id", "type": ["null", "string"], "default": null},
+            {"name": "named_token", "type": ["null", "string"], "default": null},
+            {"name": "group_id", "type": ["null", "string"], "default": null},
+            {
+              "name": "condition",
+              "type": {"type": "enum", "name": "DependencyCondition", "symbols": ["SUCCESS", "FAILURE", "DONE", "STARTED"]}
+            },
+            {"name": "cross_project", "type": "boolean", "default": false},
+            {"name": "project_id", "type": ["null", "string"], "default": null},
+            {"name": "exit_codes", "type": {"type": "array", "items": "int"}, "default": []},
+            {"name": "lookback_seconds", "type": ["null", "long"], "default": null}
+          ]
+        }
+      },
+      "default": []
+    },
+    {
+      "name": "dependency_logic",
+      "type": {"type": "enum", "name": "DependencyLogic", "symbols": ["ALL", "ANY"]},
+      "default": "ALL"
+    },
+    {"name": "timeout_seconds", "type": ["null", "long"], "default": null},
+    {"name": "retries", "type": "int", "default": 0},
+    {
+      "name": "launch_spec",
+      "type": {
+        "type": "record",
+        "name": "LaunchSpec",
+        "fields": [
+          {
+            "name": "runtime_type",
+            "type": {
+              "type": "enum",
+              "name": "RuntimeType",
+              "symbols": ["PYTHON", "JAR", "SHELL", "SPARK", "SQL", "CONTAINER", "DATABRICKS", "LAMBDA", "DATAFLOW", "CLOUD_FUNCTION", "EMR", "GLUE", "AZURE_FUNCTIONS", "DATAPROC", "AZURE_SYNAPSE"]
+            }
+          },
+          {"name": "target_environment_ref", "type": "string"},
+          {
+            "name": "execution_mode",
+            "type": {"type": "enum", "name": "ExecutionMode", "symbols": ["LOCAL_POD", "REMOTE"]}
+          },
+          {"name": "image", "type": ["null", "string"], "default": null},
+          {"name": "entrypoint", "type": ["null", "string"], "default": null},
+          {"name": "command", "type": {"type": "array", "items": "string"}, "default": []},
+          {"name": "args", "type": {"type": "array", "items": "string"}, "default": []},
+          {"name": "env", "type": {"type": "map", "values": "string"}, "default": {}},
+          {
+            "name": "resources",
+            "type": {
+              "type": "record",
+              "name": "RuntimeResources",
+              "fields": [
+                {"name": "cpu", "type": ["null", "string"], "default": null},
+                {"name": "memory", "type": ["null", "string"], "default": null},
+                {"name": "gpu", "type": "int", "default": 0},
+                {"name": "pool", "type": ["null", "string"], "default": null},
+                {"name": "amount", "type": "int", "default": 1},
+                {"name": "max_concurrent", "type": ["null", "int"], "default": null},
+                {"name": "lock_mode", "type": {"type": "enum", "name": "LockMode", "symbols": ["SHARED", "EXCLUSIVE"]}, "default": "SHARED"},
+                {"name": "capacity_class", "type": {"type": "enum", "name": "CapacityClass", "symbols": ["STANDARD", "SPOT_FIRST"]}, "default": "STANDARD"},
+                {"name": "fallback_pool", "type": ["null", "string"], "default": null},
+                {"name": "checkpoint_enabled", "type": "boolean", "default": false}
+              ]
+            }
+          },
+          {"name": "artifact_ref", "type": ["null", "string"], "default": null},
+          {"name": "target_ref", "type": {"type": "map", "values": "string"}, "default": {}},
+          {"name": "runtime_identity_ref", "type": ["null", "string"], "default": null}
+        ]
+      }
+    },
+    {
+      "name": "trigger_context",
+      "type": {
+        "type": "record",
+        "name": "TriggerContext",
+        "fields": [
+          {"name": "trigger_type", "type": {"type": "enum", "name": "TriggerType", "symbols": ["TIME", "FILE_WATCH", "JOB_DEPENDENCY", "EVENT", "RESOURCE"]}},
+          {"name": "triggered_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+          {"name": "scheduled_for", "type": ["null", {"type": "long", "logicalType": "timestamp-millis"}], "default": null},
+          {"name": "details", "type": {"type": "map", "values": "string"}, "default": {}}
+        ]
+      }
+    },
+    {
+      "name": "actions",
+      "type": {
+        "type": "array",
+        "items": {
+          "type": "record",
+          "name": "JobAction",
+          "fields": [
+            {"name": "on", "type": {"type": "enum", "name": "ActionEvent", "symbols": ["SUCCESS", "FAILURE", "LATE", "SLA_BREACH"]}},
+            {"name": "action_type", "type": {"type": "enum", "name": "ActionType", "symbols": ["NOTIFY", "RERUN", "FORCE_DOWNSTREAM", "SET_SIGNAL"]}},
+            {"name": "parameters", "type": {"type": "map", "values": "string"}, "default": {}}
+          ]
+        }
+      },
+      "default": []
+    },
+    {"name": "group_id", "type": ["null", "string"], "default": null},
+    {"name": "earliest_start", "type": ["null", {"type": "long", "logicalType": "timestamp-millis"}], "default": null},
+    {"name": "latest_start", "type": ["null", {"type": "long", "logicalType": "timestamp-millis"}], "default": null},
+    {"name": "must_complete_by", "type": ["null", {"type": "long", "logicalType": "timestamp-millis"}], "default": null},
+    {"name": "misfire_policy", "type": {"type": "enum", "name": "MisfirePolicy", "symbols": ["CATCH_UP", "SKIP", "RUN_ONCE"]}, "default": "SKIP"}
+  ]
+}

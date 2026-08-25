@@ -1,0 +1,46 @@
+{
+  "title": "Raaga Platform",
+  "schemaVersion": 39,
+  "version": 1,
+  "panels": [
+    {
+      "title": "API Requests by Status",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "sum by (status) (rate(raaga_api_requests_total[5m]))",
+          "legendFormat": "{{status}}"
+        }
+      ]
+    },
+    {
+      "title": "Worker Success Cycles",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "sum by (worker) (rate(raaga_worker_cycles_total[5m]))",
+          "legendFormat": "{{worker}}"
+        }
+      ]
+    },
+    {
+      "title": "Retention Purge Totals",
+      "type": "stat",
+      "targets": [
+        {
+          "expr": "raaga_retention_rows_purged_total"
+        }
+      ]
+    },
+    {
+      "title": "Worker Last Success",
+      "type": "table",
+      "targets": [
+        {
+          "expr": "time() - raaga_worker_last_success_timestamp_seconds",
+          "format": "table"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "type": "record",
+  "name": "ArtifactReference",
+  "namespace": "com.xogtatech.raaga.governance.v1",
+  "doc": "Immutable, credential-free reference to component-native evidence or a data artifact.",
+  "fields": [
+    {"name": "schema_version", "type": "string", "default": "1.0.0"},
+    {"name": "artifact_id", "type": "string"},
+    {"name": "tenant_id", "type": "string"},
+    {"name": "project_id", "type": "string"},
+    {"name": "kind", "type": "string"},
+    {"name": "uri", "type": "string"},
+    {"name": "media_type", "type": "string"},
+    {"name": "digest_algorithm", "type": {"type": "enum", "name": "DigestAlgorithm", "symbols": ["SHA256", "SHA384", "SHA512"]}, "default": "SHA256"},
+    {"name": "digest_value", "type": "string"},
+    {"name": "size_bytes", "type": ["null", "long"], "default": null},
+    {"name": "schema_fingerprint", "type": ["null", "string"], "default": null},
+    {"name": "producer_run_id", "type": "string"},
+    {"name": "retention_class", "type": "string"},
+    {"name": "classification", "type": "string", "default": "INTERNAL"},
+    {"name": "created_at", "type": {"type": "long", "logicalType": "timestamp-millis"}}
+  ]
+}

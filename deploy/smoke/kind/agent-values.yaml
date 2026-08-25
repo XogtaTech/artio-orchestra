@@ -1,0 +1,34 @@
+# Child agent for the kind smoke.
+#
+# The agent consumer is the component under test: it reads work.dispatch over
+# SCRAM/TLS, runs the plan with the local command driver, and publishes the
+# outcome. Child Airflow is disabled for the same reason it is on the Master.
+agent:
+  id: finance-agent-a
+  tenantId: xogta
+  projectId: finance
+  childAirflowRef: finance-child
+  heartbeatSeconds: 10
+  targetEnvironments:
+    - finance-k8s
+  image:
+    repository: raaga-agent
+    tag: smoke
+    pullPolicy: Never
+  state:
+    storageClassName: standard
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 768Mi
+
+kafka:
+  bootstrapServers: raaga-kafka-bootstrap.raaga-smoke.svc:9093
+  secretName: raaga-agent-kafka
+
+airflow:
+  enabled: false

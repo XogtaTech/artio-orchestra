@@ -1,0 +1,74 @@
+{{- range $tenant := .Values.tenants }}
+{{- range $project := $tenant.projects }}
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: {{ printf "%s-%s-work-dispatch" $tenant.id $project.id | trunc 63 | trimSuffix "-" }}
+  labels:
+    strimzi.io/cluster: {{ include "raaga-kafka.name" $ }}
+spec:
+  topicName: raaga.{{ $tenant.id }}.{{ $project.id }}.work.dispatch
+  partitions: {{ $.Values.topics.work.partitions }}
+  replicas: {{ $.Values.topics.replicationFactor }}
+  config:
+    retention.ms: {{ $.Values.topics.work.retentionMs }}
+    cleanup.policy: delete
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: {{ printf "%s-%s-control" $tenant.id $project.id | trunc 63 | trimSuffix "-" }}
+  labels:
+    strimzi.io/cluster: {{ include "raaga-kafka.name" $ }}
+spec:
+  topicName: raaga.{{ $tenant.id }}.{{ $project.id }}.control
+  partitions: {{ $.Values.topics.control.partitions }}
+  replicas: {{ $.Values.topics.replicationFactor }}
+  config:
+    retention.ms: {{ $.Values.topics.control.retentionMs }}
+    cleanup.policy: delete
+{{- end }}
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: {{ printf "%s-outcomes" $tenant.id | trunc 63 | trimSuffix "-" }}
+  labels:
+    strimzi.io/cluster: {{ include "raaga-kafka.name" $ }}
+spec:
+  topicName: raaga.{{ $tenant.id }}.outcomes
+  partitions: {{ $.Values.topics.outcomes.partitions }}
+  replicas: {{ $.Values.topics.replicationFactor }}
+  config:
+    retention.ms: {{ $.Values.topics.outcomes.retentionMs }}
+    cleanup.policy: delete
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: {{ printf "%s-child-heartbeats" $tenant.id | trunc 63 | trimSuffix "-" }}
+  labels:
+    strimzi.io/cluster: {{ include "raaga-kafka.name" $ }}
+spec:
+  topicName: raaga.{{ $tenant.id }}.child-heartbeats
+  partitions: {{ $.Values.topics.heartbeats.partitions }}
+  replicas: {{ $.Values.topics.replicationFactor }}
+  config:
+    retention.ms: {{ $.Values.topics.heartbeats.retentionMs }}
+    cleanup.policy: delete
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: {{ printf "%s-dead-letter" $tenant.id | trunc 63 | trimSuffix "-" }}
+  labels:
+    strimzi.io/cluster: {{ include "raaga-kafka.name" $ }}
+spec:
+  topicName: raaga.{{ $tenant.id }}.dead-letter
+  partitions: {{ $.Values.topics.deadLetters.partitions }}
+  replicas: {{ $.Values.topics.replicationFactor }}
+  config:
+    retention.ms: {{ $.Values.topics.deadLetters.retentionMs }}
+    cleanup.policy: delete
+{{- end }}

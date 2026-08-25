@@ -1,0 +1,613 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": [
+    "master",
+    "transport",
+    "bus",
+    "kafka",
+    "airflow"
+  ],
+  "properties": {
+    "transport": {
+      "enum": [
+        "kafka",
+        "postgres"
+      ]
+    },
+    "bus": {
+      "type": "object",
+      "required": [
+        "postgres"
+      ],
+      "properties": {
+        "postgres": {
+          "type": "object",
+          "required": [
+            "secretName",
+            "secretKey",
+            "leaseSeconds"
+          ],
+          "properties": {
+            "secretName": {
+              "$ref": "#/definitions/id"
+            },
+            "secretKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "leaseSeconds": {
+              "type": "integer",
+              "minimum": 5
+            }
+          }
+        }
+      }
+    },
+    "master": {
+      "type": "object",
+      "required": [
+        "tenantId",
+        "replicas",
+        "storageBackend",
+        "serviceAccount",
+        "podLabels",
+        "api",
+        "observability",
+        "registry",
+        "health",
+        "consumerRetry",
+        "networkPolicy",
+        "scheduler",
+        "notifications",
+        "state",
+        "backup",
+        "image"
+      ],
+      "properties": {
+        "tenantId": {
+          "$ref": "#/definitions/id"
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "storageBackend": {
+          "enum": [
+            "sqlite",
+            "split",
+            "postgres"
+          ]
+        },
+        "serviceAccount": {
+          "type": "object",
+          "required": [
+            "create",
+            "name",
+            "annotations"
+          ],
+          "properties": {
+            "create": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "annotations": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "create": {
+                    "const": false
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "name": {
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "podLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "api": {
+          "type": "object",
+          "required": [
+            "port",
+            "heartbeatStaleSeconds"
+          ],
+          "properties": {
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "heartbeatStaleSeconds": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "console": {
+              "type": "object",
+              "required": [
+                "enabled"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        },
+        "auth": {
+          "type": "object",
+          "required": [
+            "mode",
+            "secretName",
+            "secretKey",
+            "issuer",
+            "audience",
+            "jwksUrl",
+            "jwksCacheSeconds"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "header",
+                "jwt",
+                "jwks"
+              ]
+            },
+            "secretName": {
+              "$ref": "#/definitions/id"
+            },
+            "secretKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "issuer": {
+              "type": "string"
+            },
+            "audience": {
+              "type": "string",
+              "minLength": 1
+            },
+            "jwksUrl": {
+              "type": "string"
+            },
+            "jwksCacheSeconds": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "mode": {
+                    "const": "jwks"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "issuer": {
+                    "minLength": 1
+                  },
+                  "jwksUrl": {
+                    "type": "string",
+                    "format": "uri",
+                    "pattern": "^https://"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "observability": {
+          "type": "object",
+          "required": [
+            "serviceMonitor"
+          ],
+          "properties": {
+            "serviceMonitor": {
+              "type": "object",
+              "required": [
+                "enabled",
+                "interval",
+                "scrapeTimeout",
+                "labels"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "interval": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "scrapeTimeout": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "labels": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "registry": {
+          "type": "object",
+          "required": [
+            "postgres"
+          ],
+          "properties": {
+            "postgres": {
+              "type": "object",
+              "required": [
+                "enabled",
+                "secretName",
+                "secretKey"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "secretName": {
+                  "$ref": "#/definitions/id"
+                },
+                "secretKey": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "health": {
+          "type": "object",
+          "required": [
+            "workerMaxAgeSeconds"
+          ],
+          "properties": {
+            "workerMaxAgeSeconds": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        },
+        "consumerRetry": {
+          "type": "object",
+          "required": [
+            "maxAttempts",
+            "baseBackoffSeconds",
+            "maxBackoffSeconds"
+          ],
+          "properties": {
+            "maxAttempts": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "baseBackoffSeconds": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "maxBackoffSeconds": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        },
+        "networkPolicy": {
+          "type": "object",
+          "required": [
+            "ingressEnabled",
+            "apiIngressNamespaceSelector",
+            "egressEnabled",
+            "egressRules"
+          ],
+          "properties": {
+            "ingressEnabled": {
+              "type": "boolean"
+            },
+            "apiIngressNamespaceSelector": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "egressEnabled": {
+              "type": "boolean"
+            },
+            "egressRules": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/egressRule"
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "egressEnabled": {
+                    "const": true
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "egressRules": {
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "scheduler": {
+          "type": "object",
+          "required": [
+            "pollSeconds",
+            "maxCatchupDispatches",
+            "maxCatchupMinutes"
+          ],
+          "properties": {
+            "pollSeconds": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "leaderLeaseSeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "maxCatchupDispatches": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "maxCatchupMinutes": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "notifications": {
+          "type": "object",
+          "required": [
+            "secretName",
+            "secretKey",
+            "pollSeconds",
+            "retrySeconds",
+            "leaseSeconds",
+            "batchSize",
+            "timeoutSeconds"
+          ],
+          "properties": {
+            "secretName": {
+              "$ref": "#/definitions/id"
+            },
+            "secretKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "pollSeconds": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "retrySeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "leaseSeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "batchSize": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "timeoutSeconds": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        },
+        "state": {
+          "type": "object",
+          "required": [
+            "existingClaim",
+            "size"
+          ],
+          "properties": {
+            "existingClaim": {
+              "type": "string"
+            },
+            "storageClassName": {
+              "type": "string"
+            },
+            "size": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "backup": {
+          "type": "object",
+          "required": [
+            "enabled",
+            "existingClaim",
+            "storageClassName",
+            "size",
+            "intervalSeconds",
+            "retentionDays"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "existingClaim": {
+              "type": "string"
+            },
+            "storageClassName": {
+              "type": "string"
+            },
+            "size": {
+              "type": "string",
+              "minLength": 1
+            },
+            "intervalSeconds": {
+              "type": "integer",
+              "minimum": 60
+            },
+            "retentionDays": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "image": {
+          "type": "object",
+          "required": [
+            "repository",
+            "tag"
+          ],
+          "properties": {
+            "repository": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tag": {
+              "type": "string",
+              "minLength": 1
+            },
+            "pullPolicy": {
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "storageBackend": {
+                "enum": [
+                  "split",
+                  "postgres"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "registry": {
+                "properties": {
+                  "postgres": {
+                    "properties": {
+                      "enabled": {
+                        "const": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "storageBackend": {
+                "enum": [
+                  "sqlite",
+                  "split"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "replicas": {
+                "const": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "kafka": {
+      "type": "object",
+      "required": [
+        "bootstrapServers",
+        "secretName"
+      ],
+      "properties": {
+        "bootstrapServers": {
+          "type": "string",
+          "minLength": 1
+        },
+        "secretName": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "airflow": {
+      "type": "object"
+    }
+  },
+  "definitions": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+    },
+    "egressRule": {
+      "type": "object",
+      "required": [
+        "cidr",
+        "port",
+        "protocol"
+      ],
+      "properties": {
+        "cidr": {
+          "type": "string",
+          "pattern": "^.+/[0-9]+$"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "protocol": {
+          "enum": [
+            "TCP",
+            "UDP"
+          ]
+        }
+      }
+    }
+  }
+}

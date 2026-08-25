@@ -1,0 +1,30 @@
+{
+  "type": "record",
+  "name": "OcdsPublicationProfile",
+  "namespace": "com.xogtatech.raaga.governance.v1",
+  "doc": "Versioned OCDS conformance and publication configuration for one governed dataset.",
+  "fields": [
+    {"name": "schema_version", "type": "string", "default": "1.0.0"},
+    {"name": "dataset_id", "type": "string"},
+    {"name": "tenant_id", "type": "string"},
+    {"name": "project_id", "type": "string"},
+    {"name": "ocds_version", "type": "string"},
+    {"name": "publisher_name", "type": "string"},
+    {"name": "publisher_uri", "type": "string"},
+    {"name": "ocid_prefix", "type": "string"},
+    {"name": "publication_policy_uri", "type": "string"},
+    {"name": "license_id", "type": "string"},
+    {"name": "base_language", "type": "string", "default": "en"},
+    {"name": "extension_urls", "type": {"type": "array", "items": "string"}, "default": []},
+    {"name": "field_mapping_artifact_id", "type": "string"},
+    {"name": "codelist_mapping_artifact_id", "type": "string"},
+    {"name": "release_packages", "type": "boolean", "default": true},
+    {"name": "record_packages", "type": "boolean", "default": true},
+    {"name": "api_access", "type": "boolean", "default": true},
+    {"name": "bulk_download", "type": "boolean", "default": true},
+    {"name": "tabular_publication", "type": "boolean", "default": true},
+    {"name": "created_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "updated_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "version", "type": "int", "default": 1}
+  ]
+}

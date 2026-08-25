@@ -1,0 +1,44 @@
+clusterName: raaga
+
+kafka:
+  version: "3.8.0"
+  metadataVersion: "3.8-IV0"
+  replicas: 3
+  storage:
+    size: 1Gi
+    storageClass: standard
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+  external:
+    enabled: false
+    type: nodeport
+    bootstrapHost: localhost
+
+topics:
+  work:
+    partitions: 1
+    retentionMs: 60000
+  control:
+    partitions: 1
+    retentionMs: 60000
+  outcomes:
+    partitions: 1
+    retentionMs: 60000
+  heartbeats:
+    partitions: 1
+    retentionMs: 60000
+  deadLetters:
+    partitions: 1
+    retentionMs: 60000
+  replicationFactor: 3
+
+tenants:
+  - id: xogta
+    projects:
+      - id: finance
+        agentId: finance-agent-a

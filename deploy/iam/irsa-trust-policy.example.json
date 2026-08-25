@@ -1,0 +1,19 @@
+{
+  "$comment": "Example EKS IRSA trust policy. Replace REGION, ACCOUNT_ID, OIDC_PROVIDER_ID, NAMESPACE, and SERVICE_ACCOUNT with the installation's values. The sub condition must match the namespace/service account the Raaga agent runs as; the Raaga-side identity reference is irsa:<this role's friendly name>.",
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Federated": "arn:aws:iam::ACCOUNT_ID:oidc-provider/oidc.eks.REGION.amazonaws.com/id/OIDC_PROVIDER_ID"
+      },
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "StringEquals": {
+          "oidc.eks.REGION.amazonaws.com/id/OIDC_PROVIDER_ID:sub": "system:serviceaccount:NAMESPACE:SERVICE_ACCOUNT",
+          "oidc.eks.REGION.amazonaws.com/id/OIDC_PROVIDER_ID:aud": "sts.amazonaws.com"
+        }
+      }
+    }
+  ]
+}

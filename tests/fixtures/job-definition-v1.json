@@ -1,0 +1,35 @@
+{
+  "job_id": "daily-ledger",
+  "name": "Daily ledger",
+  "job_type": "batch",
+  "launch_spec": {
+    "runtime_type": "PYTHON",
+    "target_environment_ref": "finance-prod",
+    "execution_mode": "LOCAL_POD",
+    "resources": {
+      "cpu": "1",
+      "memory": "2Gi"
+    },
+    "image": "registry.example/finance/ledger@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "command": ["python", "-m", "daily_ledger"],
+    "args": ["--date", "{{ logical_date }}"],
+    "env": {
+      "LOG_LEVEL": "INFO"
+    },
+    "target_ref": {}
+  },
+  "dependencies": [],
+  "priority": 50,
+  "timeout_seconds": 3600,
+  "retries": 0,
+  "recovery_policy": {
+    "restart": true,
+    "partial_rerun": true,
+    "restart_exit_codes": [75],
+    "restart_error_contains": ["timeout"],
+    "compensating_job_id": "rollback-ledger",
+    "escalation_channels": ["pagerduty:finance"]
+  },
+  "extra_attributes_base64": "",
+  "enabled": true
+}

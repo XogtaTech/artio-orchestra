@@ -1,0 +1,109 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "raaga-postgres.fullname" . }}
+  labels:
+    {{- include "raaga-postgres.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "raaga-postgres.fullname" . }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "raaga-postgres.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "raaga-postgres.selectorLabels" . | nindent 8 }}
+    spec:
+      securityContext:
+        {{- toYaml .Values.postgres.podSecurityContext | nindent 8 }}
+      containers:
+        - name: postgres
+          image: "{{ .Values.postgres.image.repository }}:{{ .Values.postgres.image.tag }}"
+          imagePullPolicy: {{ .Values.postgres.image.pullPolicy }}
+          args:
+            - postgres
+            {{- if .Values.postgres.tls.enabled }}
+            - -c
+            - ssl=on
+            - -c
+            - ssl_cert_file=/etc/postgres-tls/{{ .Values.postgres.tls.certKey }}
+            - -c
+            - ssl_key_file=/etc/postgres-tls/{{ .Values.postgres.tls.keyKey }}
+            - -c
+            - ssl_ca_file=/etc/postgres-tls/{{ .Values.postgres.tls.caKey }}
+            {{- end }}
+          env:
+            # PGDATA must be a subdirectory of the mount: a volume root carries
+            # the fsGroup permissions the kubelet applies, and initdb rejects
+            # any data directory that is not 0700 or 0750.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: POSTGRES_DB
+              value: {{ .Values.postgres.database | quote }}
+            - name: POSTGRES_USER
+              value: {{ .Values.postgres.username | quote }}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "raaga-postgres.authSecret" . }}
+                  key: {{ .Values.postgres.auth.passwordKey }}
+          ports:
+            - name: postgres
+              containerPort: {{ .Values.postgres.service.port }}
+          startupProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            failureThreshold: 30
+            periodSeconds: 5
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.postgres.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            {{- if .Values.postgres.tls.enabled }}
+            - name: postgres-tls
+              mountPath: /etc/postgres-tls
+              readOnly: true
+            {{- end }}
+      volumes:
+        {{- if .Values.postgres.storage.existingClaim }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Values.postgres.storage.existingClaim }}
+        {{- else }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "raaga-postgres.fullname" . }}-data
+        {{- end }}
+        {{- if .Values.postgres.tls.enabled }}
+        - name: postgres-tls
+          secret:
+            secretName: {{ include "raaga-postgres.tlsSecret" . }}
+            items:
+              - key: {{ .Values.postgres.tls.certKey }}
+                path: {{ .Values.postgres.tls.certKey }}
+              - key: {{ .Values.postgres.tls.keyKey }}
+                path: {{ .Values.postgres.tls.keyKey }}
+              - key: {{ .Values.postgres.tls.caKey }}
+                path: {{ .Values.postgres.tls.caKey }}
+        {{- end }}
+      nodeSelector:
+        {{- toYaml .Values.postgres.nodeSelector | nindent 8 }}
+      tolerations:
+        {{- toYaml .Values.postgres.tolerations | nindent 8 }}
+      affinity:
+        {{- toYaml .Values.postgres.affinity | nindent 8 }}

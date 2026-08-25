@@ -1,0 +1,29 @@
+{
+  "type": "record",
+  "name": "Envelope",
+  "namespace": "com.xogtatech.raaga.v1",
+  "doc": "Common header carried by every Raaga Kafka message.",
+  "fields": [
+    {"name": "message_id", "type": "string"},
+    {"name": "correlation_id", "type": "string"},
+    {"name": "schema_version", "type": "string", "default": "1.0.0"},
+    {
+      "name": "message_type",
+      "type": {
+        "type": "enum",
+        "name": "MessageType",
+        "symbols": ["WORK_DISPATCH", "OUTCOME_FINAL", "OUTCOME_PROGRESS", "CHILD_HEARTBEAT"]
+      }
+    },
+    {"name": "timestamp", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "source", "type": "string"},
+    {"name": "target", "type": "string"},
+    {"name": "project_id", "type": "string"},
+    {"name": "tenant_id", "type": "string"},
+    {
+      "name": "extra_attributes",
+      "type": "bytes",
+      "doc": "Opaque job-owned payload. Platform components must never decode it."
+    }
+  ]
+}

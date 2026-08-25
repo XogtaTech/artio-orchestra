@@ -1,0 +1,33 @@
+agent:
+  id: finance-agent-a
+  tenantId: xogta
+  projectId: finance
+  serviceAccount:
+    create: true
+    name: raaga-agent
+    annotations: {}
+  podLabels: {}
+  image:
+    repository: REPLACE_PRIVATE_REGISTRY/raaga-agent
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  targetEnvironments:
+    - finance-onprem
+
+kafka:
+  bootstrapServers: REPLACE_KAFKA_BOOTSTRAP_SERVERS
+  secretName: raaga-agent-kafka
+
+airflow:
+  postgresql:
+    enabled: false
+  data:
+    metadataSecretName: raaga-agent-airflow-metadata
+    resultBackendSecretName: raaga-agent-airflow-metadata
+    metadataConnection: null
+  workers:
+    kubernetes:
+      serviceAccount:
+        create: true
+        name: raaga-runtime
+        annotations: {}

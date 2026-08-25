@@ -1,0 +1,22 @@
+{{- if .Values.master.observability.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "raaga-master.name" . }}-api
+  labels:
+    {{- include "raaga-master.labels" . | nindent 4 }}
+    {{- with .Values.master.observability.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "raaga-master.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: control
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.master.observability.serviceMonitor.interval | quote }}
+      scrapeTimeout: {{ .Values.master.observability.serviceMonitor.scrapeTimeout | quote }}
+{{- end }}

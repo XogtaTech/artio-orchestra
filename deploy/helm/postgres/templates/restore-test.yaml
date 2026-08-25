@@ -1,0 +1,70 @@
+{{- if .Values.postgres.restoreTest.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "raaga-postgres.fullname" . }}-restore-test
+  labels:
+    {{- include "raaga-postgres.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.postgres.restoreTest.schedule | quote }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            {{- include "raaga-postgres.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: restore-test
+        spec:
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+          containers:
+            - name: restore-test
+              image: "{{ .Values.postgres.restoreTest.image.repository }}:{{ .Values.postgres.restoreTest.image.tag }}"
+              imagePullPolicy: {{ .Values.postgres.restoreTest.image.pullPolicy }}
+              command: ["sh", "-ec"]
+              args:
+                - |
+                  latest="$(find /backup -type f -name '*.dump' -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)"
+                  test -n "${latest}"
+                  export PGPASSWORD="${POSTGRES_PASSWORD}"
+                  export PGSSLMODE="{{ ternary "require" "disable" .Values.postgres.tls.enabled }}"
+                  {{- if .Values.postgres.tls.enabled }}
+                  export PGSSLROOTCERT="/etc/postgres-tls/{{ .Values.postgres.tls.caKey }}"
+                  {{- end }}
+                  restore_db="{{ .Values.postgres.database }}_restore_test"
+                  dropdb --if-exists --host="{{ include "raaga-postgres.fullname" . }}-rw" --port="{{ .Values.postgres.service.port }}" --username="${POSTGRES_USER}" "${restore_db}"
+                  createdb --host="{{ include "raaga-postgres.fullname" . }}-rw" --port="{{ .Values.postgres.service.port }}" --username="${POSTGRES_USER}" "${restore_db}"
+                  pg_restore --exit-on-error --host="{{ include "raaga-postgres.fullname" . }}-rw" --port="{{ .Values.postgres.service.port }}" --username="${POSTGRES_USER}" --dbname="${restore_db}" "${latest}"
+                  dropdb --host="{{ include "raaga-postgres.fullname" . }}-rw" --port="{{ .Values.postgres.service.port }}" --username="${POSTGRES_USER}" "${restore_db}"
+              env:
+                - name: POSTGRES_DB
+                  value: {{ .Values.postgres.database | quote }}
+                - name: POSTGRES_USER
+                  value: {{ .Values.postgres.username | quote }}
+                - name: POSTGRES_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "raaga-postgres.authSecret" . }}
+                      key: {{ .Values.postgres.auth.passwordKey }}
+              volumeMounts:
+                - name: backups
+                  mountPath: /backup
+                {{- if .Values.postgres.tls.enabled }}
+                - name: postgres-tls
+                  mountPath: /etc/postgres-tls
+                  readOnly: true
+                {{- end }}
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: {{ required "postgres.restoreTest.existingBackupClaim is required when restoreTest is enabled" .Values.postgres.restoreTest.existingBackupClaim }}
+            {{- if .Values.postgres.tls.enabled }}
+            - name: postgres-tls
+              secret:
+                secretName: {{ include "raaga-postgres.tlsSecret" . }}
+            {{- end }}
+{{- end }}

@@ -1,0 +1,210 @@
+from pathlib import Path
+
+import pytest
+
+from raaga_agent.app import AgentApplication, AgentSettings
+
+
+def environment():
+    return {
+        "RAAGA_AGENT_ID": "finance-agent-a",
+        "RAAGA_TENANT_ID": "xogta",
+        "RAAGA_PROJECT_ID": "finance",
+        "RAAGA_CHILD_AIRFLOW_REF": "finance-child",
+        "RAAGA_REPOSITORY_ROOT": "/app",
+        "RAAGA_KAFKA_BOOTSTRAP_SERVERS": "kafka.raaga.internal:9094",
+        "RAAGA_KAFKA_SASL_USERNAME": "finance-agent-a",
+        "RAAGA_KAFKA_SASL_PASSWORD": "mounted-secret",
+        "RAAGA_KAFKA_SSL_CA_LOCATION": "/var/run/raaga/kafka/ca.crt",
+        "RAAGA_KAFKA_SSL_CERTIFICATE_LOCATION": "/var/run/raaga/kafka/tls.crt",
+        "RAAGA_KAFKA_SSL_KEY_LOCATION": "/var/run/raaga/kafka/tls.key",
+    }
+
+
+def test_agent_settings_require_complete_secure_environment() -> None:
+    settings = AgentSettings.from_environment(environment())
+
+    assert settings.agent_id == "finance-agent-a"
+    assert settings.repository_root == Path("/app")
+    assert settings.child_airflow_ref == "finance-child"
+    assert settings.heartbeat_seconds == 30.0
+    assert settings.airflow_version == "3.2.2"
+    assert settings.executor == "KubernetesExecutor"
+    assert settings.triggerer_enabled is True
+    assert settings.generic_dag_version == "1.0.0"
+    assert settings.state_database == Path("/var/lib/raaga/agent.db")
+    assert settings.consumer_retry.max_attempts == 5
+    assert settings.consumer_retry.base_backoff_seconds == 2
+    assert settings.consumer_retry.max_backoff_seconds == 300
+    assert settings.kafka.bootstrap_servers == "kafka.raaga.internal:9094"
+    assert settings.kafka.sasl_username == "finance-agent-a"
+    assert settings.kafka.ssl_key_location == "/var/run/raaga/kafka/tls.key"
+    assert settings.governance_signing_key is None
+    assert settings.governance_signing_key_id == "finance-agent-a"
+
+    governed = environment()
+    governed["RAAGA_GOVERNANCE_SIGNING_KEY"] = "/var/run/raaga/evidence.key"
+    governed["RAAGA_GOVERNANCE_SIGNING_KEY_ID"] = "finance-agent-key-2"
+    governed_settings = AgentSettings.from_environment(governed)
+    assert governed_settings.governance_signing_key == Path(
+        "/var/run/raaga/evidence.key"
+    )
+    assert governed_settings.governance_signing_key_id == "finance-agent-key-2"
+
+    with pytest.raises(ValueError, match="RAAGA_AGENT_ID"):
+        AgentSettings.from_environment({})
+
+    invalid = environment()
+    invalid["RAAGA_CONSUMER_RETRY_MAX_ATTEMPTS"] = "0"
+    with pytest.raises(ValueError, match="max attempts"):
+        AgentSettings.from_environment(invalid)
+
+
+def test_managed_runtime_settings_parse_and_build_clients(tmp_path: Path) -> None:
+    values = environment()
+    values["RAAGA_MANAGED_RUNTIMES"] = "Lambda, glue , unknown-provider"
+    values["RAAGA_AGENT_LOG_DIRECTORY"] = str(tmp_path / "logs")
+
+    settings = AgentSettings.from_environment(values)
+
+    assert settings.managed_runtimes == ("lambda", "glue", "unknown-provider")
+    assert settings.log_directory == tmp_path / "logs"
+
+    from raaga_core import RuntimeType
+    from raaga_agent.managed_wiring import build_managed_clients
+
+    class FakeAws:
+        def client(self, name):
+            return {"client": name}
+
+    built = build_managed_clients(
+        ("lambda", "glue", "emr"),
+        aws_client_factory=FakeAws(),
+    )
+    assert set(built) == {
+        RuntimeType.LAMBDA,
+        RuntimeType.GLUE,
+        RuntimeType.EMR,
+    }
+
+    with pytest.raises(ValueError, match="unknown managed runtime"):
+        build_managed_clients(("lambda", "unknown-provider"), aws_client_factory=FakeAws())
+
+    with pytest.raises(ValueError, match="prebuilt"):
+        build_managed_clients(("databricks",), aws_client_factory=FakeAws())
+
+
+def test_agent_run_loop_stops_closes_and_marks_ready(tmp_path: Path) -> None:
+    class Bus:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    class Consumer:
+        calls = 0
+
+        def process_once(self):
+            self.calls += 1
+            application.stop()
+
+    bus = Bus()
+    consumer = Consumer()
+    application = AgentApplication(
+        AgentSettings.from_environment(environment()),
+        bus=bus,
+        consumer=consumer,
+        ready_file=tmp_path / "ready",
+    )
+
+    application.run()
+    application.close()
+
+    assert consumer.calls == 1
+    assert bus.closed is True
+    assert (tmp_path / "ready").exists()
+
+
+def test_agent_run_loop_publishes_startup_heartbeat() -> None:
+    class Bus:
+        def close(self):
+            pass
+
+    class Consumer:
+        def process_once(self):
+            application.stop()
+
+    class HeartbeatReporter:
+        calls = 0
+
+        def publish(self):
+            self.calls += 1
+
+    heartbeat = HeartbeatReporter()
+    application = AgentApplication(
+        AgentSettings.from_environment(environment()),
+        bus=Bus(),
+        consumer=Consumer(),
+        heartbeat_reporter=heartbeat,
+        monotonic_clock=lambda: 10.0,
+    )
+
+    application.run()
+
+    assert heartbeat.calls == 1
+
+
+def test_agent_postgres_transport_selects_database_bus(monkeypatch) -> None:
+    from raaga_kafka.kafka_bus import KafkaBus
+    from raaga_kafka.postgres_bus import PostgresBus
+    from raaga_agent.app import _bus_for
+
+    class FakeCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, statement, parameters=None):
+            pass
+
+    class FakeConnection:
+        closed = False
+
+        def cursor(self):
+            return FakeCursor()
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(PostgresBus, "_open", lambda self: FakeConnection())
+    monkeypatch.setattr(KafkaBus, "from_config", staticmethod(lambda config: "kafka-bus"))
+
+    values = environment()
+    values["RAAGA_TRANSPORT"] = "postgres"
+    values["RAAGA_BUS_DATABASE"] = "postgresql://bus.internal/raaga"
+    del values["RAAGA_KAFKA_BOOTSTRAP_SERVERS"]
+    settings = AgentSettings.from_environment(values)
+
+    assert settings.transport == "postgres"
+    assert settings.bus_database == "postgresql://bus.internal/raaga"
+    assert settings.kafka is None
+    assert isinstance(_bus_for(settings), PostgresBus)
+    bus = _bus_for(settings)
+    bus.close()
+
+    invalid = dict(values)
+    del invalid["RAAGA_BUS_DATABASE"]
+    with pytest.raises(ValueError, match="RAAGA_BUS_DATABASE"):
+        AgentSettings.from_environment(invalid)
+
+    kafka_settings = AgentSettings.from_environment(environment())
+    assert kafka_settings.transport == "kafka"
+    assert kafka_settings.kafka is not None
+    assert _bus_for(kafka_settings) == "kafka-bus"
+
+    invalid = dict(environment())
+    invalid["RAAGA_TRANSPORT"] = "sqs"
+    with pytest.raises(ValueError, match="kafka or postgres"):
+        AgentSettings.from_environment(invalid)

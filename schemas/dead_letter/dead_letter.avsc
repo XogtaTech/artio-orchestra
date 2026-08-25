@@ -1,0 +1,20 @@
+{
+  "type": "record",
+  "name": "DeadLetter",
+  "namespace": "com.xogtatech.raaga.v1",
+  "doc": "Terminally rejected Kafka record retained for diagnosis and controlled replay.",
+  "fields": [
+    {"name": "dead_letter_id", "type": "string"},
+    {"name": "tenant_id", "type": "string"},
+    {"name": "source_topic", "type": "string"},
+    {"name": "source_key", "type": "string"},
+    {"name": "source_partition", "type": "int"},
+    {"name": "source_offset", "type": "long"},
+    {"name": "consumer_group", "type": "string"},
+    {"name": "failed_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "error_type", "type": "string"},
+    {"name": "error_message", "type": "string"},
+    {"name": "payload", "type": "bytes"},
+    {"name": "schema_version", "type": "string", "default": "1.0.0"}
+  ]
+}

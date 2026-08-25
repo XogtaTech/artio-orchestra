@@ -1,0 +1,69 @@
+postgres:
+  image:
+    repository: postgres
+    tag: "17-alpine"
+    pullPolicy: IfNotPresent
+  database: raaga
+  username: raaga
+  auth:
+    existingSecret: raaga-postgres-auth
+    passwordKey: password
+  tls:
+    enabled: true
+    existingSecret: raaga-postgres-tls
+    certKey: tls.crt
+    keyKey: tls.key
+    caKey: ca.crt
+  storage:
+    existingClaim: ""
+    storageClassName: ""
+    size: 20Gi
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 2Gi
+  service:
+    port: 5432
+  networkPolicy:
+    enabled: true
+    allowedNamespaceSelector: {}
+    allowedPodSelector:
+      matchLabels:
+        app.kubernetes.io/name: raaga-master
+  backup:
+    enabled: true
+    schedule: "0 2 * * *"
+    image:
+      repository: postgres
+      tag: "17-alpine"
+      pullPolicy: IfNotPresent
+    existingClaim: ""
+    storageClassName: ""
+    size: 50Gi
+    retentionDays: 14
+    successfulJobsHistoryLimit: 3
+    failedJobsHistoryLimit: 3
+  restoreTest:
+    enabled: false
+    schedule: "0 3 * * 0"
+    existingBackupClaim: ""
+    image:
+      repository: postgres
+      tag: "17-alpine"
+      pullPolicy: IfNotPresent
+  # postgres:*-alpine runs the server as uid/gid 70. Running the container as
+  # that user keeps the image entrypoint out of its root branch, which would
+  # otherwise chown PGDATA and fail because the container drops all
+  # capabilities. fsGroup makes the mounted volume group-writable so the
+  # entrypoint can create the PGDATA subdirectory it then chmods to 0700.
+  podSecurityContext:
+    runAsUser: 70
+    runAsGroup: 70
+    runAsNonRoot: true
+    fsGroup: 70
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}

@@ -1,0 +1,19 @@
+{
+  "type": "record",
+  "name": "DatasetVersion",
+  "namespace": "com.xogtatech.raaga.governance.v1",
+  "doc": "Immutable logical version of a governed dataset produced by a component run.",
+  "fields": [
+    {"name": "schema_version", "type": "string", "default": "1.0.0"},
+    {"name": "dataset_version_id", "type": "string"},
+    {"name": "dataset_id", "type": "string"},
+    {"name": "tenant_id", "type": "string"},
+    {"name": "project_id", "type": "string"},
+    {"name": "producer_run_id", "type": "string"},
+    {"name": "schema_fingerprint", "type": "string"},
+    {"name": "definition_version", "type": "string"},
+    {"name": "source_window_start", "type": ["null", {"type": "long", "logicalType": "timestamp-millis"}], "default": null},
+    {"name": "source_window_end", "type": ["null", {"type": "long", "logicalType": "timestamp-millis"}], "default": null},
+    {"name": "created_at", "type": {"type": "long", "logicalType": "timestamp-millis"}}
+  ]
+}

@@ -1,0 +1,373 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": [
+    "agent",
+    "transport",
+    "bus",
+    "kafka",
+    "airflow"
+  ],
+  "properties": {
+    "transport": {
+      "enum": [
+        "kafka",
+        "postgres"
+      ]
+    },
+    "bus": {
+      "type": "object",
+      "required": [
+        "postgres"
+      ],
+      "properties": {
+        "postgres": {
+          "type": "object",
+          "required": [
+            "secretName",
+            "secretKey",
+            "leaseSeconds"
+          ],
+          "properties": {
+            "secretName": {
+              "$ref": "#/definitions/id"
+            },
+            "secretKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "leaseSeconds": {
+              "type": "integer",
+              "minimum": 5
+            }
+          }
+        }
+      }
+    },
+    "agent": {
+      "type": "object",
+      "required": [
+        "id",
+        "tenantId",
+        "projectId",
+        "childAirflowRef",
+        "heartbeatSeconds",
+        "consumerRetry",
+        "airflowVersion",
+        "genericDagVersion",
+        "health",
+        "networkPolicy",
+        "serviceAccount",
+        "podLabels",
+        "image",
+        "replicas",
+        "state",
+        "managedRuntimes",
+        "logs"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/id"
+        },
+        "tenantId": {
+          "$ref": "#/definitions/id"
+        },
+        "projectId": {
+          "$ref": "#/definitions/id"
+        },
+        "childAirflowRef": {
+          "$ref": "#/definitions/id"
+        },
+        "heartbeatSeconds": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "consumerRetry": {
+          "type": "object",
+          "required": [
+            "maxAttempts",
+            "baseBackoffSeconds",
+            "maxBackoffSeconds"
+          ],
+          "properties": {
+            "maxAttempts": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "baseBackoffSeconds": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "maxBackoffSeconds": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        },
+        "airflowVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "genericDagVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "health": {
+          "type": "object",
+          "required": [
+            "workerMaxAgeSeconds"
+          ],
+          "properties": {
+            "workerMaxAgeSeconds": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        },
+        "networkPolicy": {
+          "type": "object",
+          "required": [
+            "ingressEnabled",
+            "egressEnabled",
+            "egressRules"
+          ],
+          "properties": {
+            "ingressEnabled": {
+              "type": "boolean"
+            },
+            "egressEnabled": {
+              "type": "boolean"
+            },
+            "egressRules": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/egressRule"
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "egressEnabled": {
+                    "const": true
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "egressRules": {
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "managedRuntimes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "lambda",
+              "glue",
+              "emr"
+            ]
+          }
+        },
+        "logs": {
+          "type": "object",
+          "required": [
+            "enabled",
+            "path"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "path": {
+              "type": "string",
+              "pattern": "^/"
+            }
+          }
+        },
+        "state": {
+          "type": "object",
+          "required": [
+            "existingClaim",
+            "size"
+          ],
+          "properties": {
+            "existingClaim": {
+              "type": "string"
+            },
+            "storageClassName": {
+              "type": "string"
+            },
+            "size": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(Mi|Gi|Ti)$"
+            }
+          }
+        },
+        "serviceAccount": {
+          "type": "object",
+          "required": [
+            "create",
+            "name",
+            "annotations"
+          ],
+          "properties": {
+            "create": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "annotations": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "create": {
+                    "const": false
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "name": {
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "podLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "image": {
+          "type": "object",
+          "required": [
+            "repository",
+            "tag"
+          ],
+          "properties": {
+            "repository": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tag": {
+              "type": "string",
+              "minLength": 1
+            },
+            "pullPolicy": {
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            }
+          }
+        },
+        "targetEnvironments": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "kafka": {
+      "type": "object",
+      "required": [
+        "bootstrapServers",
+        "secretName"
+      ],
+      "properties": {
+        "bootstrapServers": {
+          "type": "string",
+          "minLength": 1
+        },
+        "secretName": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "airflow": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "transport": {
+            "const": "kafka"
+          }
+        },
+        "required": [
+          "transport"
+        ]
+      },
+      "then": {
+        "properties": {
+          "agent": {
+            "properties": {
+              "replicas": {
+                "const": 1
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+    },
+    "egressRule": {
+      "type": "object",
+      "required": [
+        "cidr",
+        "port",
+        "protocol"
+      ],
+      "properties": {
+        "cidr": {
+          "type": "string",
+          "pattern": "^.+/[0-9]+$"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "protocol": {
+          "enum": [
+            "TCP",
+            "UDP"
+          ]
+        }
+      }
+    }
+  }
+}

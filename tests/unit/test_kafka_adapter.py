@@ -1,0 +1,274 @@
+from typing import Optional
+
+import pytest
+
+from raaga_kafka import KafkaBus, KafkaClientConfig
+
+
+class FakeMessage:
+    def __init__(
+        self,
+        topic: str,
+        key: bytes,
+        value: bytes,
+        offset: int = 4,
+        partition: int = 2,
+        error: Optional[str] = None,
+    ) -> None:
+        self._topic = topic
+        self._key = key
+        self._value = value
+        self._offset = offset
+        self._partition = partition
+        self._error = error
+
+    def topic(self):
+        return self._topic
+
+    def key(self):
+        return self._key
+
+    def value(self):
+        return self._value
+
+    def offset(self):
+        return self._offset
+
+    def partition(self):
+        return self._partition
+
+    def error(self):
+        return self._error
+
+
+class FakeProducer:
+    def __init__(self) -> None:
+        self.produced = []
+
+    def produce(self, topic, key, value, on_delivery):
+        message = FakeMessage(topic, key, value)
+        self.produced.append(message)
+        on_delivery(None, message)
+
+    def flush(self):
+        return 0
+
+
+class FakeConsumer:
+    def __init__(self, properties, message) -> None:
+        self.properties = properties
+        self.message = message
+        self.subscriptions = []
+        self.commits = []
+        self.closed = False
+
+    def subscribe(self, topics):
+        self.subscriptions.append(topics)
+
+    def poll(self, timeout):
+        message, self.message = self.message, None
+        return message
+
+    def commit(self, message, asynchronous):
+        self.commits.append((message, asynchronous))
+
+    def close(self):
+        self.closed = True
+
+
+def kafka_config() -> KafkaClientConfig:
+    return KafkaClientConfig(
+        bootstrap_servers="kafka.raaga.internal:9094",
+        sasl_username="finance-agent",
+        sasl_password="secret-from-mounted-file",
+        ssl_ca_location="/var/run/raaga/ca.crt",
+        ssl_certificate_location="/var/run/raaga/tls.crt",
+        ssl_key_location="/var/run/raaga/tls.key",
+        client_id="finance-agent-a",
+    )
+
+
+def test_secure_properties_require_mtls_sasl_and_manual_commits() -> None:
+    config = kafka_config()
+
+    producer = config.producer_properties()
+    consumer = config.consumer_properties("finance-agent")
+
+    assert producer["security.protocol"] == "SASL_SSL"
+    assert producer["sasl.mechanism"] == "SCRAM-SHA-512"
+    assert producer["ssl.certificate.location"] == "/var/run/raaga/tls.crt"
+    assert producer["enable.idempotence"] is True
+    assert producer["acks"] == "all"
+    assert consumer["enable.auto.commit"] is False
+    assert consumer["isolation.level"] == "read_committed"
+
+
+def test_plaintext_profile_omits_sasl_and_tls_properties() -> None:
+    config = KafkaClientConfig(
+        bootstrap_servers="127.0.0.1:9092",
+        client_id="integration-test",
+        security_protocol="PLAINTEXT",
+    )
+
+    properties = config.producer_properties()
+
+    assert properties["security.protocol"] == "PLAINTEXT"
+    assert "sasl.username" not in properties
+    assert "ssl.ca.location" not in properties
+
+
+def test_kafka_bus_publishes_polls_and_commits_exact_record() -> None:
+    topic = "raaga.xogta.finance.work.dispatch"
+    native_message = FakeMessage(topic, b"finance", b"work")
+    producer = FakeProducer()
+    consumers = []
+
+    def consumer_factory(properties):
+        consumer = FakeConsumer(properties, native_message)
+        consumers.append(consumer)
+        return consumer
+
+    bus = KafkaBus(kafka_config(), producer, consumer_factory, poll_timeout_seconds=0.01)
+
+    published = bus.publish(topic, "finance", b"work")
+    received = bus.poll(topic, "finance-agent")
+
+    assert published.partition == 2
+    assert received == published
+    assert consumers[0].subscriptions == [[topic]]
+    assert consumers[0].properties["group.id"] == "finance-agent"
+    assert consumers[0].commits == []
+
+    bus.acknowledge(received, "finance-agent")
+    assert consumers[0].commits == [(native_message, False)]
+
+    bus.close()
+    assert consumers[0].closed is True
+
+
+def test_kafka_bus_rejects_acknowledgement_for_unknown_delivery() -> None:
+    producer = FakeProducer()
+    bus = KafkaBus(kafka_config(), producer, lambda properties: FakeConsumer(properties, None))
+    record = bus.publish("raaga.xogta.outcomes", "finance", b"result")
+
+    with pytest.raises(ValueError, match="not awaiting"):
+        bus.acknowledge(record, "master")
+
+
+def test_configuration_rejects_insecure_or_incomplete_values() -> None:
+    with pytest.raises(ValueError, match="ssl_ca_location"):
+        KafkaClientConfig(
+            bootstrap_servers="kafka:9094",
+            sasl_username="agent",
+            sasl_password="secret",
+            ssl_ca_location="",
+            ssl_certificate_location="tls.crt",
+            ssl_key_location="tls.key",
+        )
+
+
+class FakeError:
+    """A librdkafka error as `message.error()` returns it."""
+
+    def __init__(self, name: str, retriable: bool = False, fatal: bool = False) -> None:
+        self._name = name
+        self._retriable = retriable
+        self._fatal = fatal
+
+    def name(self):
+        return self._name
+
+    def retriable(self):
+        return self._retriable
+
+    def fatal(self):
+        return self._fatal
+
+    def __str__(self):
+        return "KafkaError{{code={}}}".format(self._name)
+
+
+class SequenceConsumer(FakeConsumer):
+    """Returns a scripted series of poll results instead of a single message."""
+
+    def __init__(self, properties, messages) -> None:
+        super().__init__(properties, None)
+        self.messages = list(messages)
+        self.polls = 0
+
+    def poll(self, timeout):
+        self.polls += 1
+        return self.messages.pop(0) if self.messages else None
+
+
+def bus_over(messages):
+    consumers = []
+
+    def consumer_factory(properties):
+        consumer = SequenceConsumer(properties, messages)
+        consumers.append(consumer)
+        return consumer
+
+    bus = KafkaBus(
+        kafka_config(), FakeProducer(), consumer_factory, poll_timeout_seconds=0.01
+    )
+    return bus, consumers
+
+
+def test_an_evicted_consumer_keeps_polling_and_still_receives_the_next_record() -> None:
+    """The crash loop this prevents.
+
+    Any gap longer than `max.poll.interval.ms` between two polls gets the
+    consumer dropped from its group — on a developer machine, usually because
+    the host suspended — and librdkafka reports the eviction as an error on the
+    next poll. Ending the process there is what took `raaga-outcomes` down; the
+    consumer is fine and rejoins on the poll after it.
+    """
+    topic = "raaga.xogta.outcomes"
+    delivered = FakeMessage(topic, b"finance", b"result")
+    bus, consumers = bus_over([
+        FakeMessage(topic, b"", b"", error=FakeError("_MAX_POLL_EXCEEDED")),
+        delivered,
+    ])
+
+    assert bus.poll(topic, "master") is None
+
+    received = bus.poll(topic, "master")
+    assert received is not None
+    assert received.value == b"result"
+    assert consumers[0].polls == 2
+
+    bus.acknowledge(received, "master")
+    assert consumers[0].commits == [(delivered, False)]
+
+
+def test_reaching_the_end_of_a_partition_is_not_a_failure() -> None:
+    topic = "raaga.xogta.outcomes"
+    bus, _ = bus_over([FakeMessage(topic, b"", b"", error=FakeError("_PARTITION_EOF"))])
+
+    assert bus.poll(topic, "master") is None
+
+
+def test_a_retriable_error_is_polled_through() -> None:
+    topic = "raaga.xogta.outcomes"
+    bus, _ = bus_over([
+        FakeMessage(topic, b"", b"", error=FakeError("_TRANSPORT", retriable=True)),
+    ])
+
+    assert bus.poll(topic, "master") is None
+
+
+def test_an_unrecoverable_consume_error_still_ends_the_run() -> None:
+    """Only the errors named recoverable are swallowed.
+
+    A consumer that cannot authenticate will never succeed by polling again,
+    and hiding that behind a warning would trade one silent failure for
+    another.
+    """
+    topic = "raaga.xogta.outcomes"
+    bus, _ = bus_over([
+        FakeMessage(topic, b"", b"", error=FakeError("_AUTHENTICATION", fatal=True)),
+    ])
+
+    with pytest.raises(RuntimeError, match="Kafka consume failed"):
+        bus.poll(topic, "master")

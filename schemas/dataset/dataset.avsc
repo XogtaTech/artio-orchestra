@@ -1,0 +1,43 @@
+{
+  "type": "record",
+  "name": "Dataset",
+  "namespace": "com.xogtatech.raaga.governance.v1",
+  "doc": "Project-scoped governed dataset registration.",
+  "fields": [
+    {"name": "schema_version", "type": "string", "default": "1.0.0"},
+    {"name": "dataset_id", "type": "string"},
+    {"name": "tenant_id", "type": "string"},
+    {"name": "project_id", "type": "string"},
+    {"name": "name", "type": "string"},
+    {"name": "description", "type": "string", "default": ""},
+    {"name": "owner_id", "type": "string"},
+    {"name": "steward_id", "type": "string"},
+    {
+      "name": "criticality",
+      "type": {
+        "type": "enum",
+        "name": "DatasetCriticality",
+        "symbols": ["LOW", "MEDIUM", "HIGH", "CRITICAL"]
+      },
+      "default": "MEDIUM"
+    },
+    {
+      "name": "lifecycle_state",
+      "type": {
+        "type": "enum",
+        "name": "DatasetLifecycleState",
+        "symbols": ["DRAFT", "ACTIVE", "DEPRECATED", "RETIRED"]
+      },
+      "default": "DRAFT"
+    },
+    {"name": "classification", "type": "string", "default": "INTERNAL"},
+    {"name": "domain_profile", "type": ["null", "string"], "default": null},
+    {"name": "retention_days", "type": ["null", "int"], "default": null},
+    {"name": "legal_hold", "type": "boolean", "default": false},
+    {"name": "tags", "type": {"type": "array", "items": "string"}, "default": []},
+    {"name": "allowed_residency_regions", "type": {"type": "array", "items": "string"}, "default": []},
+    {"name": "created_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "updated_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
+    {"name": "version", "type": "int", "default": 1}
+  ]
+}

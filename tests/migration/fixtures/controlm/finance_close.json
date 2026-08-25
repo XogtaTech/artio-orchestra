@@ -1,0 +1,48 @@
+{
+  "DailyClose": {
+    "Type": "SmartFolder",
+    "ControlmServer": "finance-ctm",
+    "Defaults": {
+      "ConnectionProfile": "finance-prod"
+    },
+    "daily_ledger": {
+      "Type": "Job:Command",
+      "Description": "Daily ledger",
+      "Command": "/opt/jobs/ledger.sh --close",
+      "RerunLimit": "2",
+      "When": {
+        "FromTime": "0930",
+        "WeekDays": ["MON", "TUE", "WED", "THU", "FRI"],
+        "Months": ["JAN", "JUL"],
+        "Calendar": "us-business-days"
+      },
+      "EventsToWaitFor": ["ledger.extracted", "rates.loaded"],
+      "EventsToAdd": ["ledger.closed"],
+      "QuantitativeResources": [
+        {"Resource": "finance-slots", "Quantity": "2"}
+      ],
+      "ControlResources": [
+        {"Resource": "ledger-close", "Type": "Exclusive"}
+      ],
+      "IfActions": [
+        {
+          "If": "EndedNotOK",
+          "Do": {"Type": "Action:Notify", "Destination": "finance-ops"}
+        },
+        {"If": "Late", "Do": {"Type": "Action:Rerun"}},
+        {
+          "If": "EndedOK",
+          "Do": {
+            "Type": "Action:Run",
+            "Folder": "DailyClose",
+            "Job": "settlement_report"
+          }
+        }
+      ]
+    },
+    "settlement_report": {
+      "Type": "Job:Command",
+      "Command": "/opt/jobs/settlement-report.sh"
+    }
+  }
+}

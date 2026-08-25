@@ -1,0 +1,164 @@
+# Operator quickstart
+
+The loop this document covers: **define a job → run it now → find out what
+happened → fix it**. Everything happens through the Master API (or the
+console served on the same port); no DAG files are ever written or deployed.
+
+Prerequisites: a running Master (API on `:8080`), at least one registered
+agent, and an operator principal. Header-auth examples below; JWKS
+deployments send `Authorization: Bearer <token>` instead of the audit headers.
+
+```sh
+MASTER=http://localhost:18080
+PROJECT=finance
+OPERATOR=you@company.example
+auth() { curl -sS -H "X-Raaga-Project-ID: $PROJECT" -H "X-Raaga-Operator-ID: $OPERATOR" "$@"; }
+```
+
+## 1. Place work: register a target environment
+
+An environment says *where* jobs run and *which agents* serve it.
+
+```sh
+auth -X POST "$MASTER/projects/$PROJECT/environments" \
+  -H 'Content-Type: application/json' -d '{
+    "environment_id": "prod-eks",
+    "name": "Finance production",
+    "kind": "K8S_CLUSTER",
+    "region": "us-east-1",
+    "runtime_identity_ref": "irsa:finance-runner",
+    "serving_agents": ["finance-agent-a"],
+    "endpoints": {"airflow": "https://airflow.finance.internal"}
+  }'
+```
+
+## 2. Define the job
+
+A job is data: runtime, placement, command, retries, timeout. No DAG.
+
+```sh
+auth -X POST "$MASTER/projects/$PROJECT/jobs" \
+  -H 'Content-Type: application/json' -d '{
+    "job_id": "daily-ledger",
+    "name": "Daily ledger",
+    "job_type": "batch",
+    "launch_spec": {
+      "runtime_type": "PYTHON",
+      "target_environment_ref": "prod-eks",
+      "execution_mode": "LOCAL_POD",
+      "image": "registry.example/ledger:2026.08",
+      "command": ["python", "-m", "ledger"],
+      "args": ["--date", "{{ run_date }}"],
+      "env": {"MODE": "prod"}
+    },
+    "priority": 50,
+    "retries": 2,
+    "timeout_seconds": 900,
+    "enabled": true
+  }'
+```
+
+## 3. Schedule it (or just run it now)
+
+A schedule routes the job through a Child Airflow with a time or event
+trigger; dependencies, calendars, SLA guards, and resources attach here.
+
+Business calendars come as rule-generated presets — all Canadian federal and
+provincial/territorial calendars, US federal, England & Wales banking,
+euro-area TARGET, and Japanese public holidays (lunar-based regions add
+their own dates):
+
+```sh
+auth "$MASTER/calendar-presets"
+auth -X POST "$MASTER/projects/$PROJECT/calendars/presets/ca-federal" \
+  -H 'Content-Type: application/json' -d '{"years": [2026, 2027]}'
+```
+
+```sh
+auth -X POST "$MASTER/projects/$PROJECT/jobs/daily-ledger/schedule" \
+  -H 'Content-Type: application/json' -d '{
+    "tenant_id": "xogta",
+    "child_airflow_ref": "finance-child",
+    "environment_name": "production",
+    "time_trigger": {"time_zone": "UTC", "cron": "0 6 * * 1-5"},
+    "misfire_policy": "SKIP"
+  }'
+
+# Or run immediately without a schedule:
+auth -X POST "$MASTER/projects/$PROJECT/jobs/daily-ledger/runs"
+```
+
+## 4. Watch it land
+
+Run requests move `PENDING → DISPATCHED`, then outcomes project in:
+
+```sh
+auth "$MASTER/projects/$PROJECT/run-requests?limit=10"
+auth "$MASTER/projects/$PROJECT/runs?limit=100"
+auth "$MASTER/projects/$PROJECT/runs?job_id=daily-ledger&limit=20"
+```
+
+The console shows the same projections (`/` on the Master); runs refresh
+automatically every 15 seconds.
+
+## 5. Debug failures
+
+**Run failed** — the run record carries exit code, error text, and metrics:
+
+```sh
+auth "$MASTER/projects/$PROJECT/jobs/daily-ledger/runs?limit=5"
+```
+
+Local executions stream stdout/stderr to per-run log files on the agent
+(`agent.logs.enabled` in the agent chart, one file per message ID under
+`/var/lib/raaga/logs`). Read them where the pod ran:
+
+```sh
+kubectl exec -n raaga deploy/raaga-agent -- ls /var/lib/raaga/logs
+```
+
+**Job never started** — check what the scheduler is waiting on. Blocked
+gates include job-disabled, dependencies, events, resources, and SLA
+windows; the console's Overview surfaces schedule state per job.
+
+**Record quarantined** — malformed or repeatedly failing records land in the
+dead-letter topic with capped backoff first:
+
+```sh
+raaga dead-letter inspect --tenant-id xogta --limit 10 --json
+raaga dead-letter replay --tenant-id xogta --limit 10 --json
+```
+
+`replay` republishes inspected records back to their source topics; run it
+after fixing the underlying cause.
+
+(Quarantine visibility in the console itself is a known gap; the CLI is the
+interface today.)
+
+**Agent unhealthy** — heartbeat staleness drives both the health projection
+and Kubernetes probes:
+
+```sh
+auth "$MASTER/projects/$PROJECT/child-airflows/health"
+kubectl get pods -n raaga -l app.kubernetes.io/name=raaga-agent
+```
+
+## 6. Cancel
+
+Pending requests cancel before dispatch; active remote runs cancel through
+the durable control path:
+
+```sh
+auth -X DELETE "$MASTER/projects/$PROJECT/run-requests/<request-id>"
+auth -X POST "$MASTER/projects/$PROJECT/runs/<run-id>/cancel" \
+  -H 'Content-Type: application/json' -d '{"reason":"bad input date"}'
+```
+
+## Where to look when something is off
+
+| Symptom | First stop |
+| --- | --- |
+| Run stuck RUNNING | Agent logs + `child-airflows/health`; stale heartbeats mean a blocked worker |
+| Request never DISPATCHED | Scheduler gates (dependencies/resources) or leader lease; check `/metrics` worker counters |
+| Outcomes missing but job ran | Outcome topic lag — postgres transport: `raaga_bus_lag` on `/metrics`; kafka: consumer group lag |
+| Everything 401 | Auth mode vs. console token injection (see master chart README) |

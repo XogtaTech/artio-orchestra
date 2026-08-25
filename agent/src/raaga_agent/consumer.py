@@ -1,0 +1,424 @@
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from typing import Dict, Optional, Set
+
+from raaga_core import (
+    CancelExecution,
+    CapacityClass,
+    ContractCodec,
+    ContractDecodeError,
+    Outcome,
+    WorkDispatch,
+)
+from raaga_kafka import ConsumerRetryCoordinator, DeadLetterPublisher, MessageBus, TopicNames
+
+from raaga_agent.drivers import (
+    CheckpointingRuntimeDriver,
+    DriverRegistry,
+    ResumableRuntimeDriver,
+    RuntimeDriver,
+)
+from raaga_agent.execution_store import SQLiteExecutionStore
+from raaga_agent.generic_dag import ExecutionPlan, GenericDagInterpreter
+from raaga_agent.local_triggers import (
+    LocalConditionEvaluator,
+    LocalResourceLease,
+    LocalResourceManager,
+)
+from raaga_agent.reporter import OutcomeReporter
+from raaga_agent.runtime_credentials import (
+    RuntimeCredentialSession,
+    RuntimeCredentialSessionFactory,
+)
+
+
+@dataclass(frozen=True)
+class ActiveExecution:
+    run_id: str
+    started_at: datetime
+    plan: ExecutionPlan
+    resource_lease: Optional[LocalResourceLease]
+    credential_session: Optional[RuntimeCredentialSession] = None
+    # The dispatch and its Kafka record are retained so a resumable execution can
+    # be advanced and acknowledged on a later cycle. A broker does not redeliver
+    # an uncommitted record to a live consumer, so the agent must drive its own
+    # in-flight work rather than waiting to see the record again.
+    work: Optional[WorkDispatch] = None
+    record: object = None
+    spot_first: bool = False
+    fallback_pool: Optional[str] = None
+    checkpoint_ref: Optional[str] = None
+
+
+class WorkConsumer:
+    def __init__(
+        self,
+        agent_id: str,
+        tenant_id: str,
+        project_id: str,
+        bus: MessageBus,
+        codec: ContractCodec,
+        driver: RuntimeDriver,
+        reporter: OutcomeReporter,
+        generic_dag: Optional[GenericDagInterpreter] = None,
+        local_conditions: Optional[LocalConditionEvaluator] = None,
+        local_resources: Optional[LocalResourceManager] = None,
+        driver_registry: Optional[DriverRegistry] = None,
+        credential_sessions: Optional[RuntimeCredentialSessionFactory] = None,
+        execution_store: Optional[SQLiteExecutionStore] = None,
+        dead_letter_publisher: Optional[DeadLetterPublisher] = None,
+        retry_coordinator: Optional[ConsumerRetryCoordinator] = None,
+    ) -> None:
+        self._agent_id = agent_id
+        self._topic = TopicNames.work(tenant_id, project_id)
+        self._consumer_group = "raaga-agent-{}".format(agent_id)
+        self._bus = bus
+        self._codec = codec
+        self._drivers = driver_registry or DriverRegistry.with_local_driver(driver)
+        self._generic_dag = generic_dag or GenericDagInterpreter()
+        self._local_conditions = local_conditions or LocalConditionEvaluator()
+        self._local_resources = local_resources or LocalResourceManager()
+        self._credential_sessions = credential_sessions
+        self._reporter = reporter
+        self._execution_store = execution_store
+        self._dead_letters = dead_letter_publisher or DeadLetterPublisher(tenant_id, bus, codec)
+        self._retries = retry_coordinator
+        self._processed_message_ids: Set[str] = set()
+        self._active_executions: Dict[str, ActiveExecution] = {}
+
+    def process_once(self) -> Optional[Outcome]:
+        outcome = self._advance_active_executions()
+        if outcome is not None:
+            return outcome
+        record = self._bus.poll(self._topic, self._consumer_group)
+        if record is None:
+            return None
+        if self._retries is not None:
+            retry = self._retries.prepare(record, self._consumer_group)
+            if retry is not None and retry.status == "EXHAUSTED":
+                self._dead_letters.quarantine(
+                    record, self._consumer_group,
+                    self._retries.exhausted_error(retry),
+                )
+                return None
+        try:
+            return self._process_record(record)
+        except Exception as error:
+            if self._retries is None:
+                raise
+            retry = self._retries.failed(record, self._consumer_group, error)
+            if retry.status != "EXHAUSTED":
+                raise
+            self._dead_letters.quarantine(
+                record, self._consumer_group,
+                self._retries.exhausted_error(retry),
+            )
+            return None
+
+    def _process_record(self, record) -> Optional[Outcome]:
+        try:
+            work = self._codec.decode_dispatch(record.value)
+            if record.key != work.envelope.project_id:
+                raise ValueError("dispatch project does not match Kafka record key")
+            self._validate_target(work)
+        except (ContractDecodeError, ValueError) as error:
+            self._dead_letters.quarantine(record, self._consumer_group, error)
+            if self._retries is not None:
+                self._retries.succeeded(record, self._consumer_group)
+            return None
+        persisted = (
+            self._execution_store.find(work.envelope.message_id)
+            if self._execution_store is not None
+            else None
+        )
+        if persisted is not None and persisted.status == "COMPLETED":
+            self._acknowledge(record)
+            return None
+        if work.envelope.message_id in self._processed_message_ids:
+            self._acknowledge(record)
+            return None
+
+        active = self._active_executions.get(work.envelope.message_id)
+        if active is None:
+            started_at = _utc_now_millis()
+            plan = self._generic_dag.interpret(work)
+            requested_resources = plan.resources
+            if persisted is not None and persisted.resume_pool is not None:
+                plan = replace(
+                    plan,
+                    resources=replace(
+                        plan.resources,
+                        pool=persisted.resume_pool,
+                        capacity_class=CapacityClass.STANDARD,
+                        fallback_pool=None,
+                    ),
+                )
+            if not self._local_conditions.ready(plan, started_at):
+                return None
+            lease = self._local_resources.acquire(plan)
+            if lease is None:
+                return None
+            plan = self._plan_for_lease(plan, lease)
+            credential_session = None
+            try:
+                if self._credential_sessions is not None:
+                    credential_session = self._credential_sessions.open(plan)
+                if credential_session is not None:
+                    plan = credential_session.plan
+            except Exception:
+                self._local_resources.release(lease)
+                raise
+            run_id = work.schedule_instance_id
+            if self._execution_store is not None:
+                persisted = self._execution_store.start(
+                    work.envelope.message_id,
+                    run_id,
+                    plan.runtime_type,
+                    started_at,
+                    selected_pool=lease.pool,
+                    schedule_instance_id=work.schedule_instance_id,
+                    attempt_id=work.attempt_id,
+                    attempt_number=work.attempt_number,
+                    parent_attempt_id=work.parent_attempt_id,
+                )
+                run_id = persisted.run_id
+                started_at = persisted.started_at
+                if persisted.resume_pool is not None and lease.pool is not None:
+                    persisted = self._execution_store.mark_resumed(
+                        work.envelope.message_id, lease.pool
+                    )
+            active = ActiveExecution(
+                run_id=run_id,
+                started_at=started_at,
+                plan=plan,
+                resource_lease=lease,
+                credential_session=credential_session,
+                work=work,
+                record=record,
+                spot_first=(
+                    requested_resources.capacity_class is CapacityClass.SPOT_FIRST
+                    and lease.pool == requested_resources.pool
+                ),
+                fallback_pool=requested_resources.fallback_pool,
+                checkpoint_ref=(persisted.checkpoint_ref if persisted is not None else None),
+            )
+            self._active_executions[work.envelope.message_id] = active
+            try:
+                self._reporter.progress(work, active.run_id, active.started_at)
+            except Exception:
+                self._release_active(work.envelope.message_id)
+                raise
+        driver = self._drivers.resolve(active.plan.runtime_type)
+        try:
+            result = self._drive(driver, active)
+        except Exception:
+            try:
+                if isinstance(driver, ResumableRuntimeDriver):
+                    driver.cancel(work.envelope.message_id)
+            finally:
+                self._release_active(work.envelope.message_id)
+            raise
+        if result is None:
+            return None
+        if result.preemption is not None:
+            return self._handle_preemption(record, work, active, driver, result)
+        return self._finalize(record, work, active, result)
+
+    def _finalize(self, record, work: WorkDispatch, active: ActiveExecution, result) -> Outcome:
+        ended_at = _utc_now_millis()
+        outcome = self._reporter.final(
+            work,
+            active.run_id,
+            active.started_at,
+            ended_at,
+            result,
+        )
+        if self._execution_store is not None:
+            self._execution_store.complete(work.envelope.message_id, ended_at)
+        self._release_active(work.envelope.message_id)
+        self._processed_message_ids.add(work.envelope.message_id)
+        self._acknowledge(record)
+        return outcome
+
+    def _advance_active_executions(self) -> Optional[Outcome]:
+        """Drive already-started resumable executions to completion.
+
+        Deferred work reports progress and then returns ``None`` until the
+        runtime finishes. The record that started it is never redelivered by a
+        broker while the consumer holds its partition, so the agent advances
+        each in-flight execution itself on every cycle.
+        """
+        for message_id, pending in list(self._active_executions.items()):
+            if pending.work is None or pending.record is None:
+                continue
+            active = pending
+            if active.resource_lease is None:
+                active = self._activate_pending_fallback(message_id, active)
+                if active is None:
+                    continue
+            driver = self._drivers.resolve(active.plan.runtime_type)
+            if (
+                not isinstance(driver, ResumableRuntimeDriver)
+                and active.checkpoint_ref is None
+            ):
+                continue
+            try:
+                result = self._drive(driver, active)
+            except Exception:
+                try:
+                    driver.cancel(message_id)
+                finally:
+                    self._release_active(message_id)
+                raise
+            if result is None:
+                continue
+            if result.preemption is not None:
+                return self._handle_preemption(
+                    active.record, active.work, active, driver, result
+                )
+            return self._finalize(active.record, active.work, active, result)
+        return None
+
+    @staticmethod
+    def _drive(driver, active: ActiveExecution):
+        if active.checkpoint_ref is not None:
+            if not isinstance(driver, CheckpointingRuntimeDriver):
+                raise ValueError("runtime produced a checkpoint but cannot resume it")
+            return driver.resume(active.plan, active.checkpoint_ref)
+        if isinstance(driver, ResumableRuntimeDriver):
+            return driver.advance(active.plan)
+        return driver.execute(active.plan)
+
+    def _handle_preemption(self, record, work, active, driver, result) -> None:
+        if not active.spot_first or active.fallback_pool is None:
+            raise ValueError("preemption is valid only for an active SPOT_FIRST pool")
+        checkpoint_ref = result.preemption.checkpoint_ref
+        if (
+            checkpoint_ref is None
+            and active.plan.resources.checkpoint_enabled
+            and isinstance(driver, CheckpointingRuntimeDriver)
+        ):
+            checkpoint_ref = driver.checkpoint(active.plan)
+        if self._execution_store is not None:
+            self._execution_store.record_preemption(
+                work.envelope.message_id,
+                result.preemption.reason,
+                active.fallback_pool,
+                checkpoint_ref,
+            )
+        fallback_plan = replace(
+            active.plan,
+            resources=replace(
+                active.plan.resources,
+                pool=active.fallback_pool,
+                capacity_class=CapacityClass.STANDARD,
+                fallback_pool=None,
+            ),
+        )
+        self._release_active(work.envelope.message_id)
+        self._active_executions[work.envelope.message_id] = replace(
+            active,
+            plan=fallback_plan,
+            resource_lease=None,
+            credential_session=None,
+            spot_first=False,
+            fallback_pool=None,
+            checkpoint_ref=checkpoint_ref,
+        )
+        return None
+
+    def _activate_pending_fallback(
+        self, message_id: str, active: ActiveExecution
+    ) -> Optional[ActiveExecution]:
+        lease = self._local_resources.acquire(active.plan)
+        if lease is None:
+            return None
+        plan = self._plan_for_lease(active.plan, lease)
+        credential_session = None
+        try:
+            if self._credential_sessions is not None:
+                credential_session = self._credential_sessions.open(plan)
+            if credential_session is not None:
+                plan = credential_session.plan
+            if self._execution_store is not None and lease.pool is not None:
+                self._execution_store.mark_resumed(message_id, lease.pool)
+        except Exception:
+            self._local_resources.release(lease)
+            if credential_session is not None:
+                credential_session.close()
+            raise
+        resumed = replace(
+            active,
+            plan=plan,
+            resource_lease=lease,
+            credential_session=credential_session,
+        )
+        self._active_executions[message_id] = resumed
+        return resumed
+
+    @staticmethod
+    def _plan_for_lease(
+        plan: ExecutionPlan, lease: LocalResourceLease
+    ) -> ExecutionPlan:
+        if lease.pool is None:
+            return plan
+        return replace(
+            plan,
+            resources=replace(
+                plan.resources,
+                pool=lease.pool,
+                capacity_class=CapacityClass.STANDARD,
+                fallback_pool=None,
+            ),
+        )
+
+    def _acknowledge(self, record) -> None:
+        self._bus.acknowledge(record, self._consumer_group)
+        if self._retries is not None:
+            self._retries.succeeded(record, self._consumer_group)
+
+    def _release_active(self, message_id: str) -> None:
+        active = self._active_executions.pop(message_id, None)
+        if active is not None:
+            try:
+                if active.credential_session is not None:
+                    active.credential_session.close()
+            finally:
+                if active.resource_lease is not None:
+                    self._local_resources.release(active.resource_lease)
+
+    def cancel_execution(self, command: CancelExecution) -> Optional[Outcome]:
+        if self._execution_store is None:
+            raise RuntimeError("cancellation requires a durable execution store")
+        execution = self._execution_store.find(command.target_message_id)
+        if execution is None:
+            raise KeyError("unknown execution")
+        if execution.status == "COMPLETED":
+            return None
+        if execution.run_id != command.run_id:
+            raise ValueError("cancellation run does not match execution")
+        driver = self._drivers.resolve(execution.runtime_type)
+        if not isinstance(driver, ResumableRuntimeDriver):
+            raise ValueError("active runtime does not support external cancellation")
+        driver.cancel(command.target_message_id)
+        ended_at = _utc_now_millis()
+        outcome = self._reporter.cancelled(
+            command,
+            execution.started_at,
+            ended_at,
+        )
+        self._execution_store.complete(command.target_message_id, ended_at)
+        self._release_active(command.target_message_id)
+        self._processed_message_ids.add(command.target_message_id)
+        return outcome
+
+    def _validate_target(self, work: WorkDispatch) -> None:
+        if work.envelope.target != self._agent_id:
+            raise ValueError(
+                "work targets {}, not {}".format(work.envelope.target, self._agent_id)
+            )
+
+
+def _utc_now_millis() -> datetime:
+    current = datetime.now(timezone.utc)
+    return current.replace(microsecond=(current.microsecond // 1000) * 1000)

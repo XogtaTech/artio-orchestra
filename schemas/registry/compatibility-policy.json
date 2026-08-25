@@ -1,0 +1,63 @@
+{
+  "compatibility": "FULL_TRANSITIVE",
+  "subjects": {
+    "work.dispatch-value": {
+      "schema": "schemas/work_dispatch/work_dispatch.avsc",
+      "references": [
+        {
+          "name": "com.xogtatech.raaga.v1.Envelope",
+          "subject": "raaga-envelope",
+          "version": 1
+        }
+      ]
+    },
+    "outcome-value": {
+      "schema": "schemas/outcome/outcome.avsc",
+      "references": [
+        {
+          "name": "com.xogtatech.raaga.v1.Envelope",
+          "subject": "raaga-envelope",
+          "version": 1
+        }
+      ]
+    },
+    "child-heartbeat-value": {
+      "schema": "schemas/heartbeat/heartbeat.avsc",
+      "references": [
+        {
+          "name": "com.xogtatech.raaga.v1.Envelope",
+          "subject": "raaga-envelope",
+          "version": 1
+        }
+      ]
+    },
+    "cancel-execution-value": {
+      "schema": "schemas/cancellation/cancel_execution.avsc",
+      "references": []
+    },
+    "dead-letter-value": {
+      "schema": "schemas/dead_letter/dead_letter.avsc",
+      "references": []
+    },
+    "governance.dataset-value": {
+      "schema": "schemas/dataset/dataset.avsc",
+      "references": []
+    },
+    "governance.dataset-version-value": {
+      "schema": "schemas/dataset_version/dataset_version.avsc",
+      "references": []
+    },
+    "governance.artifact-reference-value": {
+      "schema": "schemas/governance/artifact_reference.avsc",
+      "references": []
+    },
+    "governance.evidence-event-value": {
+      "schema": "schemas/governance/evidence_event.avsc",
+      "references": []
+    },
+    "governance.ocds-profile-value": {
+      "schema": "schemas/governance/ocds_profile.avsc",
+      "references": []
+    }
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "groups": [
+    {
+      "name": "DailyClose",
+      "jobs": [
+        {
+          "id": "daily_ledger",
+          "name": "Daily ledger",
+          "type": "command",
+          "command": "/opt/jobs/ledger.sh --close",
+          "agent_list": "finance-agents",
+          "retries": 2,
+          "timeout_seconds": 3600,
+          "calendar": {
+            "run_times": ["09:30", "17:00"],
+            "weekdays": ["MON", "TUE", "WED", "THU", "FRI"],
+            "months": ["JAN", "JUL"],
+            "calendar_id": "us-business-days"
+          },
+          "time_dependency": {
+            "earliest_start": "2026-07-29T13:00:00Z",
+            "latest_start": "2026-07-29T14:00:00Z",
+            "must_complete_by": "2026-07-29T15:00:00Z"
+          },
+          "dependency_logic": "all",
+          "dependencies": [
+            {"type": "job", "job_id": "extract", "condition": "success"},
+            {"type": "job", "job_id": "rates", "condition": "done"},
+            {
+              "type": "file",
+              "path": "/landing",
+              "pattern": "*.ready",
+              "event": "arrival",
+              "min_size": 128,
+              "stable_for": 30
+            },
+            {"type": "variable", "name": "ledger.enabled"}
+          ],
+          "events": ["ledger.closed"],
+          "actions": [
+            {"on": "failure", "type": "notify", "channel": "finance-ops"},
+            {"on": "late", "type": "rerun"},
+            {"on": "sla_breach", "type": "set_signal", "signal": "ledger.sla"}
+          ]
+        }
+      ]
+    }
+  ],
+  "jobs": [
+    {"id": "extract", "type": "command", "command": "/opt/jobs/extract.sh"},
+    {"id": "rates", "type": "command", "command": "/opt/jobs/rates.sh"}
+  ]
+}

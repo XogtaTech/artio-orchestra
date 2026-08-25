@@ -1,0 +1,332 @@
+{{- if and (ne .Values.master.storageBackend "postgres") (not .Values.master.state.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "raaga-master.name" . }}-state
+  labels:
+    {{- include "raaga-master.labels" . | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- if .Values.master.state.storageClassName }}
+  storageClassName: {{ .Values.master.state.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.master.state.size }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "raaga-master.name" . }}-control
+  labels:
+    {{- include "raaga-master.labels" . | nindent 4 }}
+    app.kubernetes.io/component: control
+spec:
+  replicas: {{ .Values.master.replicas }}
+  strategy:
+    {{- if eq .Values.master.storageBackend "postgres" }}
+    type: RollingUpdate
+    {{- else }}
+    type: Recreate
+    {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "raaga-master.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: control
+  template:
+    metadata:
+      labels:
+        {{- include "raaga-master.labels" . | nindent 8 }}
+        app.kubernetes.io/component: control
+        {{- with .Values.master.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "raaga-master.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: "{{ .Values.master.image.repository }}:{{ .Values.master.image.tag }}"
+          imagePullPolicy: {{ .Values.master.image.pullPolicy }}
+          args:
+            - uvicorn
+            - raaga_master.api:app
+            - --host
+            - 0.0.0.0
+            - --port
+            - {{ .Values.master.api.port | quote }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.master.api.port }}
+          env:
+            - name: RAAGA_REGISTRY_DATABASE
+              value: /var/lib/raaga/master.db
+            - name: RAAGA_MASTER_STORAGE_BACKEND
+              value: {{ .Values.master.storageBackend | quote }}
+            {{- if .Values.master.registry.postgres.enabled }}
+            - name: RAAGA_REGISTRY_POSTGRES_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.master.registry.postgres.secretName }}
+                  key: {{ .Values.master.registry.postgres.secretKey }}
+            {{- end }}
+            - name: RAAGA_HEARTBEAT_STALE_SECONDS
+              value: {{ .Values.master.api.heartbeatStaleSeconds | quote }}
+            - name: RAAGA_AUTH_MODE
+              value: {{ .Values.master.auth.mode | quote }}
+            {{- if dig "console" "enabled" false .Values.master.api }}
+            - name: RAAGA_CONSOLE_DIST
+              value: /app/console-dist
+            - name: RAAGA_BUS_LABEL
+              value: {{ ternary "PostgreSQL" "Kafka" (eq .Values.transport "postgres") | quote }}
+            {{- end }}
+            - name: RAAGA_OIDC_ISSUER
+              value: {{ .Values.master.auth.issuer | quote }}
+            - name: RAAGA_OIDC_AUDIENCE
+              value: {{ .Values.master.auth.audience | quote }}
+            - name: RAAGA_OIDC_JWKS_URL
+              value: {{ .Values.master.auth.jwksUrl | quote }}
+            - name: RAAGA_OIDC_JWKS_CACHE_SECONDS
+              value: {{ .Values.master.auth.jwksCacheSeconds | quote }}
+            {{- if eq .Values.master.auth.mode "jwt" }}
+            - name: RAAGA_OIDC_HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.master.auth.secretName }}
+                  key: {{ .Values.master.auth.secretKey }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            failureThreshold: 30
+            periodSeconds: 2
+          resources:
+            {{- toYaml .Values.master.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/raaga
+            - name: tmp
+              mountPath: /tmp
+        - name: scheduler
+          image: "{{ .Values.master.image.repository }}:{{ .Values.master.image.tag }}"
+          imagePullPolicy: {{ .Values.master.image.pullPolicy }}
+          args: ["python", "-m", "raaga_master", "scheduler"]
+          env:
+            - name: RAAGA_TENANT_ID
+              value: {{ .Values.master.tenantId | quote }}
+            - name: RAAGA_REPOSITORY_ROOT
+              value: /app
+            - name: RAAGA_STATE_DATABASE
+              value: /var/lib/raaga/master.db
+            - name: RAAGA_MASTER_STORAGE_BACKEND
+              value: {{ .Values.master.storageBackend | quote }}
+            {{- if .Values.master.registry.postgres.enabled }}
+            - name: RAAGA_REGISTRY_POSTGRES_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.master.registry.postgres.secretName }}
+                  key: {{ .Values.master.registry.postgres.secretKey }}
+            {{- end }}
+            - name: RAAGA_SCHEDULER_POLL_SECONDS
+              value: {{ .Values.master.scheduler.pollSeconds | quote }}
+            - name: RAAGA_SCHEDULER_LEADER_LEASE_SECONDS
+              value: {{ .Values.master.scheduler.leaderLeaseSeconds | quote }}
+            - name: RAAGA_SCHEDULER_LEADER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: RAAGA_SCHEDULER_MAX_CATCHUP_DISPATCHES
+              value: {{ .Values.master.scheduler.maxCatchupDispatches | quote }}
+            - name: RAAGA_SCHEDULER_MAX_CATCHUP_MINUTES
+              value: {{ .Values.master.scheduler.maxCatchupMinutes | quote }}
+            - name: RAAGA_TRANSPORT
+              value: {{ .Values.transport | quote }}
+            {{- if eq .Values.transport "postgres" }}
+            - name: RAAGA_BUS_DATABASE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bus.postgres.secretName }}
+                  key: {{ .Values.bus.postgres.secretKey }}
+            - name: RAAGA_BUS_LEASE_SECONDS
+              value: {{ .Values.bus.postgres.leaseSeconds | quote }}
+            {{- else }}
+            - name: RAAGA_KAFKA_BOOTSTRAP_SERVERS
+              value: {{ .Values.kafka.bootstrapServers | quote }}
+            - name: RAAGA_KAFKA_SSL_CA_LOCATION
+              value: /var/run/raaga/kafka/ca.crt
+            - name: RAAGA_KAFKA_SSL_CERTIFICATE_LOCATION
+              value: /var/run/raaga/kafka/tls.crt
+            - name: RAAGA_KAFKA_SSL_KEY_LOCATION
+              value: /var/run/raaga/kafka/tls.key
+            {{- end }}
+            {{- if eq .Values.transport "kafka" }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.kafka.secretName }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.master.resources | nindent 12 }}
+          readinessProbe:
+            exec:
+              command: ["python", "-m", "raaga_core.health", "/tmp/raaga-ready", {{ .Values.master.health.workerMaxAgeSeconds | quote }}]
+          livenessProbe:
+            exec:
+              command: ["python", "-m", "raaga_core.health", "/tmp/raaga-ready", {{ .Values.master.health.workerMaxAgeSeconds | quote }}]
+            initialDelaySeconds: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/raaga
+            {{- if eq .Values.transport "kafka" }}
+            - name: kafka-tls
+              mountPath: /var/run/raaga/kafka
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+        - name: notification-delivery
+          image: "{{ .Values.master.image.repository }}:{{ .Values.master.image.tag }}"
+          imagePullPolicy: {{ .Values.master.image.pullPolicy }}
+          args: ["python", "-m", "raaga_master", "notification-delivery"]
+          env:
+            - name: RAAGA_STATE_DATABASE
+              value: /var/lib/raaga/master.db
+            - name: RAAGA_MASTER_STORAGE_BACKEND
+              value: {{ .Values.master.storageBackend | quote }}
+            {{- if .Values.master.registry.postgres.enabled }}
+            - name: RAAGA_REGISTRY_POSTGRES_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.master.registry.postgres.secretName }}
+                  key: {{ .Values.master.registry.postgres.secretKey }}
+            {{- end }}
+            - name: RAAGA_NOTIFICATION_WEBHOOKS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.master.notifications.secretName }}
+                  key: {{ .Values.master.notifications.secretKey }}
+            - name: RAAGA_NOTIFICATION_POLL_SECONDS
+              value: {{ .Values.master.notifications.pollSeconds | quote }}
+            - name: RAAGA_NOTIFICATION_RETRY_SECONDS
+              value: {{ .Values.master.notifications.retrySeconds | quote }}
+            - name: RAAGA_NOTIFICATION_LEASE_SECONDS
+              value: {{ .Values.master.notifications.leaseSeconds | quote }}
+            - name: RAAGA_NOTIFICATION_BATCH_SIZE
+              value: {{ .Values.master.notifications.batchSize | quote }}
+            - name: RAAGA_NOTIFICATION_TIMEOUT_SECONDS
+              value: {{ .Values.master.notifications.timeoutSeconds | quote }}
+          resources:
+            {{- toYaml .Values.master.resources | nindent 12 }}
+          readinessProbe:
+            exec:
+              command: ["python", "-m", "raaga_core.health", "/tmp/raaga-ready", {{ .Values.master.health.workerMaxAgeSeconds | quote }}]
+          livenessProbe:
+            exec:
+              command: ["python", "-m", "raaga_core.health", "/tmp/raaga-ready", {{ .Values.master.health.workerMaxAgeSeconds | quote }}]
+            initialDelaySeconds: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/raaga
+            - name: tmp
+              mountPath: /tmp
+        {{- if and .Values.master.backup.enabled (ne .Values.master.storageBackend "postgres") }}
+        - name: state-backup
+          image: "{{ .Values.master.image.repository }}:{{ .Values.master.image.tag }}"
+          imagePullPolicy: {{ .Values.master.image.pullPolicy }}
+          command: ["sh", "-c"]
+          args:
+            - >-
+              while true; do
+                python -m raaga_master.recovery backup
+                --database /var/lib/raaga/master.db
+                --directory /var/lib/raaga-backups
+                --retention-days {{ .Values.master.backup.retentionDays }};
+                sleep {{ .Values.master.backup.intervalSeconds }};
+              done
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/raaga
+              readOnly: true
+            - name: backups
+              mountPath: /var/lib/raaga-backups
+            - name: tmp
+              mountPath: /tmp
+        {{- end }}
+      volumes:
+        - name: state
+          {{- if eq .Values.master.storageBackend "postgres" }}
+          emptyDir: {}
+          {{- else }}
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-state" (include "raaga-master.name" .)) .Values.master.state.existingClaim }}
+          {{- end }}
+        {{- if eq .Values.transport "kafka" }}
+        - name: kafka-tls
+          secret:
+            secretName: {{ .Values.kafka.secretName }}
+        {{- end }}
+        - name: tmp
+          emptyDir: {}
+        {{- if and .Values.master.backup.enabled (ne .Values.master.storageBackend "postgres") }}
+        - name: backups
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-backups" (include "raaga-master.name" .)) .Values.master.backup.existingClaim }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "raaga-master.name" . }}-api
+  labels:
+    {{- include "raaga-master.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: {{ include "raaga-master.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: control
+  ports:
+    - name: http
+      port: {{ .Values.master.api.port }}
+      targetPort: http

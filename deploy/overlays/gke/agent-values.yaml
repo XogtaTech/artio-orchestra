@@ -1,0 +1,35 @@
+agent:
+  id: finance-agent-a
+  tenantId: xogta
+  projectId: finance
+  serviceAccount:
+    create: true
+    name: raaga-agent
+    annotations:
+      iam.gke.io/gcp-service-account: REPLACE_AGENT_GSA@REPLACE_GCP_PROJECT_ID.iam.gserviceaccount.com
+  podLabels: {}
+  image:
+    repository: REPLACE_GCP_REGION-docker.pkg.dev/REPLACE_GCP_PROJECT_ID/REPLACE_ARTIFACT_REPOSITORY/raaga-agent
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  targetEnvironments:
+    - finance-gke
+
+kafka:
+  bootstrapServers: REPLACE_KAFKA_BOOTSTRAP_SERVERS
+  secretName: raaga-agent-kafka
+
+airflow:
+  postgresql:
+    enabled: false
+  data:
+    metadataSecretName: raaga-agent-airflow-metadata
+    resultBackendSecretName: raaga-agent-airflow-metadata
+    metadataConnection: null
+  workers:
+    kubernetes:
+      serviceAccount:
+        create: true
+        name: raaga-runtime
+        annotations:
+          iam.gke.io/gcp-service-account: REPLACE_RUNTIME_GSA@REPLACE_GCP_PROJECT_ID.iam.gserviceaccount.com

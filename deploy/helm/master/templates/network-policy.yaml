@@ -1,0 +1,69 @@
+{{- $selector := dict "app.kubernetes.io/name" (include "raaga-master.name" .) "app.kubernetes.io/instance" .Release.Name -}}
+{{- if .Values.master.networkPolicy.ingressEnabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "raaga-master.name" . }}-deny-ingress
+  labels:
+    {{- include "raaga-master.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "raaga-master.name" . }}-api-ingress
+  labels:
+    {{- include "raaga-master.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+      app.kubernetes.io/component: control
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+        {{- with .Values.master.networkPolicy.apiIngressNamespaceSelector }}
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.master.api.port }}
+{{- end }}
+{{- if .Values.master.networkPolicy.egressEnabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "raaga-master.name" . }}-restricted-egress
+  labels:
+    {{- include "raaga-master.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    {{- range .Values.master.networkPolicy.egressRules }}
+    - to:
+        - ipBlock:
+            cidr: {{ .cidr | quote }}
+      ports:
+        - protocol: {{ .protocol }}
+          port: {{ .port }}
+    {{- end }}
+{{- end }}

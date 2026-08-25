@@ -1,0 +1,2152 @@
+import os
+import json
+import logging
+from base64 import b64decode, b64encode
+from dataclasses import asdict
+from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Set
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from raaga_calendar import BusinessCalendar
+from raaga_calendar.presets import PresetError, preset_calendar, preset_summaries
+from raaga_core import (
+    ActionEvent,
+    ActionType,
+    ArtifactReference,
+    CancelExecution,
+    ContractCodec,
+    Dataset,
+    DatasetCriticality,
+    DatasetLifecycleState,
+    DatasetVersion,
+    DigestAlgorithm,
+    DependencyCondition,
+    DependencyLogic,
+    ExecutionMode,
+    EvidenceEvent,
+    EvidenceStatus,
+    JobAction,
+    JobDependency,
+    LaunchSpec,
+    LockMode,
+    MisfirePolicy,
+    OutcomeStatus,
+    OperationType,
+    OcdsPublicationProfile,
+    RuntimeResources,
+    RuntimeType,
+    configure_json_logging,
+    new_trace_context,
+    reset_trace_context,
+    set_trace_context,
+)
+from raaga_kafka import TopicNames
+from raaga_master.dispatch_outbox import DispatchRecord, SQLiteDispatchOutbox
+from raaga_master.dataset_registry import SQLiteDatasetRegistry
+from raaga_master.evidence_store import SQLiteEvidenceStore
+from raaga_master.impact_analysis import ImpactAnalyzer
+from raaga_master.run_trends import SQLiteRunTrendStore
+from raaga_master.sla_prediction import QuantileSlaPredictor
+from raaga_master.registry import (
+    EnvironmentKind,
+    EnvironmentRegistry,
+    JobDefinition,
+    TargetEnvironment,
+)
+from raaga_master.recovery_policy import RecoveryPolicy
+from raaga_master.notifications import SQLiteNotificationOutbox
+from raaga_master.run_requests import RunRequest, SQLiteRunRequestStore
+from raaga_master.audit import SQLiteAuditStore
+from raaga_master.calendar_store import SQLiteCalendarStore
+from raaga_master.heartbeats import ChildHealthStatus, SQLiteHeartbeatStore
+from raaga_master.schedule_store import SQLiteScheduleStore
+from raaga_master.scheduler import EventTrigger, ResourceRequirement, ScheduledJob, TimeTrigger
+from raaga_master.retention import SQLiteRetentionMetrics
+from raaga_master.reporting import ReportDefinition, SQLiteReportStore, render_report
+from raaga_master.metering import METER_NAME, SQLiteWorkloadMeter
+from raaga_master.auth import AuthenticationError, HmacJwtAuthenticator, JwksJwtAuthenticator, Principal
+
+
+LOGGER = logging.getLogger("raaga.master.api")
+from raaga_master.state_store import SQLiteSchedulerStateStore
+from raaga_master.storage import MasterStorageConfiguration
+
+
+class EnvironmentInput(BaseModel):
+    environment_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    kind: EnvironmentKind
+    region: str = Field(min_length=1)
+    runtime_identity_ref: str = Field(min_length=1)
+    serving_agents: List[str] = Field(min_length=1)
+    endpoints: Dict[str, str] = Field(default_factory=dict)
+
+
+class EnvironmentView(EnvironmentInput):
+    project_id: str
+    version: int
+
+
+class BusinessCalendarInput(BaseModel):
+    calendar_id: str = Field(min_length=1)
+    time_zone: str = Field(min_length=1)
+    working_weekdays: Set[int] = Field(default_factory=lambda: {0, 1, 2, 3, 4})
+    holidays: Set[date] = Field(default_factory=set)
+    additional_business_days: Set[date] = Field(default_factory=set)
+
+
+class CalendarPresetInput(BaseModel):
+    preset_id: Optional[str] = None
+    calendar_id: str = ""
+    years: List[int] = Field(min_length=1)
+
+
+class BusinessCalendarView(BusinessCalendarInput):
+    project_id: str
+    version: int
+
+
+class ResourceInput(BaseModel):
+    cpu: Optional[str] = None
+    memory: Optional[str] = None
+    gpu: int = Field(default=0, ge=0)
+    pool: Optional[str] = None
+    amount: int = Field(default=1, ge=1)
+    max_concurrent: Optional[int] = Field(default=None, ge=1)
+    lock_mode: LockMode = LockMode.SHARED
+
+
+class LaunchInput(BaseModel):
+    runtime_type: RuntimeType
+    target_environment_ref: str = Field(min_length=1)
+    execution_mode: ExecutionMode
+    resources: ResourceInput = Field(default_factory=ResourceInput)
+    image: Optional[str] = None
+    entrypoint: Optional[str] = None
+    command: List[str] = Field(default_factory=list)
+    args: List[str] = Field(default_factory=list)
+    env: Dict[str, str] = Field(default_factory=dict)
+    artifact_ref: Optional[str] = None
+    target_ref: Dict[str, str] = Field(default_factory=dict)
+    runtime_identity_ref: Optional[str] = None
+
+
+class RecoveryPolicyInput(BaseModel):
+    restart: bool = False
+    partial_rerun: bool = False
+    restart_exit_codes: List[int] = Field(default_factory=list)
+    restart_error_contains: List[str] = Field(default_factory=list)
+    compensating_job_id: str = ""
+    escalation_channels: List[str] = Field(default_factory=list)
+
+
+class JobInput(BaseModel):
+    job_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    job_type: str = Field(min_length=1)
+    launch_spec: LaunchInput
+    dependencies: List[str] = Field(default_factory=list)
+    priority: int = 0
+    timeout_seconds: Optional[int] = Field(default=None, ge=1)
+    retries: int = Field(default=0, ge=0)
+    recovery_policy: RecoveryPolicyInput = Field(default_factory=RecoveryPolicyInput)
+    extra_attributes_base64: str = ""
+    enabled: bool = True
+
+
+class JobView(JobInput):
+    project_id: str
+    version: int
+
+
+class RunRequestView(BaseModel):
+    request_id: str
+    project_id: str
+    job_id: str
+    requested_by: str
+    requested_at: datetime
+
+
+class RunRequestStatusView(RunRequestView):
+    status: str
+    message_id: Optional[str] = None
+    correlation_id: Optional[str] = None
+    dispatched_at: Optional[datetime] = None
+
+
+class CancellationInput(BaseModel):
+    reason: Optional[str] = Field(default=None, min_length=1, max_length=1000)
+
+
+class CancellationView(BaseModel):
+    command_id: str
+    target_message_id: str
+    project_id: str
+    job_id: str
+    run_id: str
+    target_agent_id: str
+    requested_by: str
+    requested_at: datetime
+    reason: Optional[str] = None
+
+
+class NotificationView(BaseModel):
+    notification_id: str
+    project_id: str
+    channel: str
+    subject: str
+    message: str
+    created_at: datetime
+    status: str
+    attempt_count: int
+    available_at: Optional[datetime] = None
+    claimed_at: Optional[datetime] = None
+    last_error: Optional[str] = None
+
+
+class IdentityGrantInput(BaseModel):
+    identity_ref: str = Field(min_length=1)
+
+
+class TimeTriggerInput(BaseModel):
+    time_zone: str = Field(min_length=1)
+    cron: Optional[str] = None
+    run_times: List[time] = Field(default_factory=list)
+    days_of_week: Set[int] = Field(default_factory=set)
+    months: Set[int] = Field(default_factory=set)
+    business_calendar_id: Optional[str] = None
+    include_calendar: Optional[str] = None
+    exclude_calendar: Optional[str] = None
+    nth_business_day: Optional[int] = None
+
+
+class DependencyInput(BaseModel):
+    condition: DependencyCondition
+    job_id: Optional[str] = None
+    named_token: Optional[str] = None
+    group_id: Optional[str] = None
+    cross_project: bool = False
+    project_id: Optional[str] = None
+    exit_codes: List[int] = Field(default_factory=list)
+    lookback_seconds: Optional[int] = Field(default=None, ge=0)
+
+
+class EventTriggerInput(BaseModel):
+    event_key: str = Field(min_length=1)
+
+
+class ResourceRequirementInput(BaseModel):
+    resource: str = Field(min_length=1)
+    amount: int = Field(default=1, ge=1)
+
+
+class ActionInput(BaseModel):
+    on: ActionEvent
+    action_type: ActionType
+    parameters: Dict[str, str] = Field(default_factory=dict)
+
+
+class ScheduleInput(BaseModel):
+    tenant_id: str = Field(min_length=1)
+    child_airflow_ref: str = Field(min_length=1)
+    environment_name: str = Field(min_length=1)
+    time_trigger: Optional[TimeTriggerInput] = None
+    dependencies: List[DependencyInput] = Field(default_factory=list)
+    dependency_logic: DependencyLogic = DependencyLogic.ALL
+    # Either form is accepted; any one of the events releases the schedule.
+    event_trigger: Optional[EventTriggerInput] = None
+    event_triggers: List[EventTriggerInput] = Field(default_factory=list)
+    global_resource: Optional[ResourceRequirementInput] = None
+    local_trigger_details: Dict[str, str] = Field(default_factory=dict)
+    actions: List[ActionInput] = Field(default_factory=list)
+    group_id: Optional[str] = None
+    earliest_start: Optional[datetime] = None
+    latest_start: Optional[datetime] = None
+    must_complete_by: Optional[datetime] = None
+    misfire_policy: MisfirePolicy = MisfirePolicy.SKIP
+
+
+class ScheduleView(ScheduleInput):
+    project_id: str
+    job_id: str
+    version: int
+
+
+class EventInput(BaseModel):
+    occurrence_id: Optional[str] = Field(default=None, min_length=1)
+    occurred_at: Optional[datetime] = None
+
+
+class EventView(BaseModel):
+    project_id: str
+    event_key: str
+    occurrence_id: str
+
+
+class ActiveEventView(EventView):
+    occurred_at: datetime
+
+
+class ResourceCapacityInput(BaseModel):
+    capacity: int = Field(ge=0)
+
+
+class ResourceCapacityView(ResourceCapacityInput):
+    project_id: str
+    resource: str
+    available: int
+
+
+class AuditView(BaseModel):
+    audit_id: str
+    request_id: str
+    occurred_at: datetime
+    operator_id: str
+    project_id: str
+    method: str
+    path: str
+    status_code: int
+
+
+class DatasetInput(BaseModel):
+    dataset_id: str = Field(min_length=1)
+    tenant_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    description: str = ""
+    owner_id: str = Field(min_length=1)
+    steward_id: str = Field(min_length=1)
+    criticality: DatasetCriticality = DatasetCriticality.MEDIUM
+    lifecycle_state: DatasetLifecycleState = DatasetLifecycleState.DRAFT
+    classification: str = Field(default="INTERNAL", min_length=1)
+    domain_profile: Optional[str] = Field(default=None, min_length=1)
+    retention_days: Optional[int] = Field(default=None, ge=1)
+    legal_hold: bool = False
+    tags: List[str] = Field(default_factory=list)
+    allowed_residency_regions: List[str] = Field(default_factory=list)
+
+
+class DatasetView(DatasetInput):
+    project_id: str
+    created_at: datetime
+    updated_at: datetime
+    version: int
+
+
+class DatasetVersionInput(BaseModel):
+    dataset_version_id: str = Field(min_length=1)
+    tenant_id: str = Field(min_length=1)
+    producer_run_id: str = Field(min_length=1)
+    schema_fingerprint: str = Field(min_length=1)
+    definition_version: str = Field(min_length=1)
+    source_window_start: Optional[datetime] = None
+    source_window_end: Optional[datetime] = None
+    created_at: Optional[datetime] = None
+
+
+class DatasetVersionView(DatasetVersionInput):
+    dataset_id: str
+    project_id: str
+    created_at: datetime
+
+
+class ArtifactInput(BaseModel):
+    artifact_id: str = Field(min_length=1)
+    tenant_id: str = Field(min_length=1)
+    kind: str = Field(min_length=1)
+    uri: str = Field(min_length=1)
+    media_type: str = Field(min_length=1)
+    digest_algorithm: DigestAlgorithm = DigestAlgorithm.SHA256
+    digest_value: str = Field(min_length=1)
+    producer_run_id: str = Field(min_length=1)
+    retention_class: str = Field(min_length=1)
+    created_at: Optional[datetime] = None
+    size_bytes: Optional[int] = Field(default=None, ge=0)
+    schema_fingerprint: Optional[str] = Field(default=None, min_length=1)
+    classification: str = Field(default="INTERNAL", min_length=1)
+
+
+class ArtifactView(ArtifactInput):
+    project_id: str
+    created_at: datetime
+
+
+class EvidenceEventInput(BaseModel):
+    event_id: str = Field(min_length=1)
+    tenant_id: str = Field(min_length=1)
+    correlation_id: str = Field(min_length=1)
+    causation_id: Optional[str] = Field(default=None, min_length=1)
+    trace_id: Optional[str] = Field(default=None, min_length=1)
+    component_name: str = Field(min_length=1)
+    component_version: str = Field(min_length=1)
+    container_image_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    native_run_id: str = Field(min_length=1)
+    environment_id: str = Field(min_length=1)
+    schedule_instance_id: Optional[str] = Field(default=None, min_length=1)
+    attempt_id: Optional[str] = Field(default=None, min_length=1)
+    attempt_number: Optional[int] = Field(default=None, ge=0)
+    parent_attempt_id: Optional[str] = Field(default=None, min_length=1)
+    identity_audit_handle: str = Field(min_length=1)
+    operation_type: OperationType
+    status: EvidenceStatus
+    input_artifact_ids: List[str] = Field(default_factory=list)
+    output_artifact_ids: List[str] = Field(default_factory=list)
+    consumed_dataset_version_ids: List[str] = Field(default_factory=list)
+    produced_dataset_version_ids: List[str] = Field(default_factory=list)
+    native_manifest_artifact_id: Optional[str] = Field(default=None, min_length=1)
+    error_code: Optional[str] = Field(default=None, min_length=1)
+    error_category: Optional[str] = Field(default=None, min_length=1)
+    retryable: Optional[bool] = None
+    occurred_at: Optional[datetime] = None
+
+
+class EvidenceEventView(EvidenceEventInput):
+    project_id: str
+    occurred_at: datetime
+
+
+class OpenLineageExtensibleModel(BaseModel):
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+
+class OpenLineageRunInput(OpenLineageExtensibleModel):
+    run_id: UUID = Field(alias="runId")
+    facets: Dict[str, Any] = Field(default_factory=dict)
+
+
+class OpenLineageJobInput(OpenLineageExtensibleModel):
+    namespace: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    facets: Dict[str, Any] = Field(default_factory=dict)
+
+
+class OpenLineageDatasetInput(OpenLineageExtensibleModel):
+    namespace: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    facets: Dict[str, Any] = Field(default_factory=dict)
+
+
+class OpenLineageRunEventInput(OpenLineageExtensibleModel):
+    event_time: datetime = Field(alias="eventTime")
+    event_type: Literal["START", "RUNNING", "COMPLETE", "ABORT", "FAIL", "OTHER"] = Field(alias="eventType")
+    run: OpenLineageRunInput
+    job: OpenLineageJobInput
+    inputs: List[OpenLineageDatasetInput] = Field(default_factory=list)
+    outputs: List[OpenLineageDatasetInput] = Field(default_factory=list)
+    producer: str = Field(min_length=1)
+    schema_url: str = Field(alias="schemaURL", min_length=1)
+
+
+class OcdsProfileInput(BaseModel):
+    tenant_id: str = Field(min_length=1)
+    ocds_version: str = Field(min_length=1)
+    publisher_name: str = Field(min_length=1)
+    publisher_uri: str = Field(min_length=1)
+    ocid_prefix: str = Field(min_length=1)
+    publication_policy_uri: str = Field(min_length=1)
+    license_id: str = Field(min_length=1)
+    field_mapping_artifact_id: str = Field(min_length=1)
+    codelist_mapping_artifact_id: str = Field(min_length=1)
+    base_language: str = Field(default="en", min_length=1)
+    extension_urls: List[str] = Field(default_factory=list)
+    release_packages: bool = True
+    record_packages: bool = True
+    api_access: bool = True
+    bulk_download: bool = True
+    tabular_publication: bool = True
+
+
+class OcdsProfileView(OcdsProfileInput):
+    dataset_id: str
+    project_id: str
+    created_at: datetime
+    updated_at: datetime
+    version: int
+
+
+class RunAttemptView(BaseModel):
+    attempt_id: str
+    attempt_number: int
+    parent_attempt_id: Optional[str]
+    status: OutcomeStatus
+    started_at: Optional[datetime]
+    ended_at: Optional[datetime]
+    duration_ms: Optional[int]
+    exit_code: Optional[int]
+    error: Optional[str]
+    updated_at: datetime
+
+
+class RunView(BaseModel):
+    project_id: str
+    job_id: str
+    run_id: str
+    correlation_id: str
+    status: OutcomeStatus
+    started_at: Optional[datetime]
+    ended_at: Optional[datetime]
+    duration_ms: Optional[int]
+    exit_code: Optional[int]
+    error: Optional[str]
+    metrics: Dict[str, float]
+    outputs: Dict[str, str]
+    artifact_refs: List[str]
+    produced_datasets: List[str]
+    downstream_signals: List[str]
+    updated_at: datetime
+    attempts: List[RunAttemptView] = Field(default_factory=list)
+
+
+class ReportInput(BaseModel):
+    report_id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    columns: List[str] = Field(min_length=1)
+    output_format: Literal["CSV", "JSON"] = "JSON"
+    job_id: Optional[str] = None
+    status: Optional[OutcomeStatus] = None
+    delivery_interval_minutes: Optional[int] = Field(default=None, ge=1)
+    destination: Optional[str] = None
+
+
+class ReportView(ReportInput):
+    project_id: str
+    last_delivered_at: Optional[datetime]
+
+
+class WorkloadUsageView(BaseModel):
+    meter: Literal["ORCHESTRATED_WORKLOADS"] = METER_NAME
+    project_id: str
+    period: str
+    workloads: int
+    allowance: Optional[int]
+
+
+class ChildHeartbeatView(BaseModel):
+    project_id: str
+    child_airflow_ref: str
+    agent_id: str
+    reported_at: datetime
+    airflow_version: str
+    executor: str
+    triggerer_enabled: bool
+    generic_dag_version: str
+
+
+class ChildAirflowHealthView(BaseModel):
+    project_id: str
+    child_airflow_ref: str
+    status: ChildHealthStatus
+    agent_id: Optional[str] = None
+    reported_at: Optional[datetime] = None
+    airflow_version: Optional[str] = None
+    executor: Optional[str] = None
+    triggerer_enabled: Optional[bool] = None
+    generic_dag_version: Optional[str] = None
+
+
+class ChildAirflowHealthSummaryView(BaseModel):
+    project_id: str
+    evaluated_at: datetime
+    stale_after_seconds: float
+    healthy: int
+    stale: int
+    unreported: int
+    children: List[ChildAirflowHealthView]
+
+
+def _environment_view(environment: TargetEnvironment) -> EnvironmentView:
+    values = asdict(environment)
+    values["serving_agents"] = list(environment.serving_agents)
+    values["endpoints"] = dict(environment.endpoints)
+    return EnvironmentView(**values)
+
+
+def _dataset_view(dataset: Dataset) -> DatasetView:
+    return DatasetView(**asdict(dataset))
+
+
+def _dataset(
+    payload: DatasetInput,
+    project_id: str,
+    created_at: Optional[datetime] = None,
+) -> Dataset:
+    now = datetime.now(timezone.utc)
+    return Dataset(
+        **payload.model_dump(),
+        project_id=project_id,
+        created_at=created_at or now,
+        updated_at=now,
+    )
+
+
+def _dataset_version(
+    payload: DatasetVersionInput,
+    project_id: str,
+    dataset_id: str,
+) -> DatasetVersion:
+    values = payload.model_dump()
+    values["created_at"] = payload.created_at or datetime.now(timezone.utc)
+    return DatasetVersion(**values, project_id=project_id, dataset_id=dataset_id)
+
+
+def _artifact(payload: ArtifactInput, project_id: str) -> ArtifactReference:
+    values = payload.model_dump()
+    values["created_at"] = payload.created_at or datetime.now(timezone.utc)
+    return ArtifactReference(**values, project_id=project_id)
+
+
+def _evidence_event(payload: EvidenceEventInput, project_id: str) -> EvidenceEvent:
+    values = payload.model_dump()
+    values["occurred_at"] = payload.occurred_at or datetime.now(timezone.utc)
+    return EvidenceEvent(**values, project_id=project_id)
+
+
+def _ocds_profile(
+    payload: OcdsProfileInput,
+    project_id: str,
+    dataset_id: str,
+    created_at: Optional[datetime] = None,
+) -> OcdsPublicationProfile:
+    now = datetime.now(timezone.utc)
+    return OcdsPublicationProfile(
+        **payload.model_dump(),
+        project_id=project_id,
+        dataset_id=dataset_id,
+        created_at=created_at or now,
+        updated_at=now,
+    )
+
+
+def _business_calendar(payload: BusinessCalendarInput, version: int = 1) -> BusinessCalendar:
+    try:
+        return BusinessCalendar(
+            calendar_id=payload.calendar_id,
+            time_zone=payload.time_zone,
+            working_weekdays=frozenset(payload.working_weekdays),
+            holidays=frozenset(payload.holidays),
+            additional_business_days=frozenset(payload.additional_business_days),
+            version=version,
+        )
+    except (KeyError, ValueError) as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
+
+
+def _business_calendar_view(calendar: BusinessCalendar, project_id: str) -> BusinessCalendarView:
+    return BusinessCalendarView(
+        calendar_id=calendar.calendar_id,
+        time_zone=calendar.time_zone,
+        working_weekdays=set(calendar.working_weekdays),
+        holidays=set(calendar.holidays),
+        additional_business_days=set(calendar.additional_business_days),
+        project_id=project_id,
+        version=calendar.version,
+    )
+
+
+def _target_environment(
+    payload: EnvironmentInput,
+    project_id: str,
+    version: int = 1,
+) -> TargetEnvironment:
+    return TargetEnvironment(
+        environment_id=payload.environment_id,
+        name=payload.name,
+        kind=payload.kind,
+        project_id=project_id,
+        region=payload.region,
+        runtime_identity_ref=payload.runtime_identity_ref,
+        serving_agents=tuple(payload.serving_agents),
+        endpoints=dict(payload.endpoints),
+        version=version,
+    )
+
+
+def _job_definition(payload: JobInput, project_id: str, version: int = 1) -> JobDefinition:
+    try:
+        extra_attributes = b64decode(payload.extra_attributes_base64, validate=True)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="extra_attributes_base64 must be valid base64",
+        ) from error
+    launch = payload.launch_spec
+    return JobDefinition(
+        job_id=payload.job_id,
+        name=payload.name,
+        project_id=project_id,
+        job_type=payload.job_type,
+        launch_spec=LaunchSpec(
+            runtime_type=launch.runtime_type,
+            target_environment_ref=launch.target_environment_ref,
+            execution_mode=launch.execution_mode,
+            resources=RuntimeResources(**launch.resources.model_dump()),
+            image=launch.image,
+            entrypoint=launch.entrypoint,
+            command=list(launch.command),
+            args=list(launch.args),
+            env=dict(launch.env),
+            artifact_ref=launch.artifact_ref,
+            target_ref=dict(launch.target_ref),
+            runtime_identity_ref=launch.runtime_identity_ref,
+        ),
+        dependencies=tuple(payload.dependencies),
+        priority=payload.priority,
+        timeout_seconds=payload.timeout_seconds,
+        retries=payload.retries,
+        recovery_policy=RecoveryPolicy(
+            restart=payload.recovery_policy.restart,
+            partial_rerun=payload.recovery_policy.partial_rerun,
+            restart_exit_codes=tuple(payload.recovery_policy.restart_exit_codes),
+            restart_error_contains=tuple(payload.recovery_policy.restart_error_contains),
+            compensating_job_id=payload.recovery_policy.compensating_job_id,
+            escalation_channels=tuple(payload.recovery_policy.escalation_channels),
+        ),
+        extra_attributes=extra_attributes,
+        enabled=payload.enabled,
+        version=version,
+    )
+
+
+def _job_view(job: JobDefinition) -> JobView:
+    launch = asdict(job.launch_spec)
+    launch["resources"] = asdict(job.launch_spec.resources)
+    return JobView(
+        job_id=job.job_id,
+        name=job.name,
+        project_id=job.project_id,
+        job_type=job.job_type,
+        launch_spec=launch,
+        dependencies=list(job.dependencies),
+        priority=job.priority,
+        timeout_seconds=job.timeout_seconds,
+        retries=job.retries,
+        recovery_policy=RecoveryPolicyInput(
+            restart=job.recovery_policy.restart,
+            partial_rerun=job.recovery_policy.partial_rerun,
+            restart_exit_codes=list(job.recovery_policy.restart_exit_codes),
+            restart_error_contains=list(job.recovery_policy.restart_error_contains),
+            compensating_job_id=job.recovery_policy.compensating_job_id,
+            escalation_channels=list(job.recovery_policy.escalation_channels),
+        ),
+        extra_attributes_base64=b64encode(job.extra_attributes).decode("ascii"),
+        enabled=job.enabled,
+        version=job.version,
+    )
+
+
+def _scheduled_job(
+    payload: ScheduleInput,
+    project_id: str,
+    job_id: str,
+    registry: EnvironmentRegistry,
+    calendars: Optional[SQLiteCalendarStore] = None,
+) -> ScheduledJob:
+    trigger = payload.time_trigger
+    if trigger and calendars:
+        for calendar_id in (
+            trigger.business_calendar_id,
+            trigger.include_calendar,
+            trigger.exclude_calendar,
+        ):
+            if calendar_id:
+                calendars.get(project_id, calendar_id)
+    for dependency in payload.dependencies:
+        if dependency.job_id == job_id and not dependency.cross_project:
+            raise ValueError("schedule cannot depend on its own job")
+        if dependency.group_id and dependency.group_id == payload.group_id:
+            raise ValueError("schedule cannot depend on the group it belongs to")
+        if dependency.job_id and not dependency.cross_project:
+            registry.get_job(project_id, dependency.job_id)
+    for action in payload.actions:
+        if action.action_type is ActionType.SET_SIGNAL and not action.parameters.get("signal", "").strip():
+            raise ValueError("SET_SIGNAL action requires signal parameter")
+        if action.action_type is ActionType.NOTIFY and not action.parameters.get("channel", "").strip():
+            raise ValueError("NOTIFY action requires channel parameter")
+        if action.action_type is ActionType.FORCE_DOWNSTREAM:
+            downstream_job_id = action.parameters.get("job_id", "").strip()
+            if not downstream_job_id:
+                raise ValueError("FORCE_DOWNSTREAM action requires job_id parameter")
+            if downstream_job_id == job_id:
+                raise ValueError("FORCE_DOWNSTREAM action cannot target its own job")
+            registry.get_job(project_id, downstream_job_id)
+    return ScheduledJob(
+        tenant_id=payload.tenant_id,
+        child_airflow_ref=payload.child_airflow_ref,
+        environment_name=payload.environment_name,
+        job=registry.get_job(project_id, job_id),
+        time_trigger=TimeTrigger(
+            time_zone=trigger.time_zone,
+            cron=trigger.cron,
+            run_times=tuple(trigger.run_times),
+            days_of_week=frozenset(trigger.days_of_week),
+            months=frozenset(trigger.months),
+            business_calendar_id=trigger.business_calendar_id,
+            include_calendar=trigger.include_calendar,
+            exclude_calendar=trigger.exclude_calendar,
+            nth_business_day=trigger.nth_business_day,
+        ) if trigger else None,
+        dependencies=tuple(JobDependency(**item.model_dump()) for item in payload.dependencies),
+        dependency_logic=payload.dependency_logic,
+        event_triggers=tuple(
+            EventTrigger(**item.model_dump())
+            for item in ([payload.event_trigger] if payload.event_trigger else [])
+            + list(payload.event_triggers)
+        ),
+        global_resource=ResourceRequirement(**payload.global_resource.model_dump())
+        if payload.global_resource else None,
+        local_trigger_details=dict(payload.local_trigger_details),
+        actions=tuple(JobAction(**item.model_dump()) for item in payload.actions),
+        group_id=payload.group_id,
+        earliest_start=payload.earliest_start,
+        latest_start=payload.latest_start,
+        must_complete_by=payload.must_complete_by,
+        misfire_policy=payload.misfire_policy,
+    )
+
+
+def _schedule_view(scheduled: ScheduledJob, version: int) -> ScheduleView:
+    trigger = scheduled.time_trigger
+    return ScheduleView(
+        project_id=scheduled.job.project_id,
+        job_id=scheduled.job.job_id,
+        version=version,
+        tenant_id=scheduled.tenant_id,
+        child_airflow_ref=scheduled.child_airflow_ref,
+        environment_name=scheduled.environment_name,
+        time_trigger=asdict(trigger) if trigger else None,
+        dependencies=[asdict(item) for item in scheduled.dependencies],
+        dependency_logic=scheduled.dependency_logic,
+        event_trigger=asdict(scheduled.event_trigger) if scheduled.event_trigger else None,
+        event_triggers=[asdict(item) for item in scheduled.event_triggers],
+        global_resource=asdict(scheduled.global_resource) if scheduled.global_resource else None,
+        local_trigger_details=dict(scheduled.local_trigger_details),
+        actions=[asdict(item) for item in scheduled.actions],
+        group_id=scheduled.group_id,
+        earliest_start=scheduled.earliest_start,
+        latest_start=scheduled.latest_start,
+        must_complete_by=scheduled.must_complete_by,
+        misfire_policy=scheduled.misfire_policy,
+    )
+
+
+def create_api(
+    registry: Optional[EnvironmentRegistry] = None,
+    schedules: Optional[SQLiteScheduleStore] = None,
+    states: Optional[SQLiteSchedulerStateStore] = None,
+    audits: Optional[SQLiteAuditStore] = None,
+    calendars: Optional[SQLiteCalendarStore] = None,
+    run_requests: Optional[SQLiteRunRequestStore] = None,
+    notifications: Optional[SQLiteNotificationOutbox] = None,
+    heartbeats: Optional[SQLiteHeartbeatStore] = None,
+    dispatch_outbox: Optional[SQLiteDispatchOutbox] = None,
+    retention_metrics: Optional[SQLiteRetentionMetrics] = None,
+    codec: Optional[ContractCodec] = None,
+    readiness_checks: Optional[Mapping[str, Callable[[], object]]] = None,
+    auth_mode: Optional[str] = None,
+    authenticator: Optional[object] = None,
+    datasets: Optional[SQLiteDatasetRegistry] = None,
+    evidence: Optional[SQLiteEvidenceStore] = None,
+    reports: Optional[SQLiteReportStore] = None,
+    workload_meter: Optional[SQLiteWorkloadMeter] = None,
+    impact_analyzer: Optional[Any] = None,
+    trend_store: Optional[Any] = None,
+    sla_predictor: Optional[Any] = None,
+    bus_lag_source: Optional[Callable[[], str]] = None,
+) -> FastAPI:
+    database = os.environ.get("RAAGA_REGISTRY_DATABASE", ":memory:")
+    state_database = Path(os.environ.get("RAAGA_STATE_DATABASE", database))
+    storage = MasterStorageConfiguration.from_environment(os.environ, state_database)
+    if registry is None:
+        registry = storage.registry()
+    schedules = schedules or storage.schedules(registry)
+    states = states or storage.states()
+    audits = audits or storage.audits()
+    calendars = calendars or storage.calendars()
+    run_requests = run_requests or storage.run_requests()
+    notifications = notifications or storage.notifications()
+    heartbeats = heartbeats or storage.heartbeats()
+    dispatch_outbox = dispatch_outbox or storage.dispatch_outbox()
+    retention_metrics = retention_metrics or storage.retention_metrics()
+    datasets = datasets or storage.datasets()
+    evidence = evidence or storage.evidence()
+    impact_analyzer = impact_analyzer or ImpactAnalyzer(evidence, datasets)
+    trend_store = trend_store or SQLiteRunTrendStore(
+        Path(os.environ["RAAGA_TREND_DATABASE"])
+        if os.environ.get("RAAGA_TREND_DATABASE", "").strip()
+        else ":memory:"
+    )
+    sla_predictor = sla_predictor or QuantileSlaPredictor()
+    reports = reports or SQLiteReportStore(state_database)
+    workload_meter = workload_meter or SQLiteWorkloadMeter(state_database)
+    repository_root = Path(
+        os.environ.get("RAAGA_REPOSITORY_ROOT", str(Path(__file__).resolve().parents[3]))
+    )
+    codec = codec or ContractCodec(repository_root)
+    selected_auth_mode = (auth_mode or os.environ.get("RAAGA_AUTH_MODE", "header")).lower()
+    if selected_auth_mode not in {"header", "jwt", "jwks"}:
+        raise ValueError("RAAGA_AUTH_MODE must be header, jwt, or jwks")
+    if selected_auth_mode == "jwt":
+        authenticator = authenticator or HmacJwtAuthenticator(
+            os.environ.get("RAAGA_OIDC_HMAC_SECRET", ""),
+            issuer=os.environ.get("RAAGA_OIDC_ISSUER") or None,
+            audience=os.environ.get("RAAGA_OIDC_AUDIENCE") or None,
+        )
+    elif selected_auth_mode == "jwks":
+        authenticator = authenticator or JwksJwtAuthenticator(
+            os.environ.get("RAAGA_OIDC_JWKS_URL", ""),
+            os.environ.get("RAAGA_OIDC_ISSUER", ""),
+            os.environ.get("RAAGA_OIDC_AUDIENCE", ""),
+            cache_seconds=int(os.environ.get("RAAGA_OIDC_JWKS_CACHE_SECONDS", "300")),
+        )
+    if os.environ.get("RAAGA_JSON_LOGGING", "true").lower() == "true":
+        configure_json_logging("raaga-master-api")
+    heartbeat_stale_seconds = float(os.environ.get("RAAGA_HEARTBEAT_STALE_SECONDS", "90"))
+    if heartbeat_stale_seconds <= 0:
+        raise ValueError("RAAGA_HEARTBEAT_STALE_SECONDS must be positive")
+    application = FastAPI(title="Raaga Master API", version="0.1.0")
+    checks = readiness_checks or {
+        "registry": lambda: registry.list_for_project("__raaga_health__"),
+        "schedules": lambda: tuple(schedules.scheduled_jobs()),
+        "state": lambda: states.list_runs("__raaga_health__", 1),
+        "audit": lambda: audits.list_for_project("__raaga_health__", 1),
+        "calendars": lambda: calendars.list_for_project("__raaga_health__"),
+        "run_requests": lambda: run_requests.list_for_project("__raaga_health__", 1),
+        "notifications": lambda: notifications.list_for_project("__raaga_health__", 1),
+        "heartbeats": lambda: heartbeats.list_for_project("__raaga_health__"),
+        "datasets": lambda: datasets.list_for_project("__raaga_health__"),
+        "evidence": lambda: evidence.list_events("__raaga_health__"),
+    }
+
+    @application.get("/health/live", include_in_schema=False)
+    def live():
+        return {"status": "live"}
+
+    @application.get("/health/ready", include_in_schema=False)
+    def ready():
+        failed = []
+        for name, check in checks.items():
+            try:
+                check()
+            except Exception:
+                failed.append(name)
+        if failed:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={"status": "not-ready", "failed": sorted(failed)},
+            )
+        return {"status": "ready"}
+
+    @application.get("/metrics", include_in_schema=False)
+    def metrics():
+        body = retention_metrics.prometheus()
+        lag_source = bus_lag_source
+        if lag_source is None:
+            transport = os.environ.get("RAAGA_TRANSPORT", "kafka").strip().lower()
+            bus_database = os.environ.get("RAAGA_BUS_DATABASE", "").strip()
+            if transport == "postgres" and bus_database:
+                from raaga_kafka.postgres_bus import bus_lag_prometheus
+
+                lag_source = lambda: bus_lag_prometheus(bus_database)  # noqa: E731
+        if lag_source is not None:
+            try:
+                lag_lines = lag_source()
+            except Exception:
+                lag_lines = ""
+            if lag_lines:
+                body = "{}\n{}".format(body.rstrip("\n"), lag_lines) if body else lag_lines
+        return PlainTextResponse(
+            body,
+            media_type="text/plain; version=0.0.4",
+        )
+
+    @application.middleware("http")
+    async def authenticate_requests(request: Request, call_next):
+        if request.url.path in {"/health/live", "/health/ready", "/metrics", "/ui-config.js"} or (
+            request.url.path.startswith("/assets/")
+        ):
+            return await call_next(request)
+        try:
+            if selected_auth_mode in {"jwt", "jwks"}:
+                principal = authenticator.authenticate(request.headers.get("authorization", ""))
+            else:
+                subject = request.headers.get("X-Raaga-Operator-ID", "").strip()
+                project = request.headers.get("X-Raaga-Project-ID", "").strip()
+                principal = Principal(subject, frozenset({project}) if project else frozenset(), frozenset({"operator"}), {})
+            request.state.principal = principal
+            return await call_next(request)
+        except AuthenticationError as error:
+            return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": str(error)})
+
+    @application.middleware("http")
+    async def trace_requests(request: Request, call_next):
+        context = new_trace_context(request.headers.get("traceparent"))
+        token = set_trace_context(context)
+        request.state.trace_id = context.trace_id
+        try:
+            response = await call_next(request)
+            response.headers["traceparent"] = context.traceparent
+            retention_metrics.record_api_request(
+                request.method, response.status_code, datetime.now(timezone.utc)
+            )
+            return response
+        finally:
+            reset_trace_context(token)
+
+    @application.middleware("http")
+    async def audit_mutations(request: Request, call_next):
+        if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
+            return await call_next(request)
+        if not hasattr(request.state, "principal"):
+            try:
+                if selected_auth_mode in {"jwt", "jwks"}:
+                    request.state.principal = authenticator.authenticate(
+                        request.headers.get("authorization", "")
+                    )
+                else:
+                    subject = request.headers.get("X-Raaga-Operator-ID", "").strip()
+                    project = request.headers.get("X-Raaga-Project-ID", "").strip()
+                    request.state.principal = Principal(
+                        subject,
+                        frozenset({project}) if project else frozenset(),
+                        frozenset({"operator"}),
+                        {},
+                    )
+            except AuthenticationError as error:
+                return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": str(error)})
+        request_id = request.headers.get("X-Request-ID", str(uuid4()))
+        request.state.request_id = request_id
+        principal = getattr(request.state, "principal", None)
+        operator_id = principal.subject if principal is not None else ""
+        project_id = request.headers.get("X-Raaga-Project-ID", "").strip()
+        if principal is not None and selected_auth_mode in {"jwt", "jwks"}:
+            project_id = next(iter(principal.projects), "")
+        if not operator_id or not principal.can_mutate():
+            response = JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN if operator_id else status.HTTP_401_UNAUTHORIZED,
+                content={"detail": "authenticated operator with write role is required"},
+            )
+        else:
+            try:
+                response = await call_next(request)
+            except Exception:
+                audits.record(
+                    request_id, operator_id, project_id, request.method,
+                    request.url.path, status.HTTP_500_INTERNAL_SERVER_ERROR,
+                )
+                raise
+        LOGGER.info(
+            "mutation request completed",
+            extra={
+                "service": "master-api",
+                "project_id": project_id,
+                "request_id": request_id,
+            },
+        )
+        audits.record(
+            request_id,
+            operator_id,
+            project_id,
+            request.method,
+            request.url.path,
+            response.status_code,
+        )
+        response.headers["X-Request-ID"] = request_id
+        return response
+
+    def authorize_project(
+        request: Request,
+        project_id: str,
+        operator_project_id: Optional[str] = Header(default=None, alias="X-Raaga-Project-ID"),
+    ) -> str:
+        principal = getattr(request.state, "principal", None)
+        if principal is None or not principal.can_access_project(project_id):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="project access denied")
+        if selected_auth_mode == "header" and operator_project_id != project_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="project access denied")
+        return project_id
+
+    @application.get("/projects/{project_id}/runs/{correlation_id}/impact")
+    def analyze_run_impact(
+        request: Request,
+        correlation_id: str,
+        max_depth: int = Query(default=5, ge=1, le=10),
+        project_id: str = Depends(authorize_project),
+    ):
+        principal = request.state.principal
+        return asdict(impact_analyzer.analyze(
+            project_id,
+            correlation_id,
+            principal.projects,
+            max_depth=max_depth,
+        ))
+
+    @application.get("/projects/{project_id}/jobs/{job_id}/sla-prediction")
+    def predict_job_sla(
+        job_id: str,
+        started_at: datetime,
+        input_volume: float = Query(ge=0),
+        upstream_completion_ms: float = Query(ge=0),
+        project_id: str = Depends(authorize_project),
+    ):
+        return asdict(sla_predictor.predict(
+            trend_store.sla_observations(project_id, job_id),
+            started_at,
+            input_volume,
+            upstream_completion_ms,
+        ))
+
+    @application.get("/projects/{project_id}/jobs/{job_id}/sla-backtest")
+    def backtest_job_sla(
+        job_id: str,
+        project_id: str = Depends(authorize_project),
+    ):
+        return asdict(sla_predictor.backtest(
+            trend_store.sla_observations(project_id, job_id)
+        ))
+
+    @application.get(
+        "/projects/{project_id}/governance/artifacts",
+        response_model=List[ArtifactView],
+    )
+    def list_artifacts(
+        producer_run_id: Optional[str] = None,
+        project_id: str = Depends(authorize_project),
+    ):
+        return [
+            ArtifactView(**asdict(item))
+            for item in evidence.list_artifacts(project_id, producer_run_id)
+        ]
+
+    @application.post(
+        "/projects/{project_id}/governance/artifacts",
+        response_model=ArtifactView,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_artifact(
+        payload: ArtifactInput,
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            return ArtifactView(**asdict(evidence.register_artifact(_artifact(payload, project_id))))
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+    @application.get(
+        "/projects/{project_id}/governance/evidence",
+        response_model=List[EvidenceEventView],
+    )
+    def list_evidence(
+        correlation_id: Optional[str] = None,
+        native_run_id: Optional[str] = None,
+        project_id: str = Depends(authorize_project),
+    ):
+        return [
+            EvidenceEventView(**asdict(item))
+            for item in evidence.list_events(project_id, correlation_id, native_run_id)
+        ]
+
+    @application.post(
+        "/projects/{project_id}/governance/evidence",
+        response_model=EvidenceEventView,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_evidence(
+        payload: EvidenceEventInput,
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            event = evidence.append_event(
+                _evidence_event(payload, project_id),
+                dataset_registry=datasets,
+            )
+            return EvidenceEventView(**asdict(event))
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+    @application.get(
+        "/projects/{project_id}/governance/openlineage",
+        response_model=List[Dict[str, Any]],
+    )
+    def list_openlineage_events(
+        run_id: Optional[str] = None,
+        job_namespace: Optional[str] = None,
+        job_name: Optional[str] = None,
+        project_id: str = Depends(authorize_project),
+    ):
+        return evidence.list_openlineage_events(
+            project_id,
+            run_id=run_id,
+            job_namespace=job_namespace,
+            job_name=job_name,
+        )
+
+    @application.post(
+        "/projects/{project_id}/governance/openlineage",
+        response_model=Dict[str, Any],
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_openlineage_event(
+        payload: OpenLineageRunEventInput,
+        project_id: str = Depends(authorize_project),
+    ):
+        event = payload.model_dump(mode="json", by_alias=True)
+        try:
+            return evidence.append_openlineage_event(project_id, event)
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+    def validate_ocds_mapping_artifacts(profile: OcdsPublicationProfile) -> None:
+        for artifact_id in (
+            profile.field_mapping_artifact_id,
+            profile.codelist_mapping_artifact_id,
+        ):
+            artifact = evidence.get_artifact(profile.project_id, artifact_id)
+            if artifact.tenant_id != profile.tenant_id:
+                raise ValueError("OCDS mapping artifact tenant does not match profile")
+
+    @application.get(
+        "/projects/{project_id}/datasets/{dataset_id}/ocds-profile",
+        response_model=OcdsProfileView,
+    )
+    def get_ocds_profile(
+        dataset_id: str,
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            return OcdsProfileView(**asdict(datasets.get_ocds_profile(project_id, dataset_id)))
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+
+    @application.post(
+        "/projects/{project_id}/datasets/{dataset_id}/ocds-profile",
+        response_model=OcdsProfileView,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_ocds_profile(
+        dataset_id: str,
+        payload: OcdsProfileInput,
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            profile = _ocds_profile(payload, project_id, dataset_id)
+            validate_ocds_mapping_artifacts(profile)
+            return OcdsProfileView(**asdict(datasets.register_ocds_profile(profile)))
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+    @application.put(
+        "/projects/{project_id}/datasets/{dataset_id}/ocds-profile",
+        response_model=OcdsProfileView,
+    )
+    def update_ocds_profile(
+        dataset_id: str,
+        payload: OcdsProfileInput,
+        expected_version: int = Query(ge=1),
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            current = datasets.get_ocds_profile(project_id, dataset_id)
+            profile = _ocds_profile(
+                payload,
+                project_id,
+                dataset_id,
+                created_at=current.created_at,
+            )
+            validate_ocds_mapping_artifacts(profile)
+            updated = datasets.update_ocds_profile(profile, expected_version)
+            return OcdsProfileView(**asdict(updated))
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+    @application.get(
+        "/projects/{project_id}/datasets",
+        response_model=List[DatasetView],
+    )
+    def list_datasets(project_id: str = Depends(authorize_project)):
+        return [_dataset_view(item) for item in datasets.list_for_project(project_id)]
+
+    @application.post(
+        "/projects/{project_id}/datasets",
+        response_model=DatasetView,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_dataset(
+        payload: DatasetInput,
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            return _dataset_view(datasets.register(_dataset(payload, project_id)))
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+    @application.get(
+        "/projects/{project_id}/datasets/{dataset_id}",
+        response_model=DatasetView,
+    )
+    def get_dataset(dataset_id: str, project_id: str = Depends(authorize_project)):
+        try:
+            return _dataset_view(datasets.get(project_id, dataset_id))
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+
+    @application.put(
+        "/projects/{project_id}/datasets/{dataset_id}",
+        response_model=DatasetView,
+    )
+    def update_dataset(
+        dataset_id: str,
+        payload: DatasetInput,
+        expected_version: int = Query(ge=1),
+        project_id: str = Depends(authorize_project),
+    ):
+        if payload.dataset_id != dataset_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="dataset ID mismatch")
+        try:
+            current = datasets.get(project_id, dataset_id)
+            updated = datasets.update(
+                _dataset(payload, project_id, created_at=current.created_at),
+                expected_version,
+            )
+            return _dataset_view(updated)
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+    @application.get(
+        "/projects/{project_id}/datasets/{dataset_id}/versions",
+        response_model=List[DatasetVersionView],
+    )
+    def list_dataset_versions(
+        dataset_id: str,
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            return [
+                DatasetVersionView(**asdict(item))
+                for item in datasets.list_versions(project_id, dataset_id)
+            ]
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+
+    @application.post(
+        "/projects/{project_id}/datasets/{dataset_id}/versions",
+        response_model=DatasetVersionView,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_dataset_version(
+        dataset_id: str,
+        payload: DatasetVersionInput,
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            version = datasets.record_version(_dataset_version(payload, project_id, dataset_id))
+            return DatasetVersionView(**asdict(version))
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+    @application.get(
+        "/projects/{project_id}/calendars",
+        response_model=List[BusinessCalendarView],
+    )
+    def list_calendars(project_id: str = Depends(authorize_project)):
+        return [
+            _business_calendar_view(calendar, project_id)
+            for calendar in calendars.list_for_project(project_id)
+        ]
+
+    @application.post(
+        "/projects/{project_id}/calendars",
+        response_model=BusinessCalendarView,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_calendar(
+        payload: BusinessCalendarInput,
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            calendar = calendars.create(project_id, _business_calendar(payload))
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+        return _business_calendar_view(calendar, project_id)
+
+    @application.get("/calendar-presets")
+    def list_calendar_presets():
+        return preset_summaries()
+
+    @application.post(
+        "/projects/{project_id}/calendars/presets/{preset_id}",
+        response_model=BusinessCalendarView,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_calendar_from_preset(
+        preset_id: str,
+        payload: CalendarPresetInput,
+        project_id: str = Depends(authorize_project),
+    ):
+        requested = payload.preset_id or preset_id
+        if requested != preset_id:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="preset_id in body must match the URL",
+            )
+        try:
+            calendar = preset_calendar(
+                requested, payload.years, calendar_id=payload.calendar_id or None
+            )
+        except PresetError as error:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
+        try:
+            stored = calendars.create(project_id, calendar)
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+        return _business_calendar_view(stored, project_id)
+
+    @application.get(
+        "/projects/{project_id}/calendars/{calendar_id}",
+        response_model=BusinessCalendarView,
+    )
+    def get_calendar(calendar_id: str, project_id: str = Depends(authorize_project)):
+        try:
+            return _business_calendar_view(calendars.get(project_id, calendar_id), project_id)
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+
+    @application.put(
+        "/projects/{project_id}/calendars/{calendar_id}",
+        response_model=BusinessCalendarView,
+    )
+    def update_calendar(
+        calendar_id: str,
+        payload: BusinessCalendarInput,
+        expected_version: int = Query(ge=1),
+        project_id: str = Depends(authorize_project),
+    ):
+        if payload.calendar_id != calendar_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="calendar ID mismatch")
+        try:
+            current = calendars.get(project_id, calendar_id)
+            updated = calendars.update(
+                project_id,
+                _business_calendar(payload, current.version),
+                expected_version,
+            )
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+        return _business_calendar_view(updated, project_id)
+
+    @application.get(
+        "/projects/{project_id}/environments",
+        response_model=List[EnvironmentView],
+    )
+    def list_environments(project_id: str = Depends(authorize_project)):
+        return [_environment_view(item) for item in registry.list_for_project(project_id)]
+
+    @application.get(
+        "/projects/{project_id}/child-airflows/heartbeats",
+        response_model=List[ChildHeartbeatView],
+    )
+    def list_child_heartbeats(project_id: str = Depends(authorize_project)):
+        return [ChildHeartbeatView(**asdict(item)) for item in heartbeats.list_for_project(project_id)]
+
+    @application.get(
+        "/projects/{project_id}/child-airflows/health",
+        response_model=ChildAirflowHealthSummaryView,
+    )
+    def child_airflow_health(project_id: str = Depends(authorize_project)):
+        evaluated_at = datetime.now(timezone.utc)
+        child_refs = {
+            scheduled.child_airflow_ref
+            for scheduled in schedules.scheduled_jobs()
+            if scheduled.job.project_id == project_id
+        }
+        children = heartbeats.health_for_project(
+            project_id,
+            child_refs,
+            evaluated_at,
+            timedelta(seconds=heartbeat_stale_seconds),
+        )
+        counts = {status: 0 for status in ChildHealthStatus}
+        for child in children:
+            counts[child.status] += 1
+        return ChildAirflowHealthSummaryView(
+            project_id=project_id,
+            evaluated_at=evaluated_at,
+            stale_after_seconds=heartbeat_stale_seconds,
+            healthy=counts[ChildHealthStatus.HEALTHY],
+            stale=counts[ChildHealthStatus.STALE],
+            unreported=counts[ChildHealthStatus.UNREPORTED],
+            children=[ChildAirflowHealthView(**asdict(item)) for item in children],
+        )
+
+    @application.post(
+        "/projects/{project_id}/environments",
+        response_model=EnvironmentView,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_environment(
+        payload: EnvironmentInput,
+        project_id: str = Depends(authorize_project),
+    ):
+        environment = _target_environment(payload, project_id)
+        try:
+            registry.register(environment)
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+        return _environment_view(registry.get(environment.environment_id))
+
+    @application.get(
+        "/projects/{project_id}/environments/{environment_id}",
+        response_model=EnvironmentView,
+    )
+    def get_environment(
+        environment_id: str,
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            environment = registry.get(environment_id)
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        if environment.project_id != project_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="environment not found")
+        return _environment_view(environment)
+
+    @application.put(
+        "/projects/{project_id}/environments/{environment_id}",
+        response_model=EnvironmentView,
+    )
+    def update_environment(
+        environment_id: str,
+        payload: EnvironmentInput,
+        expected_version: int = Query(ge=1),
+        project_id: str = Depends(authorize_project),
+    ):
+        if payload.environment_id != environment_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="environment ID mismatch")
+        try:
+            current = registry.get(environment_id)
+            if current.project_id != project_id:
+                raise KeyError(environment_id)
+            updated = registry.update(
+                _target_environment(payload, project_id, current.version),
+                expected_version,
+            )
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="environment not found") from error
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+        return _environment_view(updated)
+
+    @application.get("/projects/{project_id}/jobs", response_model=List[JobView])
+    def list_jobs(project_id: str = Depends(authorize_project)):
+        return [_job_view(item) for item in registry.list_jobs(project_id)]
+
+    @application.post(
+        "/projects/{project_id}/jobs",
+        response_model=JobView,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_job(payload: JobInput, project_id: str = Depends(authorize_project)):
+        try:
+            job = _job_definition(payload, project_id)
+            registry.register_job(job)
+        except ValueError as error:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(error),
+            ) from error
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+        return _job_view(registry.get_job(project_id, job.job_id))
+
+    @application.get("/projects/{project_id}/jobs/{job_id}", response_model=JobView)
+    def get_job(job_id: str, project_id: str = Depends(authorize_project)):
+        try:
+            return _job_view(registry.get_job(project_id, job_id))
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+
+    @application.put("/projects/{project_id}/jobs/{job_id}", response_model=JobView)
+    def update_job(
+        job_id: str,
+        payload: JobInput,
+        expected_version: int = Query(ge=1),
+        project_id: str = Depends(authorize_project),
+    ):
+        if payload.job_id != job_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="job ID mismatch")
+        try:
+            current = registry.get_job(project_id, job_id)
+            updated = registry.update_job(
+                _job_definition(payload, project_id, current.version),
+                expected_version,
+            )
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+        return _job_view(updated)
+
+    @application.post(
+        "/projects/{project_id}/environments/{environment_id}/delegation-grants",
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
+    def grant_identity(
+        environment_id: str,
+        payload: IdentityGrantInput,
+        project_id: str = Depends(authorize_project),
+    ) -> None:
+        try:
+            registry.grant_identity(environment_id, project_id, payload.identity_ref)
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+    @application.delete(
+        "/projects/{project_id}/environments/{environment_id}/delegation-grants",
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
+    def revoke_identity(
+        environment_id: str,
+        identity_ref: str = Query(min_length=1),
+        project_id: str = Depends(authorize_project),
+    ) -> None:
+        try:
+            environment = registry.get(environment_id)
+            if environment.project_id != project_id:
+                raise KeyError(environment_id)
+            registry.revoke_identity(environment_id, identity_ref)
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="environment not found") from error
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+    @application.get("/projects/{project_id}/schedules", response_model=List[ScheduleView])
+    def list_schedules(project_id: str = Depends(authorize_project)):
+        return [
+            _schedule_view(item, schedules.version(project_id, item.job.job_id))
+            for item in schedules.scheduled_jobs()
+            if item.job.project_id == project_id
+        ]
+
+    @application.post(
+        "/projects/{project_id}/jobs/{job_id}/schedule",
+        response_model=ScheduleView,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_schedule(
+        job_id: str,
+        payload: ScheduleInput,
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            scheduled = _scheduled_job(payload, project_id, job_id, registry, calendars)
+            schedules.register(scheduled)
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+        return _schedule_view(scheduled, 1)
+
+    @application.get(
+        "/projects/{project_id}/jobs/{job_id}/schedule",
+        response_model=ScheduleView,
+    )
+    def get_schedule(job_id: str, project_id: str = Depends(authorize_project)):
+        try:
+            return _schedule_view(
+                schedules.get(project_id, job_id),
+                schedules.version(project_id, job_id),
+            )
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+
+    @application.put(
+        "/projects/{project_id}/jobs/{job_id}/schedule",
+        response_model=ScheduleView,
+    )
+    def update_schedule(
+        job_id: str,
+        payload: ScheduleInput,
+        expected_version: int = Query(ge=1),
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            scheduled = _scheduled_job(payload, project_id, job_id, registry, calendars)
+            version = schedules.update(scheduled, expected_version)
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+        return _schedule_view(scheduled, version)
+
+    @application.delete(
+        "/projects/{project_id}/jobs/{job_id}/schedule",
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
+    def delete_schedule(
+        job_id: str,
+        expected_version: int = Query(ge=1),
+        project_id: str = Depends(authorize_project),
+    ) -> None:
+        try:
+            schedules.delete(project_id, job_id, expected_version)
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+    @application.post(
+        "/projects/{project_id}/events/{event_key}",
+        response_model=EventView,
+        status_code=status.HTTP_202_ACCEPTED,
+    )
+    def record_event(
+        event_key: str,
+        payload: EventInput,
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            occurrence_id = states.record_event(
+                project_id,
+                event_key,
+                payload.occurrence_id,
+                payload.occurred_at,
+            )
+        except ValueError as error:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(error),
+            ) from error
+        return EventView(
+            project_id=project_id,
+            event_key=event_key,
+            occurrence_id=occurrence_id,
+        )
+
+    @application.get(
+        "/projects/{project_id}/events",
+        response_model=List[ActiveEventView],
+    )
+    def list_active_events(project_id: str = Depends(authorize_project)):
+        return [
+            ActiveEventView(
+                project_id=project_id,
+                event_key=event_key,
+                occurrence_id=occurrence_id,
+                occurred_at=occurred_at,
+            )
+            for event_key, occurrence_id, occurred_at in states.list_active_events(project_id)
+        ]
+
+    @application.put(
+        "/projects/{project_id}/resources/{resource}",
+        response_model=ResourceCapacityView,
+    )
+    def set_resource_capacity(
+        resource: str,
+        payload: ResourceCapacityInput,
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            states.set_resource_capacity(project_id, resource, payload.capacity)
+            capacity, available = states.resource_capacity(project_id, resource)
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+        return ResourceCapacityView(
+            project_id=project_id,
+            resource=resource,
+            capacity=capacity,
+            available=available,
+        )
+
+    @application.get(
+        "/projects/{project_id}/resources",
+        response_model=List[ResourceCapacityView],
+    )
+    def list_resource_capacities(project_id: str = Depends(authorize_project)):
+        return [
+            ResourceCapacityView(
+                project_id=project_id,
+                resource=resource,
+                capacity=capacity,
+                available=available,
+            )
+            for resource, capacity, available in states.list_resource_capacities(project_id)
+        ]
+
+    @application.get(
+        "/projects/{project_id}/resources/{resource}",
+        response_model=ResourceCapacityView,
+    )
+    def get_resource_capacity(
+        resource: str,
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            capacity, available = states.resource_capacity(project_id, resource)
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        return ResourceCapacityView(
+            project_id=project_id,
+            resource=resource,
+            capacity=capacity,
+            available=available,
+        )
+
+    @application.get(
+        "/projects/{project_id}/audit",
+        response_model=List[AuditView],
+    )
+    def list_audit_records(
+        limit: int = Query(default=100, ge=1, le=1000),
+        project_id: str = Depends(authorize_project),
+    ):
+        return [AuditView(**asdict(record)) for record in audits.list_for_project(project_id, limit)]
+
+    @application.get(
+        "/projects/{project_id}/notifications",
+        response_model=List[NotificationView],
+    )
+    def list_notifications(
+        limit: int = Query(default=100, ge=1, le=1000),
+        project_id: str = Depends(authorize_project),
+    ):
+        return [
+            NotificationView(**asdict(record))
+            for record in notifications.list_for_project(project_id, limit)
+        ]
+
+    @application.get("/projects/{project_id}/runs", response_model=List[RunView])
+    def list_runs(
+        limit: int = Query(default=100, ge=1, le=1000),
+        job_id: Optional[str] = Query(default=None),
+        project_id: str = Depends(authorize_project),
+    ):
+        return [
+            RunView(**asdict(record))
+            for record in states.list_runs(project_id, limit, job_id=job_id)
+        ]
+
+    @application.put(
+        "/projects/{project_id}/reports/{report_id}",
+        response_model=ReportView,
+    )
+    def put_report(
+        report_id: str,
+        payload: ReportInput,
+        project_id: str = Depends(authorize_project),
+    ):
+        if payload.report_id != report_id:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="report_id must match the URL",
+            )
+        try:
+            report = ReportDefinition(
+                report_id=payload.report_id,
+                project_id=project_id,
+                name=payload.name,
+                columns=tuple(payload.columns),
+                output_format=payload.output_format,
+                job_id=payload.job_id,
+                status=payload.status.value if payload.status else None,
+                delivery_interval_minutes=payload.delivery_interval_minutes,
+                destination=payload.destination,
+            )
+        except ValueError as error:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(error),
+            ) from error
+        reports.put(report)
+        return ReportView(**asdict(reports.get(project_id, report_id)))
+
+    @application.get(
+        "/projects/{project_id}/reports",
+        response_model=List[ReportView],
+    )
+    def list_reports(project_id: str = Depends(authorize_project)):
+        return [ReportView(**asdict(report)) for report in reports.list_for_project(project_id)]
+
+    @application.get("/projects/{project_id}/reports/{report_id}/export")
+    def export_report(
+        report_id: str,
+        limit: int = Query(default=100, ge=1, le=1000),
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            report = reports.get(project_id, report_id)
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        payload = render_report(
+            report,
+            states.list_runs(project_id, limit, job_id=report.job_id),
+        )
+        extension = report.output_format.lower()
+        media_type = "text/csv" if report.output_format == "CSV" else "application/json"
+        return Response(
+            content=payload,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": 'attachment; filename="{}.{}"'.format(
+                    report.report_id, extension
+                )
+            },
+        )
+
+    @application.get(
+        "/projects/{project_id}/metering/workloads",
+        response_model=WorkloadUsageView,
+    )
+    def workload_usage(
+        period: str = Query(min_length=7, max_length=7),
+        output_format: Literal["JSON", "CSV"] = Query(default="JSON", alias="format"),
+        project_id: str = Depends(authorize_project),
+    ):
+        try:
+            datetime.strptime(period, "%Y-%m")
+        except ValueError as error:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="period must use YYYY-MM",
+            ) from error
+        usage = workload_meter.usage(project_id, period)
+        document = {
+            "meter": METER_NAME,
+            "project_id": usage.project_id,
+            "period": usage.period,
+            "workloads": usage.workloads,
+            "allowance": usage.allowance,
+        }
+        if output_format == "JSON":
+            return WorkloadUsageView(**document)
+        output = "meter,project_id,period,workloads,allowance\r\n{},{},{},{},{}\r\n".format(
+            METER_NAME,
+            usage.project_id,
+            usage.period,
+            usage.workloads,
+            "" if usage.allowance is None else usage.allowance,
+        )
+        return Response(
+            content=output,
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": 'attachment; filename="workloads-{}.csv"'.format(period)
+            },
+        )
+
+    @application.get(
+        "/projects/{project_id}/run-requests",
+        response_model=List[RunRequestStatusView],
+    )
+    def list_run_requests(
+        limit: int = Query(default=100, ge=1, le=1000),
+        project_id: str = Depends(authorize_project),
+    ):
+        return [
+            RunRequestStatusView(**asdict(record))
+            for record in run_requests.list_for_project(project_id, limit)
+        ]
+
+    @application.delete(
+        "/projects/{project_id}/run-requests/{request_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
+    def cancel_run_request(
+        request_id: str,
+        project_id: str = Depends(authorize_project),
+    ) -> None:
+        try:
+            run_requests.cancel(project_id, request_id)
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+    @application.get(
+        "/projects/{project_id}/jobs/{job_id}/runs",
+        response_model=List[RunView],
+    )
+    def list_job_runs(
+        job_id: str,
+        limit: int = Query(default=100, ge=1, le=1000),
+        project_id: str = Depends(authorize_project),
+    ):
+        return [
+            RunView(**asdict(record))
+            for record in states.list_runs(project_id, limit, job_id=job_id)
+        ]
+
+    @application.post(
+        "/projects/{project_id}/jobs/{job_id}/runs",
+        response_model=RunRequestView,
+        status_code=status.HTTP_202_ACCEPTED,
+    )
+    def request_job_run(
+        request: Request,
+        job_id: str,
+        operator_id: Optional[str] = Header(default=None, alias="X-Raaga-Operator-ID"),
+        project_id: str = Depends(authorize_project),
+    ):
+        operator_id = request.state.principal.subject
+        try:
+            job = registry.get_job(project_id, job_id)
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        try:
+            schedules.get(project_id, job_id)
+        except KeyError as error:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "job has no execution configuration; create its schedule "
+                    "with routing and any supported trigger before requesting a run"
+                ),
+            ) from error
+        if not job.enabled:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="job is disabled")
+        value = RunRequest(
+            request.state.request_id,
+            project_id,
+            job_id,
+            operator_id,
+            datetime.now(timezone.utc),
+        )
+        try:
+            return RunRequestView(**asdict(run_requests.enqueue(value)))
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+    @application.get(
+        "/projects/{project_id}/runs/{run_id}",
+        response_model=RunView,
+    )
+    def get_run(run_id: str, project_id: str = Depends(authorize_project)):
+        try:
+            return RunView(**asdict(states.get_run(project_id, run_id)))
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+
+    @application.post(
+        "/projects/{project_id}/runs/{run_id}/cancel",
+        response_model=CancellationView,
+        status_code=status.HTTP_202_ACCEPTED,
+    )
+    def cancel_run(
+        request: Request,
+        run_id: str,
+        payload: CancellationInput,
+        operator_id: Optional[str] = Header(default=None, alias="X-Raaga-Operator-ID"),
+        project_id: str = Depends(authorize_project),
+    ):
+        operator_id = request.state.principal.subject
+        try:
+            run = states.get_run(project_id, run_id)
+            queued_dispatch = dispatch_outbox.get(run.correlation_id)
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        if run.status is not OutcomeStatus.RUNNING:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="only a running execution can be cancelled",
+            )
+        work = codec.decode_dispatch(queued_dispatch.value)
+        if work.envelope.project_id != project_id or work.job_id != run.job_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="persisted dispatch does not match run ownership",
+            )
+        command_id = str(uuid5(
+            NAMESPACE_URL,
+            "raaga-cancel:{}:{}".format(run.correlation_id, request.state.request_id),
+        ))
+        try:
+            existing = codec.decode_cancellation(dispatch_outbox.get(command_id).value)
+            return CancellationView(**asdict(existing))
+        except KeyError:
+            pass
+        requested_at = datetime.now(timezone.utc)
+        command = CancelExecution(
+            command_id=command_id,
+            target_message_id=run.correlation_id,
+            tenant_id=work.envelope.tenant_id,
+            project_id=project_id,
+            target_agent_id=work.envelope.target,
+            job_id=run.job_id,
+            run_id=run.run_id,
+            requested_by=operator_id,
+            requested_at=requested_at,
+            reason=payload.reason,
+        )
+        queued = dispatch_outbox.enqueue(DispatchRecord(
+            dispatch_id=command.command_id,
+            project_id=project_id,
+            topic=TopicNames.control(command.tenant_id, project_id),
+            key=project_id,
+            value=codec.encode(command),
+            created_at=requested_at,
+        ))
+        return CancellationView(**asdict(codec.decode_cancellation(queued.value)))
+
+    _mount_console(application)
+    return application
+
+
+def _mount_console(application: FastAPI) -> None:
+    """Serve the built operator console from the API process.
+
+    Enabled by pointing ``RAAGA_CONSOLE_DIST`` at the built ``ui/dist``
+    directory (the production image ships it). The console reads its runtime
+    configuration — bus label and auth expectations — from ``/ui-config.js``
+    so one image serves every transport/auth topology without rebuilds.
+    """
+    dist = os.environ.get("RAAGA_CONSOLE_DIST", "").strip()
+    if not dist:
+        return
+    root = Path(dist)
+    index_file = root / "index.html"
+    if not index_file.is_file():
+        raise RuntimeError(
+            "RAAGA_CONSOLE_DIST points at {}: expected a built ui/dist with index.html".format(dist)
+        )
+    from fastapi.staticfiles import StaticFiles
+
+    def ui_config() -> Response:
+        auth_mode = os.environ.get("RAAGA_AUTH_MODE", "header").strip().lower()
+        transport = os.environ.get("RAAGA_TRANSPORT", "kafka").strip().lower()
+        bus_label = os.environ.get("RAAGA_BUS_LABEL", "").strip() or (
+            "PostgreSQL" if transport == "postgres" else "Kafka"
+        )
+        config = {
+            "apiBase": "/api",
+            "busLabel": bus_label,
+            "authMode": auth_mode,
+        }
+        body = "window.__RAAGA_CONFIG__ = {};".format(json.dumps(config))
+        return Response(
+            content=body,
+            media_type="application/javascript",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    application.get("/ui-config.js", include_in_schema=False)(ui_config)
+    application.mount("/", StaticFiles(directory=str(root), html=True), name="console")
+
+
+app = create_api()

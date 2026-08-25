@@ -1,0 +1,29 @@
+master:
+  serviceAccount:
+    create: true
+    name: raaga-master
+    annotations: {}
+  podLabels: {}
+  state:
+    existingClaim: ""
+    storageClassName: REPLACE_RWO_STORAGE_CLASS
+    size: 20Gi
+  image:
+    repository: REPLACE_PRIVATE_REGISTRY/raaga-master
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  notifications:
+    secretName: raaga-notification-webhooks
+    secretKey: webhooks.json
+
+kafka:
+  bootstrapServers: REPLACE_KAFKA_BOOTSTRAP_SERVERS
+  secretName: raaga-master-kafka
+
+airflow:
+  postgresql:
+    enabled: false
+  data:
+    metadataSecretName: raaga-master-airflow-metadata
+    resultBackendSecretName: raaga-master-airflow-metadata
+    metadataConnection: null
