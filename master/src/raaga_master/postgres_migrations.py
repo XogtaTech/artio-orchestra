@@ -466,6 +466,11 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
 COMPONENT_ORDER: Tuple[str, ...] = ("registry",) + tuple(COMPONENT_SCHEMAS)
 COMPONENT_VERSIONS = {component: 1 for component in COMPONENT_ORDER}
 COMPONENT_VERSIONS["registry"] = 2
+# A component's statements are applied only when its recorded version is
+# behind; every statement is idempotent, so a bump re-applies the list and
+# a database created before a table or column existed gains it.
+COMPONENT_VERSIONS["scheduler-state"] = 2   # scheduler_inflight
+COMPONENT_VERSIONS["run-requests"] = 2      # run_requests.parameters
 
 
 def migrate_postgres(
