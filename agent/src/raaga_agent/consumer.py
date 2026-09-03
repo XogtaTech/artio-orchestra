@@ -10,6 +10,7 @@ from raaga_core import (
     ContractCodec,
     ContractDecodeError,
     Outcome,
+    OutcomeStatus,
     WorkDispatch,
 )
 from raaga_kafka import ConsumerRetryCoordinator, DeadLetterPublisher, MessageBus, TopicNames
@@ -318,6 +319,15 @@ class WorkConsumer:
         )
         if self._execution_store is not None:
             self._execution_store.complete(work.envelope.message_id, ended_at)
+        if outcome.status is OutcomeStatus.SUCCESS:
+            # The control file that released the run is marked used.
+            try:
+                for used in self._local_conditions.consumed(active.plan):
+                    LOGGER.info("dispatch %s for job %s: control file marked used: %s",
+                                work.envelope.message_id, work.job_id, used)
+            except OSError as exc:
+                LOGGER.warning("dispatch %s for job %s: control file not marked used: %s",
+                               work.envelope.message_id, work.job_id, exc)
         self._release_active(work.envelope.message_id)
         self._processed_message_ids.add(work.envelope.message_id)
         self._acknowledge(record)

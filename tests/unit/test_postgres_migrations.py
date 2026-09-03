@@ -2,7 +2,7 @@ import pytest
 
 from raaga_master import PostgresMigrationError, migrate_postgres
 from raaga_master.postgres_migrations import migrate_postgres_component
-from raaga_master.postgres_migrations import COMPONENT_ORDER, COMPONENT_SCHEMAS
+from raaga_master.postgres_migrations import COMPONENT_ORDER, COMPONENT_SCHEMAS, COMPONENT_VERSIONS
 
 
 class FakeCursor:
@@ -46,12 +46,7 @@ def test_postgres_migrations_are_ordered_and_idempotent() -> None:
 
     assert migrated == COMPONENT_ORDER
     assert tuple(connection.versions) == COMPONENT_ORDER
-    assert connection.versions["registry"] == 2
-    assert all(
-        version == 1
-        for component, version in connection.versions.items()
-        if component != "registry"
-    )
+    assert dict(connection.versions) == COMPONENT_VERSIONS
     assert any("CREATE TABLE IF NOT EXISTS scheduler_runs" in statement for statement, _ in connection.statements)
     assert any("CREATE TABLE IF NOT EXISTS scheduler_leader_lease" in statement for statement, _ in connection.statements)
     assert any("idx_scheduler_events_active" in statement for statement, _ in connection.statements)

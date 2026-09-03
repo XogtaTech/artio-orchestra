@@ -114,3 +114,33 @@ def test_a_json_marker_releases_the_run_with_its_contents_as_parameters(tmp_path
     assert env["RAAGA_MARKER_FILE"] == str(marker)
     assert env["RAAGA_PARAM_DATA_FILE"] == "card_txn_2026-09-04.dat"
     assert env["RAAGA_WATCH_FILES"] == str(marker)   # the data file did not match the pattern; the marker did
+
+
+def test_a_used_marker_is_renamed_after_success_and_no_longer_matches(tmp_path):
+    landing = tmp_path / "landing"
+    landing.mkdir()
+    (landing / "card_txn_2026-09-05.dat").write_bytes(b"data")
+    marker = landing / "card_txn_2026-09-05.ctl"
+    marker.write_text('{"data_file": "card_txn_2026-09-05.dat"}')
+    ev = LocalConditionEvaluator()
+    t0 = datetime.now(timezone.utc)
+    details = {"watch_path": str(landing), "file_pattern": "card_txn_*.ctl", "event": "arrival", "marker": "json"}
+    plan = _Plan("m1", details)
+    assert ev.ready(plan, t0) is True
+    assert ev.consumed(plan) == (str(landing / "card_txn_2026-09-05.ctl.used"),)
+    assert not marker.exists()
+    assert (landing / "card_txn_2026-09-05.dat").exists()      # the data is the job's business, not the watch's
+    assert ev.consumed(plan) == ()                             # once
+    # A watch on the data file itself never renames the data.
+    ev2 = LocalConditionEvaluator()
+    plan2 = _Plan("m2", _details(landing))
+    assert ev2.ready(plan2, t0) is True
+    assert ev2.consumed(plan2) == ()
+    assert (landing / "card_txn_2026-09-05.dat").exists()
+    # A marker the job already archived is simply gone.
+    ev3 = LocalConditionEvaluator()
+    (landing / "card_txn_2026-09-06.ctl").write_text("{}")
+    plan3 = _Plan("m3", details)
+    assert ev3.ready(plan3, t0) is True
+    (landing / "card_txn_2026-09-06.ctl").unlink()
+    assert ev3.consumed(plan3) == ()

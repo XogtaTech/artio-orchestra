@@ -124,6 +124,35 @@ class LocalConditionEvaluator:
             env.update(marker_parameters(marker))
         return env
 
+    def consumed(self, plan: ExecutionPlan) -> Tuple[str, ...]:
+        """Mark the control file that released a run as used, once the run
+        has succeeded: ``card_txn_2026-09-05.ctl`` becomes
+        ``card_txn_2026-09-05.ctl.used``, beside the data it described.
+
+        A sender's marker is the event; renaming it is the record that the
+        event was taken, readable from the landing folder itself, and it no
+        longer matches the watch. A job that archived the marker itself
+        (snook-run with ``archive_to``) has already moved it, and nothing is
+        renamed. A failed run leaves the marker as it was, so the operator
+        can see what was not taken and a restarted Agent will release it
+        again. Only watches that declared ``marker`` are treated this way; a
+        watch on a data file leaves the data alone.
+        """
+        if plan.trigger_context.trigger_type is not TriggerType.FILE_WATCH:
+            return ()
+        details = plan.trigger_context.details
+        if not str(details.get("marker", "")).strip():
+            return ()
+        renamed = []
+        for released in self._released.pop(plan.message_id, ()):
+            path = Path(released)
+            if not path.exists():
+                continue
+            target = path.with_name(path.name + ".used")
+            path.rename(target)
+            renamed.append(str(target))
+        return tuple(renamed)
+
     @staticmethod
     def _signature(path: Path, pattern: str, min_size: int) -> Tuple[Tuple[str, int, int], ...]:
         if not path.exists() or not path.is_dir():
