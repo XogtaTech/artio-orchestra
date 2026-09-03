@@ -1,7 +1,7 @@
 from types import MappingProxyType
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Dict, Optional, Set
+from typing import Dict, Optional, Set, Tuple
 
 from raaga_core import (
     CancelExecution,
@@ -88,11 +88,18 @@ class WorkConsumer:
         self._processed_message_ids: Set[str] = set()
         self._active_executions: Dict[str, ActiveExecution] = {}
         self._watching: Set[str] = set()
+        self._waiting: Dict[str, Tuple[WorkDispatch, object]] = {}
 
     def process_once(self) -> Optional[Outcome]:
         outcome = self._advance_active_executions()
         if outcome is not None:
             return outcome
+        for message_id, (work, record) in list(self._waiting.items()):
+            outcome = self._start_or_wait(work, record)
+            if outcome is not None:
+                return outcome
+            if message_id in self._active_executions:
+                return None
         record = self._bus.poll(self._topic, self._consumer_group)
         if record is None:
             return None
@@ -129,6 +136,24 @@ class WorkConsumer:
             if self._retries is not None:
                 self._retries.succeeded(record, self._consumer_group)
             return None
+        if work.envelope.message_id in self._waiting:
+            # Redelivered by the bus while its local condition is still being
+            # watched here: keep the newer record for the acknowledgement and
+            # carry on waiting.
+            self._waiting[work.envelope.message_id] = (work, record)
+            return None
+        return self._start_or_wait(work, record)
+
+    def _start_or_wait(self, work: WorkDispatch, record) -> Optional[Outcome]:
+        """Run the dispatch, or hold it here until its local condition is met.
+
+        A dispatch whose condition is not met — a file watch with no file yet
+        — is kept in memory and re-evaluated every cycle, rather than left on
+        the bus to be redelivered when its lease expires: a watch checked once
+        per lease is not a watch. The record is not acknowledged until the run
+        starts, so an Agent that dies while waiting leaves the dispatch to the
+        next one.
+        """
         persisted = (
             self._execution_store.find(work.envelope.message_id)
             if self._execution_store is not None
@@ -158,6 +183,7 @@ class WorkConsumer:
                 )
             try:
                 if not self._local_conditions.ready(plan, started_at):
+                    self._waiting[work.envelope.message_id] = (work, record)
                     # Watching is running, as far as the Master is concerned:
                     # it holds the job's concurrency slot, so the schedule
                     # does not stack up dispatches behind a file that has
@@ -167,6 +193,7 @@ class WorkConsumer:
                         self._reporter.progress(work, work.schedule_instance_id, started_at)
                     return None
             except WatchExpired as expired:
+                self._waiting.pop(work.envelope.message_id, None)
                 self._watching.discard(work.envelope.message_id)
                 outcome = self._reporter.skipped(
                     work, work.schedule_instance_id, started_at, _utc_now_millis(), str(expired)
@@ -174,6 +201,7 @@ class WorkConsumer:
                 self._processed_message_ids.add(work.envelope.message_id)
                 self._acknowledge(record)
                 return outcome
+            self._waiting.pop(work.envelope.message_id, None)
             self._watching.discard(work.envelope.message_id)
             event_environment = self._local_conditions.environment_for(plan)
             if event_environment:
