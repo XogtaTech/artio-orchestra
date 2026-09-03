@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import logging
 import signal
 import time
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ from raaga_agent.heartbeat import ChildHeartbeatReporter
 from raaga_agent.reporter import OutcomeReporter
 from raaga_agent.governance import GovernanceEvidenceCollector
 from raaga_agent.runtime_credentials import RuntimeCredentialSessionFactory
+from raaga_core.observability import configure_json_logging
 
 
 def _bus_for(settings: AgentSettings):
@@ -338,6 +340,13 @@ class AgentApplication:
 
 
 def main() -> None:
+    # The Agent's own account of what it does: JSON lines to stdout, like
+    # the Master's. Without it a held dispatch was indistinguishable from a
+    # stuck one.
+    if os.environ.get("RAAGA_JSON_LOGGING", "").lower() in ("1", "true", "yes"):
+        configure_json_logging("raaga_agent", logging.INFO)
+    else:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     application = AgentApplication(AgentSettings.from_environment())
     signal.signal(signal.SIGTERM, application.stop)
     signal.signal(signal.SIGINT, application.stop)

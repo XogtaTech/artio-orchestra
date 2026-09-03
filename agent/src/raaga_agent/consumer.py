@@ -1,3 +1,4 @@
+import logging
 from types import MappingProxyType
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -52,6 +53,9 @@ class ActiveExecution:
     checkpoint_ref: Optional[str] = None
 
 
+LOGGER = logging.getLogger("raaga_agent.consumer")
+
+
 class WorkConsumer:
     def __init__(
         self,
@@ -102,6 +106,7 @@ class WorkConsumer:
         record = self._bus.poll(self._topic, self._consumer_group)
         if record is None:
             return None
+        LOGGER.debug("polled record offset %s", getattr(record, "offset", "?"))
         if self._retries is not None:
             retry = self._retries.prepare(record, self._consumer_group)
             if retry is not None and retry.status == "EXHAUSTED":
@@ -192,12 +197,16 @@ class WorkConsumer:
                 if not self._local_conditions.ready(plan, started_at):
                     if work.envelope.message_id in self._waiting:
                         return None  # still waiting; checked again next cycle
+                    LOGGER.info("holding dispatch %s for job %s until its condition is met (%s)",
+                                work.envelope.message_id, work.job_id, plan.trigger_context.trigger_type.value)
                     duplicate = self._already_watching(work)
                     if duplicate is not None:
                         # One watcher per job: a second dispatch of a job this
                         # Agent is already holding for the same condition
                         # would only be released by the same arrival. It is
                         # SKIPPED now rather than left to expire.
+                        LOGGER.info("skipping dispatch %s: already watching job %s in dispatch %s",
+                                    work.envelope.message_id, work.job_id, duplicate)
                         outcome = self._reporter.skipped(
                             work, work.schedule_instance_id, started_at, _utc_now_millis(),
                             "already watching for this job in dispatch {}".format(duplicate),
@@ -212,6 +221,7 @@ class WorkConsumer:
                     self._waiting[work.envelope.message_id] = (work, record)
                     return None
             except WatchExpired as expired:
+                LOGGER.info("dispatch %s for job %s expired: %s", work.envelope.message_id, work.job_id, expired)
                 self._waiting.pop(work.envelope.message_id, None)
                 outcome = self._reporter.skipped(
                     work, work.schedule_instance_id, started_at, _utc_now_millis(), str(expired)
@@ -221,6 +231,8 @@ class WorkConsumer:
                 return outcome
             self._waiting.pop(work.envelope.message_id, None)
             event_environment = {**self._local_conditions.environment_for(plan), **_parameter_environment(plan)}
+            LOGGER.info("starting dispatch %s for job %s%s", work.envelope.message_id, work.job_id,
+                        (" released by " + event_environment["RAAGA_WATCH_FILES"]) if event_environment.get("RAAGA_WATCH_FILES") else "")
             if event_environment:
                 plan = replace(
                     plan,
