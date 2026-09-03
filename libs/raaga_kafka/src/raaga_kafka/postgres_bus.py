@@ -231,13 +231,21 @@ class PostgresBus:
             connection = self._connection_or_reconnect()
             try:
                 with connection.cursor() as cursor:
-                    # Release this record's lease first: it is complete and
-                    # must not block its own commit.
+                    # Mark this record done rather than merely releasing it:
+                    # if a straggler below it pins the committed offset, a
+                    # released record is unleased and above the commit, which
+                    # is exactly what poll hands out next — the same record,
+                    # again, forever. An acknowledged record keeps a lease
+                    # owned by "acked" with no expiry; poll skips it, the
+                    # commit ignores it as a blocker, and the commit that
+                    # finally passes it deletes it with everything below.
                     cursor.execute(
                         """
-                        DELETE FROM raaga_bus_leases
-                        WHERE topic = %s AND consumer_group = %s
-                          AND offset_id = %s
+                        INSERT INTO raaga_bus_leases (
+                            topic, consumer_group, offset_id, owner, lease_expires_at
+                        ) VALUES (%s, %s, %s, 'acked', 'infinity')
+                        ON CONFLICT (topic, consumer_group, offset_id) DO UPDATE SET
+                            owner = 'acked', leased_at = now(), lease_expires_at = 'infinity'
                         """,
                         (record.topic, consumer_group, record.offset),
                     )
@@ -257,6 +265,7 @@ class PostgresBus:
                             SELECT count(*) FROM raaga_bus_leases
                             WHERE topic = %s AND consumer_group = %s
                               AND offset_id > %s AND offset_id < %s
+                              AND owner <> 'acked'
                             """,
                             (record.topic, consumer_group, committed, record.offset),
                         )
