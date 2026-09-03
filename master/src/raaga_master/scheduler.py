@@ -198,6 +198,11 @@ def build_work_dispatch(
 
 
 def scheduled_trigger_type(scheduled: ScheduledJob) -> TriggerType:
+    # A watch is the trigger whenever the schedule names one: a dependency
+    # or a time window on the same schedule gates when the watch may start,
+    # it does not replace what releases the run.
+    if scheduled.local_trigger_details.get("watch_path"):
+        return TriggerType.FILE_WATCH
     if scheduled.time_trigger:
         return TriggerType.TIME
     if scheduled.dependencies:

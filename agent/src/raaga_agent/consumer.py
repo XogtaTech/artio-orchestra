@@ -1,3 +1,4 @@
+from types import MappingProxyType
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Dict, Optional, Set
@@ -22,6 +23,7 @@ from raaga_agent.execution_store import SQLiteExecutionStore
 from raaga_agent.generic_dag import ExecutionPlan, GenericDagInterpreter
 from raaga_agent.local_triggers import (
     LocalConditionEvaluator,
+    WatchExpired,
     LocalResourceLease,
     LocalResourceManager,
 )
@@ -85,6 +87,7 @@ class WorkConsumer:
         self._retries = retry_coordinator
         self._processed_message_ids: Set[str] = set()
         self._active_executions: Dict[str, ActiveExecution] = {}
+        self._watching: Set[str] = set()
 
     def process_once(self) -> Optional[Outcome]:
         outcome = self._advance_active_executions()
@@ -153,8 +156,31 @@ class WorkConsumer:
                         fallback_pool=None,
                     ),
                 )
-            if not self._local_conditions.ready(plan, started_at):
-                return None
+            try:
+                if not self._local_conditions.ready(plan, started_at):
+                    # Watching is running, as far as the Master is concerned:
+                    # it holds the job's concurrency slot, so the schedule
+                    # does not stack up dispatches behind a file that has
+                    # not come. Reported once per dispatch.
+                    if work.envelope.message_id not in self._watching:
+                        self._watching.add(work.envelope.message_id)
+                        self._reporter.progress(work, work.schedule_instance_id, started_at)
+                    return None
+            except WatchExpired as expired:
+                self._watching.discard(work.envelope.message_id)
+                outcome = self._reporter.skipped(
+                    work, work.schedule_instance_id, started_at, _utc_now_millis(), str(expired)
+                )
+                self._processed_message_ids.add(work.envelope.message_id)
+                self._acknowledge(record)
+                return outcome
+            self._watching.discard(work.envelope.message_id)
+            event_environment = self._local_conditions.environment_for(plan)
+            if event_environment:
+                plan = replace(
+                    plan,
+                    environment=MappingProxyType({**plan.environment, **event_environment}),
+                )
             lease = self._local_resources.acquire(plan)
             if lease is None:
                 return None

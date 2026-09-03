@@ -69,6 +69,23 @@ class OutcomeReporter:
             result,
         )
 
+    def skipped(
+        self,
+        work: WorkDispatch,
+        run_id: str,
+        started_at: datetime,
+        ended_at: datetime,
+        reason: str,
+    ) -> Outcome:
+        """A dispatch that did nothing because its condition never came — a
+        file watch that expired. Final, so the schedule moves on, and SKIPPED
+        rather than FAILED, because nothing was attempted."""
+        result = DriverResult(exit_code=0, error=reason)
+        return self._publish(
+            work, run_id, MessageType.OUTCOME_FINAL, OutcomeStatus.SKIPPED,
+            started_at, ended_at, result,
+        )
+
     def cancelled(
         self,
         command: CancelExecution,

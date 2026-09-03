@@ -18,9 +18,32 @@ class _WatchState:
     changed: bool
 
 
+class WatchExpired(TimeoutError):
+    """The watch's timeout passed with no file to release it.
+
+    Not a failure: nothing was attempted. The consumer reports it as SKIPPED
+    with this message, so a feed that did not arrive is visible as exactly
+    that, and the next dispatch watches again."""
+
+
 class LocalConditionEvaluator:
+    """Holds a dispatched job until its local condition is met.
+
+    For a file watch, "arrival" means a file the job has not run for yet:
+    the evaluator remembers, per job, the files it released a run on, and a
+    later dispatch of the same job is released only by a file that was not
+    among them. Files already present when a job is first watched count as
+    arrivals — an agent restart must not lose a feed that landed while it
+    was down — and the run itself is the guard against ingesting a file
+    twice. The files that released a run are kept so the consumer can hand
+    them to the job in its environment."""
+
     def __init__(self) -> None:
         self._watches: Dict[str, _WatchState] = {}
+        # (project_id, job_id) -> the signature a run was last released on
+        self._baseline: Dict[Tuple[str, str], Tuple[Tuple[str, int, int], ...]] = {}
+        # message_id -> the files that released it, as absolute paths
+        self._released: Dict[str, Tuple[str, ...]] = {}
 
     def ready(self, plan: ExecutionPlan, at: datetime) -> bool:
         if plan.trigger_context.trigger_type is not TriggerType.FILE_WATCH:
@@ -43,14 +66,47 @@ class LocalConditionEvaluator:
             current = _WatchState(current.first_checked_at, signature, at, True)
             self._watches[plan.message_id] = current
         if timeout and (at - current.first_checked_at).total_seconds() >= timeout:
-            raise TimeoutError("local file watch timed out")
+            raise WatchExpired(
+                "local file watch timed out: no file matching {} arrived in {} within {}s".format(
+                    pattern, watch_path, timeout
+                )
+            )
         if event == "delete":
             return not signature
         if not signature:
             return False
         if event == "modify" and not current.changed:
             return False
-        return (at - current.stable_since).total_seconds() >= stable_for
+        if (at - current.stable_since).total_seconds() < stable_for:
+            return False
+        key = (getattr(plan, "project_id", ""), getattr(plan, "job_id", ""))
+        if event == "arrival":
+            seen = set(self._baseline.get(key, ()))
+            new = tuple(entry for entry in signature if entry not in seen)
+            if not new:
+                return False
+            released = new
+        else:
+            released = signature
+        self._baseline[key] = signature
+        self._released[plan.message_id] = tuple(str(watch_path / name) for name, _, _ in released)
+        return True
+
+    def released_files(self, plan: ExecutionPlan) -> Tuple[str, ...]:
+        """The files that released this dispatch, for the job's environment."""
+        return self._released.get(plan.message_id, ())
+
+    def environment_for(self, plan: ExecutionPlan) -> Dict[str, str]:
+        """What a released job learns about the event: where it watched, for
+        what, and which files arrived. Empty for anything but a file watch."""
+        if plan.trigger_context.trigger_type is not TriggerType.FILE_WATCH:
+            return {}
+        details = plan.trigger_context.details
+        return {
+            "RAAGA_WATCH_PATH": details.get("watch_path", ""),
+            "RAAGA_WATCH_PATTERN": details.get("file_pattern", ""),
+            "RAAGA_WATCH_FILES": ",".join(self.released_files(plan)),
+        }
 
     @staticmethod
     def _signature(path: Path, pattern: str, min_size: int) -> Tuple[Tuple[str, int, int], ...]:
