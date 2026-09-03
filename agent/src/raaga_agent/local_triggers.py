@@ -98,15 +98,31 @@ class LocalConditionEvaluator:
 
     def environment_for(self, plan: ExecutionPlan) -> Dict[str, str]:
         """What a released job learns about the event: where it watched, for
-        what, and which files arrived. Empty for anything but a file watch."""
+        what, which files arrived — and, when the file that released it is a
+        control file, what it says.
+
+        In practice a feed is a data file followed by a marker (.ctl, .json,
+        .done) whose arrival means "complete, run"; the marker often carries
+        what the run needs: the data file's name, the business date, a record
+        count, a digest, a mode. A watch whose pattern names the marker gets
+        those as run parameters: every top-level string, number or boolean in
+        a JSON marker becomes RAAGA_PARAM_<NAME>, and the marker's own path is
+        RAAGA_MARKER_FILE. A marker that is not JSON is passed by path only.
+        """
         if plan.trigger_context.trigger_type is not TriggerType.FILE_WATCH:
             return {}
         details = plan.trigger_context.details
-        return {
+        released = self.released_files(plan)
+        env = {
             "RAAGA_WATCH_PATH": details.get("watch_path", ""),
             "RAAGA_WATCH_PATTERN": details.get("file_pattern", ""),
-            "RAAGA_WATCH_FILES": ",".join(self.released_files(plan)),
+            "RAAGA_WATCH_FILES": ",".join(released),
         }
+        if released and details.get("marker", "").lower() in ("json", "true", "1", "yes"):
+            marker = released[0]
+            env["RAAGA_MARKER_FILE"] = marker
+            env.update(marker_parameters(marker))
+        return env
 
     @staticmethod
     def _signature(path: Path, pattern: str, min_size: int) -> Tuple[Tuple[str, int, int], ...]:
@@ -165,3 +181,28 @@ class LocalResourceManager:
             if remaining < 0:
                 raise ValueError("local resource lease released more than acquired")
             self._in_use[lease.pool] = remaining
+
+
+def marker_parameters(path: str) -> Dict[str, str]:
+    """Run parameters from a JSON control file: its top-level scalars.
+
+    Nested objects and lists are left out — a parameter is a name and a
+    value. A file that is not JSON contributes nothing rather than failing
+    the release: the job still runs, with the marker's path."""
+    import json
+
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            document = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(document, dict):
+        return {}
+    out: Dict[str, str] = {}
+    for key, value in document.items():
+        if isinstance(value, bool):
+            value = "true" if value else "false"
+        if isinstance(value, (str, int, float)):
+            name = "".join(ch if ch.isalnum() else "_" for ch in str(key)).upper()
+            out["RAAGA_PARAM_" + name] = str(value)
+    return out

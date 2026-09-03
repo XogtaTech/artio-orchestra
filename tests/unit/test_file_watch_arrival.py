@@ -90,3 +90,27 @@ def test_two_waiting_dispatches_do_not_skip_each_other_forever():
     assert c._already_watching(same_job_new) == "m1"
     already_waiting = SimpleNamespace(envelope=SimpleNamespace(project_id="p", message_id="m1"), job_id="feed")
     assert c._already_watching(already_waiting) is None
+
+
+def test_a_json_marker_releases_the_run_with_its_contents_as_parameters(tmp_path):
+    from raaga_agent.local_triggers import marker_parameters
+    landing = tmp_path / "landing"
+    landing.mkdir()
+    (landing / "card_txn_2026-09-04.dat").write_bytes(b"data")
+    marker = landing / "card_txn_2026-09-04.ctl"
+    marker.write_text('{"data_file": "card_txn_2026-09-04.dat", "business_date": "2026-09-04", "records": 500000, "final": true, "nested": {"x": 1}}')
+    assert marker_parameters(str(marker)) == {
+        "RAAGA_PARAM_DATA_FILE": "card_txn_2026-09-04.dat",
+        "RAAGA_PARAM_BUSINESS_DATE": "2026-09-04",
+        "RAAGA_PARAM_RECORDS": "500000",
+        "RAAGA_PARAM_FINAL": "true",
+    }
+    ev = LocalConditionEvaluator()
+    t0 = datetime.now(timezone.utc)
+    details = {"watch_path": str(landing), "file_pattern": "card_txn_*.ctl", "event": "arrival", "marker": "json"}
+    plan = _Plan("m1", details)
+    assert ev.ready(plan, t0) is True
+    env = ev.environment_for(plan)
+    assert env["RAAGA_MARKER_FILE"] == str(marker)
+    assert env["RAAGA_PARAM_DATA_FILE"] == "card_txn_2026-09-04.dat"
+    assert env["RAAGA_WATCH_FILES"] == str(marker)   # the data file did not match the pattern; the marker did
