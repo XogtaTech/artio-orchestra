@@ -29,6 +29,8 @@ def test_refuses_missing_identity_and_bad_lists():
         parse_bundle(_bundle(artifacts="not a list"))
 
 
-def test_refuses_unknown_schema():
+def test_accepts_any_one_x_and_refuses_the_next_major():
+    assert parse_bundle(_bundle(schema_version="1.1.0")).to_dict()["schema_version"] == "1.1.0"
+
     with pytest.raises(BundleError):
-        parse_bundle(_bundle(schema_version="9.0"))
+        parse_bundle(_bundle(schema_version="2.0.0"))

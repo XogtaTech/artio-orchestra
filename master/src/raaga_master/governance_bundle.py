@@ -18,7 +18,9 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-SCHEMA_VERSIONS = ("1.0.0", "1.0", "1")
+# Any 1.x bundle: the fields this importer reads have been stable across
+# the 1.x line, and a minor bump adds facets rather than renaming these.
+SCHEMA_MAJOR = "1"
 
 _LISTS = ("artifacts", "dataset_versions", "evidence_events", "openlineage_events")
 _TEXT = ("project_id", "dataset_id", "native_run_id")
@@ -40,7 +42,7 @@ def parse_bundle(document: Mapping[str, Any], expected_correlation_id: str | Non
     if not isinstance(document, Mapping):
         raise BundleError("governance bundle must be an object")
     version = document.get("schema_version")
-    if version is not None and str(version) not in SCHEMA_VERSIONS:
+    if version is not None and str(version).split(".")[0] != SCHEMA_MAJOR:
         raise BundleError(f"unsupported governance bundle schema_version {version!r}")
     for key in _TEXT:
         value = document.get(key)
