@@ -190,6 +190,8 @@ class WorkConsumer:
                 )
             try:
                 if not self._local_conditions.ready(plan, started_at):
+                    if work.envelope.message_id in self._waiting:
+                        return None  # still waiting; checked again next cycle
                     duplicate = self._already_watching(work)
                     if duplicate is not None:
                         # One watcher per job: a second dispatch of a job this

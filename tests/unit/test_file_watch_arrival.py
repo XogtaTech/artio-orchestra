@@ -70,3 +70,23 @@ def test_a_watch_is_the_trigger_even_with_a_dependency():
         global_resource = None
 
     assert scheduled_trigger_type(Scheduled()) is TriggerType.FILE_WATCH
+
+
+def test_two_waiting_dispatches_do_not_skip_each_other_forever():
+    """Regression: with two watchers of one job held at the Agent, each
+    reported the other as a duplicate on every cycle, the cycle returned
+    before polling the bus, and no other dispatch was ever taken."""
+    from types import SimpleNamespace
+    from raaga_agent.consumer import WorkConsumer
+
+    class Consumer:
+        def __init__(self):
+            self._waiting = {"m1": (SimpleNamespace(envelope=SimpleNamespace(project_id="p", message_id="m1"), job_id="feed"), None)}
+
+        _already_watching = WorkConsumer._already_watching
+
+    c = Consumer()
+    same_job_new = SimpleNamespace(envelope=SimpleNamespace(project_id="p", message_id="m2"), job_id="feed")
+    assert c._already_watching(same_job_new) == "m1"
+    already_waiting = SimpleNamespace(envelope=SimpleNamespace(project_id="p", message_id="m1"), job_id="feed")
+    assert c._already_watching(already_waiting) is None
