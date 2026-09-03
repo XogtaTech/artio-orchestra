@@ -2,7 +2,10 @@ import json
 from datetime import datetime
 from typing import Any, Mapping, Optional
 
-from xogtatech_governance import parse_bundle
+try:  # the published bindings when installed; the in-repo parser otherwise
+    from xogtatech_governance import parse_bundle
+except ImportError:  # pragma: no cover - exercised on machines without the bindings
+    from .governance_bundle import parse_bundle
 
 from raaga_core import (
     ArtifactReference,
