@@ -390,6 +390,9 @@ class ManualRunProcessor:
                 resolved = self._dispatcher.dispatch(work)
                 if reservation_id is not None:
                     self._states.confirm_resource(reservation_id, resolved.envelope.message_id)
+                record_dispatch = getattr(self._states, "record_dispatch", None)
+                if record_dispatch is not None:
+                    record_dispatch(request.project_id, request.job_id, resolved.envelope.timestamp)
                 self._requests.complete(
                     request.request_id,
                     resolved.envelope.message_id,
@@ -518,6 +521,9 @@ class SchedulerLoop:
             if reservation_id is not None:
                 self._states.confirm_resource(reservation_id, work.envelope.message_id)
             self._ledger.complete(job.project_id, job.job_id, slot, work)
+            record_dispatch = getattr(self._states, "record_dispatch", None)
+            if record_dispatch is not None:
+                record_dispatch(job.project_id, job.job_id, work.envelope.timestamp)
             return True, True
         except Exception:
             if reservation_id is not None:

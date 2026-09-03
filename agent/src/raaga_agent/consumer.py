@@ -144,6 +144,14 @@ class WorkConsumer:
             return None
         return self._start_or_wait(work, record)
 
+    def _already_watching(self, work: WorkDispatch) -> Optional[str]:
+        for message_id, (other, _) in self._waiting.items():
+            if message_id == work.envelope.message_id:
+                continue
+            if other.envelope.project_id == work.envelope.project_id and other.job_id == work.job_id:
+                return message_id
+        return None
+
     def _start_or_wait(self, work: WorkDispatch, record) -> Optional[Outcome]:
         """Run the dispatch, or hold it here until its local condition is met.
 
@@ -183,6 +191,19 @@ class WorkConsumer:
                 )
             try:
                 if not self._local_conditions.ready(plan, started_at):
+                    duplicate = self._already_watching(work)
+                    if duplicate is not None:
+                        # One watcher per job: a second dispatch of a job this
+                        # Agent is already holding for the same condition
+                        # would only be released by the same arrival. It is
+                        # SKIPPED now rather than left to expire.
+                        outcome = self._reporter.skipped(
+                            work, work.schedule_instance_id, started_at, _utc_now_millis(),
+                            "already watching for this job in dispatch {}".format(duplicate),
+                        )
+                        self._processed_message_ids.add(work.envelope.message_id)
+                        self._acknowledge(record)
+                        return outcome
                     self._waiting[work.envelope.message_id] = (work, record)
                     # Watching is running, as far as the Master is concerned:
                     # it holds the job's concurrency slot, so the schedule

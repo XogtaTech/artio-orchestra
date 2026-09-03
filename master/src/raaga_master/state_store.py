@@ -277,7 +277,38 @@ class SQLiteSchedulerStateStore:
                 (row["project_id"], row["resource"]): row["available"]
                 for row in resource_rows
             },
+            # What max_concurrent counts: a job whose latest outcome is RUNNING
+            # — reported by the Agent, or recorded here at dispatch so the
+            # slot is held before the Agent's first report arrives.
+            running_jobs={
+                (row["project_id"], row["job_id"]): 1
+                for row in outcome_rows
+                if row["status"] == OutcomeStatus.RUNNING.value
+            },
         )
+
+    def record_dispatch(self, project_id: str, job_id: str, at: datetime) -> None:
+        """Mark a job RUNNING as of its dispatch.
+
+        Between the dispatch and the Agent's first progress report the job
+        held no slot, and a schedule with nothing else gating it — a file
+        watch — was dispatched again on every evaluation in that window.
+        The Agent's own outcomes overwrite this as they arrive."""
+        normalized = at.astimezone(timezone.utc).isoformat()
+        with self._lock, self._connection:
+            self._connection.execute(
+                """
+                INSERT INTO scheduler_job_outcomes (
+                    project_id, job_id, status, observed_at, exit_code
+                ) VALUES (?, ?, ?, ?, NULL)
+                ON CONFLICT(project_id, job_id) DO UPDATE SET
+                    status = excluded.status,
+                    observed_at = excluded.observed_at,
+                    exit_code = NULL
+                WHERE excluded.observed_at >= scheduler_job_outcomes.observed_at
+                """,
+                (project_id, job_id, OutcomeStatus.RUNNING.value, normalized),
+            )
 
     def list_active_events(self, project_id: str) -> List[Tuple[str, str, datetime]]:
         with self._lock:
