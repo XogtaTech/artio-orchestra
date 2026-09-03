@@ -105,6 +105,11 @@ class SQLiteRunRequestStore:
         )
 
     def _ensure_parameters_column(self) -> None:
+        """A SQLite file created before run parameters existed gains the
+        column here. PostgreSQL gets it from its migration; PRAGMA is not
+        its language, and a failed statement there poisons the transaction."""
+        if not type(self._connection).__module__.startswith("sqlite3"):
+            return
         columns = {row[1] for row in self._connection.execute("PRAGMA table_info(run_requests)")}
         if "parameters" not in columns:
             with self._lock, self._connection:
