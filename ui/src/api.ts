@@ -207,12 +207,14 @@ export function requestJobRun(
   projectId: string,
   operatorId: string,
   jobId: string,
+  parameters: Record<string, string> = {},
 ): Promise<RunRequest> {
   return mutation(
     `/projects/${encodeURIComponent(projectId)}/jobs/${encodeURIComponent(jobId)}/runs`,
     projectId,
     operatorId,
     "POST",
+    Object.keys(parameters).length ? { parameters } : undefined,
   );
 }
 

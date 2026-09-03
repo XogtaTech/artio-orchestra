@@ -87,7 +87,7 @@ export function App() {
     if (loading) return <LoadingState />;
     if (error) return <ErrorState message={error} retry={refresh} />;
     switch (page) {
-      case "jobs": return <JobsPage jobs={data.jobs} schedules={data.schedules} environments={data.environments} calendars={data.calendars} onCreate={async (value) => { await createJob(projectId, operatorId, value); await refresh(); }} onSchedule={async (jobId, value) => { await createSchedule(projectId, operatorId, jobId, value); await refresh(); }} onDeleteSchedule={async (jobId, version) => { await deleteSchedule(projectId, operatorId, jobId, version); await refresh(); }} onSetEnabled={async (job, enabled) => { await setJobEnabled(projectId, operatorId, job, enabled); await refresh(); }} onRun={async (jobId) => { await requestJobRun(projectId, operatorId, jobId); }} />;
+      case "jobs": return <JobsPage jobs={data.jobs} schedules={data.schedules} environments={data.environments} calendars={data.calendars} onCreate={async (value) => { await createJob(projectId, operatorId, value); await refresh(); }} onSchedule={async (jobId, value) => { await createSchedule(projectId, operatorId, jobId, value); await refresh(); }} onDeleteSchedule={async (jobId, version) => { await deleteSchedule(projectId, operatorId, jobId, version); await refresh(); }} onSetEnabled={async (job, enabled) => { await setJobEnabled(projectId, operatorId, job, enabled); await refresh(); }} onRun={async (jobId, parameters) => { await requestJobRun(projectId, operatorId, jobId, parameters); }} />;
       case "runs": return <RunsPage runs={data.runs} requests={data.runRequests} jobs={data.jobs} environments={data.environments} onCancelRequest={async (requestId) => { await cancelRunRequest(projectId, operatorId, requestId); await refresh(); }} onCancelRun={async (runId) => { await cancelRun(projectId, operatorId, runId); await refresh(); }} />;
       case "lineage": return <LineagePage jobs={data.jobs} schedules={data.schedules} runs={data.runs} />;
       case "airflow": return <AirflowPage jobs={data.jobs} schedules={data.schedules} environments={data.environments} childHealth={data.childHealth} />;
@@ -356,7 +356,7 @@ function ActiveRunCancel({ runId, onCancel }: { runId: string; onCancel: (runId:
   return <div className="table-action"><button className={confirming ? "danger-button" : "link-button"} disabled={submitting} onClick={cancel}>{submitting ? "Cancelling…" : confirming ? "Confirm cancel" : "Cancel run"}</button>{error && <small className="form-error">{error}</small>}</div>;
 }
 
-function JobsPage({ jobs, schedules, environments, calendars, onCreate, onSchedule, onDeleteSchedule, onSetEnabled, onRun }: { jobs: Job[]; schedules: Schedule[]; environments: Environment[]; calendars: BusinessCalendar[]; onCreate: (value: JobInput) => Promise<void>; onSchedule: (jobId: string, value: ScheduleInput) => Promise<void>; onDeleteSchedule: (jobId: string, version: number) => Promise<void>; onSetEnabled: (job: Job, enabled: boolean) => Promise<void>; onRun: (jobId: string) => Promise<void> }) {
+function JobsPage({ jobs, schedules, environments, calendars, onCreate, onSchedule, onDeleteSchedule, onSetEnabled, onRun }: { jobs: Job[]; schedules: Schedule[]; environments: Environment[]; calendars: BusinessCalendar[]; onCreate: (value: JobInput) => Promise<void>; onSchedule: (jobId: string, value: ScheduleInput) => Promise<void>; onDeleteSchedule: (jobId: string, version: number) => Promise<void>; onSetEnabled: (job: Job, enabled: boolean) => Promise<void>; onRun: (jobId: string, parameters: Record<string, string>) => Promise<void> }) {
   const byJob = new Map(schedules.map((item) => [item.job_id, item]));
   const unscheduled = jobs.filter((job) => !byJob.has(job.job_id));
   const [authoring, setAuthoring] = useState<"job" | "schedule">();
@@ -371,15 +371,25 @@ function JobsPage({ jobs, schedules, environments, calendars, onCreate, onSchedu
   </Panel></>;
 }
 
-function RunNow({ jobId, onRun }: { jobId: string; onRun: (jobId: string) => Promise<void> }) {
+function RunNow({ jobId, onRun }: { jobId: string; onRun: (jobId: string, parameters: Record<string, string>) => Promise<void> }) {
   const [submitting, setSubmitting] = useState(false);
   const [queued, setQueued] = useState(false);
   const [error, setError] = useState<string>();
+  // Run parameters, as name=value pairs: what makes one job run in a
+  // different mode — a full reload, one day's file — without a second
+  // job definition. The job reads them as RAAGA_PARAM_<NAME>.
+  const [params, setParams] = useState("");
   async function run() {
     setSubmitting(true);
     setError(undefined);
     try {
-      await onRun(jobId);
+      const parameters: Record<string, string> = {};
+      for (const pair of params.split(/[,\s]+/).filter(Boolean)) {
+        const eq = pair.indexOf("=");
+        if (eq <= 0) throw new Error(`parameter "${pair}" is not name=value`);
+        parameters[pair.slice(0, eq)] = pair.slice(eq + 1);
+      }
+      await onRun(jobId, parameters);
       setQueued(true);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to request run");
@@ -387,7 +397,7 @@ function RunNow({ jobId, onRun }: { jobId: string; onRun: (jobId: string) => Pro
       setSubmitting(false);
     }
   }
-  return <div className="table-action"><button className="link-button" disabled={submitting || queued} onClick={run}>{submitting ? "Queuing…" : queued ? "Queued" : "Run now"}</button>{error && <small className="form-error">{error}</small>}</div>;
+  return <div className="table-action"><button className="link-button" disabled={submitting || queued} onClick={run}>{submitting ? "Queuing…" : queued ? "Queued" : "Run now"}</button><input className="run-params" placeholder="name=value" aria-label={`Run parameters for ${jobId}`} value={params} onChange={(e) => setParams(e.target.value)} disabled={submitting || queued} />{error && <small className="form-error">{error}</small>}</div>;
 }
 
 function JobActivation({ job, onSetEnabled }: { job: Job; onSetEnabled: (job: Job, enabled: boolean) => Promise<void> }) {

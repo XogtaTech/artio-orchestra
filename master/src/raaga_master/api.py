@@ -10,7 +10,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from raaga_calendar import BusinessCalendar
 from raaga_calendar.presets import PresetError, preset_calendar, preset_summaries
@@ -162,6 +162,23 @@ class JobInput(BaseModel):
 class JobView(JobInput):
     project_id: str
     version: int
+
+
+class RunParametersInput(BaseModel):
+    """What an operator supplies with Run now: the run's parameters. Each
+    reaches the job as RAAGA_PARAM_<NAME>. Names are identifiers; values are
+    short text — a mode, a date, a file — never a secret."""
+    parameters: Dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("parameters")
+    @classmethod
+    def _names(cls, value: Dict[str, str]) -> Dict[str, str]:
+        for name, text in value.items():
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", name):
+                raise ValueError("parameter name {!r} must be an identifier".format(name))
+            if len(text) > 1000:
+                raise ValueError("parameter {!r} is too long".format(name))
+        return value
 
 
 class RunRequestView(BaseModel):
@@ -2001,6 +2018,7 @@ def create_api(
     def request_job_run(
         request: Request,
         job_id: str,
+        payload: Optional[RunParametersInput] = None,
         operator_id: Optional[str] = Header(default=None, alias="X-Raaga-Operator-ID"),
         project_id: str = Depends(authorize_project),
     ):
@@ -2027,6 +2045,7 @@ def create_api(
             job_id,
             operator_id,
             datetime.now(timezone.utc),
+            dict(payload.parameters) if payload is not None else {},
         )
         try:
             return RunRequestView(**asdict(run_requests.enqueue(value)))

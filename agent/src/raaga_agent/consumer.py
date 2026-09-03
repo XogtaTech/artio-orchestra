@@ -87,7 +87,6 @@ class WorkConsumer:
         self._retries = retry_coordinator
         self._processed_message_ids: Set[str] = set()
         self._active_executions: Dict[str, ActiveExecution] = {}
-        self._watching: Set[str] = set()
         self._waiting: Dict[str, Tuple[WorkDispatch, object]] = {}
 
     def process_once(self) -> Optional[Outcome]:
@@ -204,18 +203,14 @@ class WorkConsumer:
                         self._processed_message_ids.add(work.envelope.message_id)
                         self._acknowledge(record)
                         return outcome
+                    # Held here, silently: the Master counts the dispatch as
+                    # in flight from the moment it sent it, and a watcher is
+                    # not a run — reporting it RUNNING would make it the
+                    # job's latest outcome and stall every dependent.
                     self._waiting[work.envelope.message_id] = (work, record)
-                    # Watching is running, as far as the Master is concerned:
-                    # it holds the job's concurrency slot, so the schedule
-                    # does not stack up dispatches behind a file that has
-                    # not come. Reported once per dispatch.
-                    if work.envelope.message_id not in self._watching:
-                        self._watching.add(work.envelope.message_id)
-                        self._reporter.progress(work, work.schedule_instance_id, started_at)
                     return None
             except WatchExpired as expired:
                 self._waiting.pop(work.envelope.message_id, None)
-                self._watching.discard(work.envelope.message_id)
                 outcome = self._reporter.skipped(
                     work, work.schedule_instance_id, started_at, _utc_now_millis(), str(expired)
                 )
@@ -223,8 +218,7 @@ class WorkConsumer:
                 self._acknowledge(record)
                 return outcome
             self._waiting.pop(work.envelope.message_id, None)
-            self._watching.discard(work.envelope.message_id)
-            event_environment = self._local_conditions.environment_for(plan)
+            event_environment = {**self._local_conditions.environment_for(plan), **_parameter_environment(plan)}
             if event_environment:
                 plan = replace(
                     plan,
@@ -497,3 +491,13 @@ class WorkConsumer:
 def _utc_now_millis() -> datetime:
     current = datetime.now(timezone.utc)
     return current.replace(microsecond=(current.microsecond // 1000) * 1000)
+
+
+def _parameter_environment(plan: ExecutionPlan) -> Dict[str, str]:
+    """Run parameters, as the job sees them: RAAGA_PARAM_<NAME>."""
+    out: Dict[str, str] = {}
+    for key, value in plan.trigger_context.details.items():
+        if key.startswith("param."):
+            name = "".join(ch if ch.isalnum() else "_" for ch in key[len("param."):]).upper()
+            out["RAAGA_PARAM_" + name] = value
+    return out

@@ -220,6 +220,14 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
         )
         """,
         """
+        CREATE TABLE IF NOT EXISTS scheduler_inflight (
+            message_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            job_id TEXT NOT NULL,
+            dispatched_at TEXT NOT NULL
+        )
+        """,
+        """
         CREATE TABLE IF NOT EXISTS scheduler_signals (
             project_id TEXT NOT NULL,
             signal TEXT NOT NULL,
@@ -326,6 +334,9 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
             correlation_id TEXT,
             dispatched_at TEXT
         )
+        """,
+        """
+        ALTER TABLE run_requests ADD COLUMN IF NOT EXISTS parameters TEXT
         """,
     ),
     "audit": (

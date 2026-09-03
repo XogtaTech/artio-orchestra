@@ -382,6 +382,12 @@ class ManualRunProcessor:
                         "trigger_source": "MANUAL",
                         "request_id": request.request_id,
                         "requested_by": request.requested_by,
+                        # Run parameters travel as trigger details, prefixed;
+                        # the Agent turns them into RAAGA_PARAM_* for the job.
+                        **{
+                            "param." + name: value
+                            for name, value in dict(getattr(request, "parameters", {}) or {}).items()
+                        },
                     },
                     message_id=str(uuid5(NAMESPACE_URL, key + ":message")),
                     correlation_id=str(uuid5(NAMESPACE_URL, key + ":correlation")),
@@ -392,7 +398,7 @@ class ManualRunProcessor:
                     self._states.confirm_resource(reservation_id, resolved.envelope.message_id)
                 record_dispatch = getattr(self._states, "record_dispatch", None)
                 if record_dispatch is not None:
-                    record_dispatch(request.project_id, request.job_id, resolved.envelope.timestamp)
+                    record_dispatch(request.project_id, request.job_id, resolved.envelope.message_id, resolved.envelope.timestamp)
                 self._requests.complete(
                     request.request_id,
                     resolved.envelope.message_id,
@@ -523,7 +529,7 @@ class SchedulerLoop:
             self._ledger.complete(job.project_id, job.job_id, slot, work)
             record_dispatch = getattr(self._states, "record_dispatch", None)
             if record_dispatch is not None:
-                record_dispatch(job.project_id, job.job_id, work.envelope.timestamp)
+                record_dispatch(job.project_id, job.job_id, work.envelope.message_id, work.envelope.timestamp)
             return True, True
         except Exception:
             if reservation_id is not None:

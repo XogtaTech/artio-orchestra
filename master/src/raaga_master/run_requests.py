@@ -1,9 +1,10 @@
 import sqlite3
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
-from typing import List, Optional, Union
+from typing import List, Optional, Union, Mapping
 
 from raaga_master.database import SQLiteMigration, configure_sqlite, migrate_sqlite, require_columns
 
@@ -22,13 +23,15 @@ def _add_cancelled_status(connection: sqlite3.Connection) -> None:
             ),
             message_id TEXT,
             correlation_id TEXT,
-            dispatched_at TEXT
+            dispatched_at TEXT,
+            parameters TEXT
         )
         """
     )
     connection.execute(
         """
-        INSERT INTO run_requests_v2
+        INSERT INTO run_requests_v2 (request_id, project_id, job_id, requested_by, requested_at,
+                                     status, message_id, correlation_id, dispatched_at)
         SELECT request_id, project_id, job_id, requested_by, requested_at,
                status, message_id, correlation_id, dispatched_at
         FROM run_requests
@@ -45,6 +48,11 @@ class RunRequest:
     job_id: str
     requested_by: str
     requested_at: datetime
+    # Run parameters the operator supplied with the request; the job sees
+    # them as RAAGA_PARAM_<NAME> in its environment. What makes a job's mode
+    # — a full reload, a specific day — the operator's choice at run time
+    # rather than a second job definition.
+    parameters: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -78,6 +86,7 @@ class SQLiteRunRequestStore:
                     message_id TEXT,
                     correlation_id TEXT,
                     dispatched_at TEXT
+                    , parameters TEXT
                 )
                 """
             )
@@ -95,15 +104,22 @@ class SQLiteRunRequestStore:
             ),
         )
 
+    def _ensure_parameters_column(self) -> None:
+        columns = {row[1] for row in self._connection.execute("PRAGMA table_info(run_requests)")}
+        if "parameters" not in columns:
+            with self._lock, self._connection:
+                self._connection.execute("ALTER TABLE run_requests ADD COLUMN parameters TEXT")
+
     def enqueue(self, request: RunRequest) -> RunRequest:
+        self._ensure_parameters_column()
         if request.requested_at.tzinfo is None:
             raise ValueError("run request timestamp must be timezone-aware")
         with self._lock, self._connection:
             cursor = self._connection.execute(
                 """
                 INSERT OR IGNORE INTO run_requests (
-                    request_id, project_id, job_id, requested_by, requested_at, status
-                ) VALUES (?, ?, ?, ?, ?, 'PENDING')
+                    request_id, project_id, job_id, requested_by, requested_at, status, parameters
+                ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?)
                 """,
                 (
                     request.request_id,
@@ -111,6 +127,7 @@ class SQLiteRunRequestStore:
                     request.job_id,
                     request.requested_by,
                     request.requested_at.astimezone(timezone.utc).isoformat(),
+                    json.dumps(dict(request.parameters)) if request.parameters else None,
                 ),
             )
             if cursor.rowcount != 1:
@@ -128,26 +145,26 @@ class SQLiteRunRequestStore:
         with self._lock:
             row = self._connection.execute(
                 """
-                SELECT request_id, project_id, job_id, requested_by, requested_at
+                SELECT request_id, project_id, job_id, requested_by, requested_at, parameters
                 FROM run_requests WHERE request_id = ?
                 """,
                 (request_id,),
             ).fetchone()
         if row is None:
             raise KeyError("unknown run request")
-        return RunRequest(row[0], row[1], row[2], row[3], datetime.fromisoformat(row[4]))
+        return _request_from_row(row)
 
     def pending(self, limit: int = 100) -> List[RunRequest]:
         with self._lock:
             rows = self._connection.execute(
                 """
-                SELECT request_id, project_id, job_id, requested_by, requested_at
+                SELECT request_id, project_id, job_id, requested_by, requested_at, parameters
                 FROM run_requests WHERE status IN ('PENDING', 'CLAIMED')
                 ORDER BY requested_at, request_id LIMIT ?
                 """,
                 (limit,),
             ).fetchall()
-        return [RunRequest(row[0], row[1], row[2], row[3], datetime.fromisoformat(row[4])) for row in rows]
+        return [_request_from_row(row) for row in rows]
 
     def list_for_project(self, project_id: str, limit: int = 100) -> List[RunRequestStatus]:
         with self._lock:
@@ -226,3 +243,7 @@ class SQLiteRunRequestStore:
 
     def close(self) -> None:
         self._connection.close()
+
+def _request_from_row(row) -> RunRequest:
+    parameters = json.loads(row[5]) if len(row) > 5 and row[5] else {}
+    return RunRequest(row[0], row[1], row[2], row[3], datetime.fromisoformat(row[4]), parameters)

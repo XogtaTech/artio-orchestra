@@ -74,6 +74,12 @@ class SQLiteSchedulerStateStore:
                     job_id TEXT NOT NULL,
                     observed_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS scheduler_inflight (
+                    message_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    job_id TEXT NOT NULL,
+                    dispatched_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS scheduler_job_outcomes (
                     project_id TEXT NOT NULL,
                     job_id TEXT NOT NULL,
@@ -237,6 +243,9 @@ class SQLiteSchedulerStateStore:
             outcome_rows = self._connection.execute(
                 "SELECT * FROM scheduler_job_outcomes"
             ).fetchall()
+            inflight_rows = self._connection.execute(
+                "SELECT project_id, job_id, COUNT(*) AS n FROM scheduler_inflight GROUP BY project_id, job_id"
+            ).fetchall()
             signal_rows = self._connection.execute(
                 "SELECT project_id, signal FROM scheduler_signals"
             ).fetchall()
@@ -277,37 +286,32 @@ class SQLiteSchedulerStateStore:
                 (row["project_id"], row["resource"]): row["available"]
                 for row in resource_rows
             },
-            # What max_concurrent counts: a job whose latest outcome is RUNNING
-            # — reported by the Agent, or recorded here at dispatch so the
-            # slot is held before the Agent's first report arrives.
+            # What max_concurrent counts: dispatches with no final outcome
+            # yet — recorded at dispatch, cleared by the outcome that ends
+            # them. A watcher holding a slot is in flight; it is not the
+            # job's latest outcome, so a dependent of the job still sees the
+            # last run that actually happened.
             running_jobs={
-                (row["project_id"], row["job_id"]): 1
-                for row in outcome_rows
-                if row["status"] == OutcomeStatus.RUNNING.value
+                (row["project_id"], row["job_id"]): int(row["n"])
+                for row in inflight_rows
             },
         )
 
-    def record_dispatch(self, project_id: str, job_id: str, at: datetime) -> None:
-        """Mark a job RUNNING as of its dispatch.
+    def record_dispatch(self, project_id: str, job_id: str, message_id: str, at: datetime) -> None:
+        """Hold the job's concurrency slot from the moment of dispatch.
 
-        Between the dispatch and the Agent's first progress report the job
-        held no slot, and a schedule with nothing else gating it — a file
-        watch — was dispatched again on every evaluation in that window.
-        The Agent's own outcomes overwrite this as they arrive."""
+        Between the dispatch and the Agent's outcome the job held no slot,
+        and a schedule with nothing else gating it — a file watch — was
+        dispatched again on every evaluation in that window."""
         normalized = at.astimezone(timezone.utc).isoformat()
         with self._lock, self._connection:
             self._connection.execute(
                 """
-                INSERT INTO scheduler_job_outcomes (
-                    project_id, job_id, status, observed_at, exit_code
-                ) VALUES (?, ?, ?, ?, NULL)
-                ON CONFLICT(project_id, job_id) DO UPDATE SET
-                    status = excluded.status,
-                    observed_at = excluded.observed_at,
-                    exit_code = NULL
-                WHERE excluded.observed_at >= scheduler_job_outcomes.observed_at
+                INSERT INTO scheduler_inflight (message_id, project_id, job_id, dispatched_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(message_id) DO NOTHING
                 """,
-                (project_id, job_id, OutcomeStatus.RUNNING.value, normalized),
+                (message_id, project_id, job_id, normalized),
             )
 
     def list_active_events(self, project_id: str) -> List[Tuple[str, str, datetime]]:
@@ -341,6 +345,15 @@ class SQLiteSchedulerStateStore:
             )
             if inserted.rowcount == 0:
                 return False
+            if outcome.status is not OutcomeStatus.RUNNING:
+                self._connection.execute(
+                    "DELETE FROM scheduler_inflight WHERE message_id = ?",
+                    (outcome.envelope.correlation_id,),
+                )
+            if outcome.status is OutcomeStatus.SKIPPED:
+                # Nothing ran: a watch that expired, a duplicate watcher. The
+                # job's last real outcome stands for its dependents.
+                return True
             self._connection.execute(
                 """
                 INSERT INTO scheduler_job_outcomes (
