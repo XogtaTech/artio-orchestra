@@ -220,6 +220,9 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
         )
         """,
         """
+        ALTER TABLE scheduler_job_outcomes ADD COLUMN IF NOT EXISTS outputs_json TEXT NOT NULL DEFAULT '{}'
+        """,
+        """
         CREATE TABLE IF NOT EXISTS scheduler_inflight (
             message_id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
@@ -469,7 +472,7 @@ COMPONENT_VERSIONS["registry"] = 2
 # A component's statements are applied only when its recorded version is
 # behind; every statement is idempotent, so a bump re-applies the list and
 # a database created before a table or column existed gains it.
-COMPONENT_VERSIONS["scheduler-state"] = 2   # scheduler_inflight
+COMPONENT_VERSIONS["scheduler-state"] = 3   # scheduler_inflight; scheduler_job_outcomes.outputs_json
 COMPONENT_VERSIONS["run-requests"] = 2      # run_requests.parameters
 
 

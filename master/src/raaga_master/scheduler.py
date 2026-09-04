@@ -126,6 +126,10 @@ class SchedulerState:
     outcomes: Mapping[Tuple[str, str], OutcomeStatus] = field(default_factory=dict)
     outcome_times: Mapping[Tuple[str, str], datetime] = field(default_factory=dict)
     exit_codes: Mapping[Tuple[str, str], int] = field(default_factory=dict)
+    # (project_id, job_id) -> the outputs of the job's latest outcome. A run
+    # that was released by a control file reports its parameters here as
+    # param.<name>, and a job that depends on it runs with the same ones.
+    outcome_outputs: Mapping[Tuple[str, str], Mapping[str, str]] = field(default_factory=dict)
     signals: FrozenSet[str] = frozenset()
     project_signals: FrozenSet[Tuple[str, str]] = frozenset()
     events: FrozenSet[str] = frozenset()
@@ -261,7 +265,10 @@ class MasterScheduler:
         readiness = self.evaluate(scheduled, at, state)
         if not readiness.ready:
             return None
-        details: Dict[str, str] = dict(scheduled.local_trigger_details)
+        details: Dict[str, str] = {
+            **self.inherited_parameters(scheduled, state),
+            **dict(scheduled.local_trigger_details),
+        }
         fired = self._fired_event(scheduled, state)
         if fired is not None:
             details["event_key"] = fired
@@ -355,6 +362,28 @@ class MasterScheduler:
                 cls._job_condition_met(dependency, project_id, dependency.job_id or "", at, state)
             )
         return all(values) if scheduled.dependency_logic is DependencyLogic.ALL else any(values)
+
+    @staticmethod
+    def inherited_parameters(scheduled: ScheduledJob, state: SchedulerState) -> Dict[str, str]:
+        """The run parameters a dependent job takes from the jobs it waited
+        for: every ``param.<name>`` in a dependency's latest outcome outputs.
+
+        An ingestion released by a control file ran with the file's
+        business_date; the SCD2 build and the aggregations that depend on it
+        are for that same day, and nobody should have to type it again. Where
+        two dependencies disagree the later one in the declaration wins, and
+        anything the schedule or the request says itself wins over both.
+        """
+        out: Dict[str, str] = {}
+        for dependency in scheduled.dependencies:
+            if dependency.group_id or dependency.named_token or not dependency.job_id:
+                continue
+            project_id = dependency.project_id or scheduled.job.project_id
+            outputs = state.outcome_outputs.get((project_id, dependency.job_id), {})
+            for key, value in outputs.items():
+                if key.startswith("param."):
+                    out[key] = value
+        return out
 
     @staticmethod
     def _job_condition_met(

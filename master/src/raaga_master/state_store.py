@@ -86,6 +86,7 @@ class SQLiteSchedulerStateStore:
                     status TEXT NOT NULL,
                     observed_at TEXT NOT NULL,
                     exit_code INTEGER,
+                    outputs_json TEXT NOT NULL DEFAULT '{}',
                     PRIMARY KEY (project_id, job_id)
                 );
                 CREATE TABLE IF NOT EXISTS scheduler_signals (
@@ -197,6 +198,7 @@ class SQLiteSchedulerStateStore:
                 })),
             ),
         )
+        self._ensure_outputs_column()
 
     def record_event(
         self,
@@ -276,6 +278,10 @@ class SQLiteSchedulerStateStore:
                 (row["project_id"], row["job_id"]): row["exit_code"]
                 for row in outcome_rows if row["exit_code"] is not None
             },
+            outcome_outputs={
+                (row["project_id"], row["job_id"]): _outputs_of(row)
+                for row in outcome_rows
+            },
             project_signals=frozenset(
                 (row["project_id"], row["signal"]) for row in signal_rows
             ),
@@ -296,6 +302,19 @@ class SQLiteSchedulerStateStore:
                 for row in inflight_rows
             },
         )
+
+    def _ensure_outputs_column(self) -> None:
+        """A SQLite file created before outcomes kept their outputs gains the
+        column here. PostgreSQL gets it from its migration; PRAGMA is not
+        its language, and a failed statement there poisons the transaction."""
+        if not type(self._connection).__module__.startswith("sqlite3"):
+            return
+        columns = {row[1] for row in self._connection.execute("PRAGMA table_info(scheduler_job_outcomes)")}
+        if "outputs_json" not in columns:
+            with self._lock, self._connection:
+                self._connection.execute(
+                    "ALTER TABLE scheduler_job_outcomes ADD COLUMN outputs_json TEXT NOT NULL DEFAULT '{}'"
+                )
 
     def record_dispatch(self, project_id: str, job_id: str, message_id: str, at: datetime) -> None:
         """Hold the job's concurrency slot from the moment of dispatch.
@@ -357,15 +376,17 @@ class SQLiteSchedulerStateStore:
             self._connection.execute(
                 """
                 INSERT INTO scheduler_job_outcomes (
-                    project_id, job_id, status, observed_at, exit_code
-                ) VALUES (?, ?, ?, ?, ?)
+                    project_id, job_id, status, observed_at, exit_code, outputs_json
+                ) VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(project_id, job_id) DO UPDATE SET
                     status = excluded.status,
                     observed_at = excluded.observed_at,
-                    exit_code = excluded.exit_code
+                    exit_code = excluded.exit_code,
+                    outputs_json = excluded.outputs_json
                 WHERE excluded.observed_at >= scheduler_job_outcomes.observed_at
                 """,
-                (project_id, outcome.job_id, outcome.status.value, normalized, outcome.exit_code),
+                (project_id, outcome.job_id, outcome.status.value, normalized, outcome.exit_code,
+                 json.dumps(dict(outcome.outputs or {}), sort_keys=True)),
             )
             self._connection.executemany(
                 """
@@ -808,3 +829,19 @@ class SQLiteSchedulerStateStore:
     def close(self) -> None:
         with self._lock:
             self._connection.close()
+
+
+def _outputs_of(row) -> Dict[str, str]:
+    """The outputs a job's latest outcome carried, or nothing for a row
+    written before outcomes kept them."""
+    try:
+        raw = row["outputs_json"]
+    except (KeyError, IndexError):
+        return {}
+    if not raw:
+        return {}
+    try:
+        loaded = json.loads(raw)
+    except ValueError:
+        return {}
+    return {str(k): str(v) for k, v in loaded.items()} if isinstance(loaded, dict) else {}

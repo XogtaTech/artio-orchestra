@@ -379,6 +379,7 @@ class ManualRunProcessor:
                     at,
                     scheduled_trigger_type(scheduled),
                     {
+                        **(MasterScheduler.inherited_parameters(scheduled, state) if self._states is not None else {}),
                         "trigger_source": "MANUAL",
                         "request_id": request.request_id,
                         "requested_by": request.requested_by,

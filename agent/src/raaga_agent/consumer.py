@@ -310,6 +310,16 @@ class WorkConsumer:
 
     def _finalize(self, record, work: WorkDispatch, active: ActiveExecution, result) -> Outcome:
         ended_at = _utc_now_millis()
+        # The parameters the run had — a control file's fields, the console's
+        # name=value — go out with the outcome as param.<name>, so a job that
+        # depends on this one runs for the same day without being told.
+        ran_with = {
+            "param." + key[len("RAAGA_PARAM_"):].lower(): value
+            for key, value in active.plan.environment.items()
+            if key.startswith("RAAGA_PARAM_")
+        }
+        if ran_with:
+            result = replace(result, outputs={**ran_with, **dict(result.outputs or {})})
         outcome = self._reporter.final(
             work,
             active.run_id,
