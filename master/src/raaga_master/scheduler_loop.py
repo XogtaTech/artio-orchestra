@@ -544,6 +544,14 @@ class SchedulerLoop:
         current: datetime,
     ) -> Tuple[List[datetime], datetime]:
         if scheduled.time_trigger is None:
+            if scheduled.dependencies and not scheduled.local_trigger_details.get("watch_path"):
+                # A job that is only downstream of others runs once for each
+                # completion of what it waits for: its slot is the moment
+                # the latest of its dependencies last finished, and the
+                # ledger's claim on that slot is what makes it once. Nothing
+                # to wait on yet means nothing to run yet.
+                slot = self._dependency_slot(scheduled)
+                return ([slot] if slot is not None else []), current
             return [current], current
         job = scheduled.job
         previous = self._ledger.last_evaluated(job.project_id, job.job_id)
@@ -565,6 +573,20 @@ class SchedulerLoop:
         selected = due[: self._max_catchup_dispatches]
         target = selected[-1] if len(due) > len(selected) else current
         return selected, target
+
+    def _dependency_slot(self, scheduled: ScheduledJob) -> Optional[datetime]:
+        state = self._states.current_state()
+        latest = None
+        for dependency in scheduled.dependencies:
+            if dependency.group_id or dependency.named_token or not dependency.job_id:
+                continue
+            project_id = dependency.project_id or scheduled.job.project_id
+            at = state.outcome_times.get((project_id, dependency.job_id))
+            if at is None:
+                return None
+            if latest is None or at > latest:
+                latest = at
+        return latest
 
     def _matching_slots(
         self,
