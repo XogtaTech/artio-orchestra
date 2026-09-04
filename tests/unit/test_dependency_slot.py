@@ -60,6 +60,13 @@ def test_a_dependency_only_job_has_the_upstreams_completion_as_its_slot():
     store.record_outcome(_outcome("ingest-card-txn", t2 + timedelta(minutes=5)))
     store.record_outcome(_outcome("etl-customer-dim-scd2", t2 + timedelta(minutes=2)))
     assert loop._evaluation_slots(summary, t2 + timedelta(minutes=9))[0] == [t2 + timedelta(minutes=5)]
+    # The summary ran. The dimension alone being rebuilt is not the day starting
+    # again: no slot until the card feed has completed again too.
+    store.record_outcome(_outcome("etl-customer-txn-summary", t2 + timedelta(minutes=7)))
+    store.record_outcome(_outcome("etl-customer-dim-scd2", t2 + timedelta(hours=20)))
+    assert loop._evaluation_slots(summary, t2 + timedelta(hours=21))[0] == []
+    store.record_outcome(_outcome("ingest-card-txn", t2 + timedelta(hours=22)))
+    assert loop._evaluation_slots(summary, t2 + timedelta(hours=23))[0] == [t2 + timedelta(hours=22)]
     # A watch with dependencies is still evaluated on the clock: the file releases it, not the upstream.
     watch = _scheduled("ingest-card-txn", ["estate-phase-3"], watch={"watch_path": "/landing", "file_pattern": "*.ctl"})
     assert loop._evaluation_slots(watch, now)[0] == [now]

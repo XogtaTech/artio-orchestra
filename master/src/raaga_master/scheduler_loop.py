@@ -575,7 +575,15 @@ class SchedulerLoop:
         return selected, target
 
     def _dependency_slot(self, scheduled: ScheduledJob) -> Optional[datetime]:
+        """The slot of a job that only waits for others: the moment the last
+        of them finished, once EVERY one of them has finished since this job
+        itself last ran. One dependency completing again is not the day
+        starting again — a summary that waits for the card feed and the
+        dimension must not run when the dimension alone is rebuilt, and the
+        estate must not move on because one of two gold tables did.
+        """
         state = self._states.current_state()
+        own = state.outcome_times.get((scheduled.job.project_id, scheduled.job.job_id))
         latest = None
         for dependency in scheduled.dependencies:
             if dependency.group_id or dependency.named_token or not dependency.job_id:
@@ -583,6 +591,9 @@ class SchedulerLoop:
             project_id = dependency.project_id or scheduled.job.project_id
             at = state.outcome_times.get((project_id, dependency.job_id))
             if at is None:
+                return None
+            if own is not None and at <= own:
+                # This dependency has not completed since the job last ran.
                 return None
             if latest is None or at > latest:
                 latest = at
