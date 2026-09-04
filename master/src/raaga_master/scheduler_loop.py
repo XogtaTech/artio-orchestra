@@ -577,14 +577,17 @@ class SchedulerLoop:
     def _dependency_slot(self, scheduled: ScheduledJob) -> Optional[datetime]:
         """The slot of a job that only waits for others: the moment the last
         of them finished, once EVERY one of them has finished since this job
-        itself last ran. One dependency completing again is not the day
-        starting again — a summary that waits for the card feed and the
-        dimension must not run when the dimension alone is rebuilt, and the
-        estate must not move on because one of two gold tables did.
+        itself last ran, and all of them agree on the parameters they carry.
+        One dependency completing again is not the day starting again — a
+        summary that waits for the card feed and the dimension must not run
+        when the dimension alone is rebuilt, and the estate must not move on
+        because one of two gold tables did, nor because the other was re-run
+        for a different day.
         """
         state = self._states.current_state()
         own = state.outcome_times.get((scheduled.job.project_id, scheduled.job.job_id))
         latest = None
+        agreed: Dict[str, str] = {}
         for dependency in scheduled.dependencies:
             if dependency.group_id or dependency.named_token or not dependency.job_id:
                 continue
@@ -595,6 +598,19 @@ class SchedulerLoop:
             if own is not None and at <= own:
                 # This dependency has not completed since the job last ran.
                 return None
+            # The dependencies must be for the same run of the business,
+            # which is what their parameters say: a dependent run inherits
+            # them, and two dependencies that carry different values for
+            # the same parameter are not the same day. An aggregation that
+            # was re-run by hand for yesterday, and the feed that has just
+            # completed for today, are each newer than the estate's last
+            # close — and the estate must still not close on them.
+            for key, value in state.outcome_outputs.get((project_id, dependency.job_id), {}).items():
+                if not key.startswith("param."):
+                    continue
+                if key in agreed and agreed[key] != value:
+                    return None
+                agreed[key] = value
             if latest is None or at > latest:
                 latest = at
         return latest

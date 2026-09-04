@@ -70,3 +70,30 @@ def test_a_dependency_only_job_has_the_upstreams_completion_as_its_slot():
     # A watch with dependencies is still evaluated on the clock: the file releases it, not the upstream.
     watch = _scheduled("ingest-card-txn", ["estate-phase-3"], watch={"watch_path": "/landing", "file_pattern": "*.ctl"})
     assert loop._evaluation_slots(watch, now)[0] == [now]
+
+
+def test_dependencies_that_disagree_on_a_parameter_are_not_one_slot():
+    """The estate's close waits for both gold tables. The branch performance
+    was re-run by hand for yesterday after the close; today the customer
+    summary completes first. Both are newer than the close's last run and
+    they are not the same day: no slot until the branch performance has
+    completed for today too."""
+    store = SQLiteSchedulerStateStore()
+    loop = _Loop(store)
+    t = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
+    close = _scheduled("estate-phase-5", ["etl-customer-txn-summary", "etl-branch-performance"])
+
+    def done(job_id, at, day):
+        o = _outcome(job_id, at)
+        store.record_outcome(Outcome(envelope=o.envelope, job_id=o.job_id, run_id=o.run_id, status=o.status,
+                                     started_at=at, ended_at=at, outputs={"param.business_date": day}))
+
+    done("etl-customer-txn-summary", t, "2026-09-03")
+    done("etl-branch-performance", t + timedelta(minutes=1), "2026-09-03")
+    assert loop._evaluation_slots(close, t + timedelta(minutes=2))[0] == [t + timedelta(minutes=1)]
+    store.record_outcome(_outcome("estate-phase-5", t + timedelta(minutes=3)))
+    done("etl-branch-performance", t + timedelta(minutes=10), "2026-09-03")      # by hand, for yesterday
+    done("etl-customer-txn-summary", t + timedelta(days=1), "2026-09-04")        # today
+    assert loop._evaluation_slots(close, t + timedelta(days=1, minutes=1))[0] == []
+    done("etl-branch-performance", t + timedelta(days=1, minutes=5), "2026-09-04")
+    assert loop._evaluation_slots(close, t + timedelta(days=1, minutes=6))[0] == [t + timedelta(days=1, minutes=5)]
