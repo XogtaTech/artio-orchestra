@@ -231,7 +231,14 @@ class WorkConsumer:
                 self._acknowledge(record)
                 return outcome
             self._waiting.pop(work.envelope.message_id, None)
-            event_environment = {**self._local_conditions.environment_for(plan), **_parameter_environment(plan)}
+            # Precedence, lowest first: what upstream runs had (inherited),
+            # what the control file that released this run says, and what
+            # the schedule or the request said for this run itself.
+            event_environment = {
+                **_parameter_environment(plan, prefix="inherited.param."),
+                **self._local_conditions.environment_for(plan),
+                **_parameter_environment(plan),
+            }
             LOGGER.info("starting dispatch %s for job %s%s", work.envelope.message_id, work.job_id,
                         (" released by " + event_environment["RAAGA_WATCH_FILES"]) if event_environment.get("RAAGA_WATCH_FILES") else "")
             if event_environment:
@@ -527,11 +534,12 @@ def _utc_now_millis() -> datetime:
     return current.replace(microsecond=(current.microsecond // 1000) * 1000)
 
 
-def _parameter_environment(plan: ExecutionPlan) -> Dict[str, str]:
-    """Run parameters, as the job sees them: RAAGA_PARAM_<NAME>."""
+def _parameter_environment(plan: ExecutionPlan, prefix: str = "param.") -> Dict[str, str]:
+    """Run parameters, as the job sees them: RAAGA_PARAM_<NAME>. The prefix
+    picks the run's own (param.) or the inherited ones (inherited.param.)."""
     out: Dict[str, str] = {}
     for key, value in plan.trigger_context.details.items():
-        if key.startswith("param."):
-            name = "".join(ch if ch.isalnum() else "_" for ch in key[len("param."):]).upper()
+        if key.startswith(prefix):
+            name = "".join(ch if ch.isalnum() else "_" for ch in key[len(prefix):]).upper()
             out["RAAGA_PARAM_" + name] = value
     return out

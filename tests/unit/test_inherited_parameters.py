@@ -59,8 +59,39 @@ def test_a_dependent_inherits_param_outputs_and_its_own_details_win():
         JobDependency(job_id="ingest-card-txn", condition=DependencyCondition.SUCCESS),
     ])
     inherited = MasterScheduler.inherited_parameters(scd2, state)
-    assert inherited == {"param.business_date": "2026-09-01", "param.mode": "full", "param.records": "500000"}
+    assert inherited == {"inherited.param.business_date": "2026-09-01", "inherited.param.mode": "full",
+                         "inherited.param.records": "500000"}
     # Nothing but param.* crosses (no stdout above).
     # A job whose dependency has not run yet inherits nothing from it.
     assert MasterScheduler.inherited_parameters(
         _scheduled("x", [JobDependency(job_id="never-ran", condition=DependencyCondition.SUCCESS)]), state) == {}
+
+
+def test_the_control_file_outranks_inherited_parameters(tmp_path):
+    """A watch job downstream of an estate job inherits the estate job's
+    parameters — which came from yesterday's runs — and the control file that
+    releases it today must win."""
+    from raaga_agent.consumer import _parameter_environment
+    from raaga_agent.local_triggers import LocalConditionEvaluator
+    from raaga_core import TriggerContext, TriggerType
+
+    class _Plan:
+        def __init__(self, details):
+            self.message_id = "m1"; self.project_id = "p"; self.job_id = "ingest-branch"
+            self.trigger_context = TriggerContext(trigger_type=TriggerType.FILE_WATCH,
+                                                  triggered_at=datetime.now(timezone.utc), scheduled_for=None, details=details)
+    landing = tmp_path / "landing"; landing.mkdir()
+    (landing / "branch_2026-09-03.ctl").write_text('{"business_date": "2026-09-03"}')
+    details = {"watch_path": str(landing), "file_pattern": "branch_*.ctl", "marker": "json", "event": "arrival",
+               "inherited.param.business_date": "2026-09-02", "inherited.param.note": "day-2 close"}
+    plan = _Plan(details)
+    ev = LocalConditionEvaluator()
+    assert ev.ready(plan, datetime.now(timezone.utc)) is True
+    env = {**_parameter_environment(plan, prefix="inherited.param."), **ev.environment_for(plan), **_parameter_environment(plan)}
+    assert env["RAAGA_PARAM_BUSINESS_DATE"] == "2026-09-03"   # the control file's day, not yesterday's
+    assert env["RAAGA_PARAM_NOTE"] == "day-2 close"            # inherited where nothing newer says otherwise
+    # An explicit request parameter outranks both.
+    plan2 = _Plan({**details, "param.business_date": "2026-09-09"})
+    ev2 = LocalConditionEvaluator(); assert ev2.ready(plan2, datetime.now(timezone.utc)) is True
+    env2 = {**_parameter_environment(plan2, prefix="inherited.param."), **ev2.environment_for(plan2), **_parameter_environment(plan2)}
+    assert env2["RAAGA_PARAM_BUSINESS_DATE"] == "2026-09-09"

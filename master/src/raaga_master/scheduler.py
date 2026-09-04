@@ -382,7 +382,11 @@ class MasterScheduler:
             outputs = state.outcome_outputs.get((project_id, dependency.job_id), {})
             for key, value in outputs.items():
                 if key.startswith("param."):
-                    out[key] = value
+                    # Inherited, and marked so: the Agent puts these under
+                    # the run's own parameters and under the control file
+                    # that released it, so a stale value from upstream never
+                    # outranks what the run was actually asked for.
+                    out["inherited." + key] = value
         return out
 
     @staticmethod
