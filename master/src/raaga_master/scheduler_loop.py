@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import RLock
+import os
 from typing import Dict, Iterable, List, Optional, Protocol, Sequence, Tuple, Union
 from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo
@@ -17,6 +18,18 @@ from raaga_master.scheduler import MasterScheduler, ScheduledJob, SchedulerState
 class ScheduleSource(Protocol):
     def scheduled_jobs(self) -> Iterable[ScheduledJob]:
         ...
+
+
+def run_identity_parameters() -> Tuple[str, ...]:
+    """The run parameters that identify a run of the business, by name.
+
+    ``business_date`` by default: it is what a control file names, what an
+    operator's request carries, and what every run downstream inherits.
+    ``RAAGA_RUN_IDENTITY_PARAMETERS`` (comma-separated) overrides it for an
+    estate whose runs are identified some other way.
+    """
+    raw = os.environ.get("RAAGA_RUN_IDENTITY_PARAMETERS", "business_date")
+    return tuple(p.strip() for p in raw.split(",") if p.strip())
 
 
 def _group_members(schedules: Sequence[ScheduledJob]) -> Dict[Tuple[str, str], Tuple[str, ...]]:
@@ -599,18 +612,21 @@ class SchedulerLoop:
                 # This dependency has not completed since the job last ran.
                 return None
             # The dependencies must be for the same run of the business,
-            # which is what their parameters say: a dependent run inherits
-            # them, and two dependencies that carry different values for
-            # the same parameter are not the same day. An aggregation that
-            # was re-run by hand for yesterday, and the feed that has just
-            # completed for today, are each newer than the estate's last
-            # close — and the estate must still not close on them.
-            for key, value in state.outcome_outputs.get((project_id, dependency.job_id), {}).items():
-                if not key.startswith("param."):
+            # and the parameters that identify one are what say so: an
+            # aggregation re-run by hand for yesterday, and the feed that
+            # has just completed for today, are each newer than the
+            # estate's last close — and the estate must still not close on
+            # them. Only the identity parameters are compared: two feeds
+            # released by two control files differ on who sent them and
+            # what the note said, and are the same day all the same.
+            outputs = state.outcome_outputs.get((project_id, dependency.job_id), {})
+            for name in run_identity_parameters():
+                key = "param." + name
+                if key not in outputs:
                     continue
-                if key in agreed and agreed[key] != value:
+                if key in agreed and agreed[key] != outputs[key]:
                     return None
-                agreed[key] = value
+                agreed[key] = outputs[key]
             if latest is None or at > latest:
                 latest = at
         return latest

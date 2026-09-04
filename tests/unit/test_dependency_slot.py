@@ -85,8 +85,12 @@ def test_dependencies_that_disagree_on_a_parameter_are_not_one_slot():
 
     def done(job_id, at, day):
         o = _outcome(job_id, at)
+        # Each feed's control file also says who sent it and why; those are
+        # not the day, and two feeds that differ on them are still one day.
         store.record_outcome(Outcome(envelope=o.envelope, job_id=o.job_id, run_id=o.run_id, status=o.status,
-                                     started_at=at, ended_at=at, outputs={"param.business_date": day}))
+                                     started_at=at, ended_at=at,
+                                     outputs={"param.business_date": day, "param.sender": job_id,
+                                              "param.note": "%s close" % job_id}))
 
     done("etl-customer-txn-summary", t, "2026-09-03")
     done("etl-branch-performance", t + timedelta(minutes=1), "2026-09-03")
