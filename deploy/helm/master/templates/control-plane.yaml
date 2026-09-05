@@ -25,7 +25,9 @@ metadata:
 spec:
   replicas: {{ .Values.master.replicas }}
   strategy:
-    {{- if eq .Values.master.storageBackend "postgres" }}
+    {{- if .Values.master.updateStrategy }}
+    type: {{ .Values.master.updateStrategy }}
+    {{- else if eq .Values.master.storageBackend "postgres" }}
     type: RollingUpdate
     {{- else }}
     type: Recreate

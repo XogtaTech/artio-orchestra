@@ -2,6 +2,11 @@ master:
   tenantId: xogta
   replicas: 1
   storageBackend: sqlite
+  # RollingUpdate or Recreate. Empty means RollingUpdate on postgres (a
+  # second replica can come up beside the first) and Recreate otherwise
+  # (the SQLite volume has one owner). A small cluster with no room for
+  # two masters sets Recreate whatever the backend.
+  updateStrategy: ""
   serviceAccount:
     create: true
     name: ""
