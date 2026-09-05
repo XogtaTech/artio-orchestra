@@ -23,6 +23,11 @@ metadata:
     {{- include "raaga-agent.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.agent.replicas }}
+  # One agent per state volume: a ReadWriteOnce volume cannot follow a rolling
+  # update to a second pod, and a job's memory cannot be held twice on one node,
+  # so the agent is replaced, not rolled.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "raaga-agent.name" . }}
