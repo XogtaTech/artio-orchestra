@@ -28,6 +28,7 @@ spec:
   # so the agent is replaced, not rolled.
   strategy:
     type: Recreate
+    rollingUpdate: null   # an upgrade from RollingUpdate must drop its parameters
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "raaga-agent.name" . }}
