@@ -483,6 +483,7 @@ COMPONENT_VERSIONS["registry"] = 2
 # a database created before a table or column existed gains it.
 COMPONENT_VERSIONS["scheduler-state"] = 3   # scheduler_inflight; scheduler_job_outcomes.outputs_json
 COMPONENT_VERSIONS["run-requests"] = 2      # run_requests.parameters
+COMPONENT_VERSIONS["dispatch-ledger"] = 2   # scheduler_skipped_slots
 
 
 def migrate_postgres(
