@@ -182,6 +182,15 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
         )
         """,
         """
+        CREATE TABLE IF NOT EXISTS scheduler_skipped_slots (
+            project_id TEXT NOT NULL,
+            job_id TEXT NOT NULL,
+            slot TEXT NOT NULL,
+            skipped_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, job_id, slot)
+        )
+        """,
+        """
         CREATE TABLE IF NOT EXISTS scheduler_cursors (
             project_id TEXT NOT NULL,
             job_id TEXT NOT NULL,

@@ -124,6 +124,9 @@ class DispatchLedger(Protocol):
     def release(self, project_id: str, job_id: str, slot: datetime) -> None:
         ...
 
+    def skip(self, project_id: str, job_id: str, slot: datetime) -> None:
+        ...
+
     def last_evaluated(self, project_id: str, job_id: str) -> Optional[datetime]:
         ...
 
@@ -147,6 +150,19 @@ class SQLiteDispatchLedger:
                     message_id TEXT,
                     claimed_at TEXT NOT NULL,
                     dispatched_at TEXT,
+                    PRIMARY KEY (project_id, job_id, slot)
+                )
+                """
+            )
+            # Slots that came due while the job was disabled, settled
+            # without a run; a claim on one of them is refused.
+            self._connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS scheduler_skipped_slots (
+                    project_id TEXT NOT NULL,
+                    job_id TEXT NOT NULL,
+                    slot TEXT NOT NULL,
+                    skipped_at TEXT NOT NULL,
                     PRIMARY KEY (project_id, job_id, slot)
                 )
                 """
@@ -177,6 +193,16 @@ class SQLiteDispatchLedger:
         with self._lock:
             self._connection.execute("BEGIN IMMEDIATE")
             try:
+                skipped = self._connection.execute(
+                    """
+                    SELECT 1 FROM scheduler_skipped_slots
+                    WHERE project_id = ? AND job_id = ? AND slot = ?
+                    """,
+                    (project_id, job_id, normalized),
+                ).fetchone()
+                if skipped is not None:
+                    self._connection.rollback()
+                    return False
                 cursor = self._connection.execute(
                     """
                     INSERT OR IGNORE INTO scheduler_dispatches (
@@ -202,6 +228,20 @@ class SQLiteDispatchLedger:
             except Exception:
                 self._connection.rollback()
                 raise
+
+    def skip(self, project_id: str, job_id: str, slot: datetime) -> None:
+        """Settle a slot without dispatching it: the job was disabled when it
+        came due. The row keeps a later claim from firing it."""
+        normalized = self._normalize(slot)
+        with self._lock, self._connection:
+            self._connection.execute(
+                """
+                INSERT OR IGNORE INTO scheduler_skipped_slots (
+                    project_id, job_id, slot, skipped_at
+                ) VALUES (?, ?, ?, ?)
+                """,
+                (project_id, job_id, normalized, datetime.now(timezone.utc).isoformat()),
+            )
 
     def complete(self, project_id: str, job_id: str, slot: datetime, work: WorkDispatch) -> None:
         normalized = self._normalize(slot)
@@ -510,9 +550,25 @@ class SchedulerLoop:
         slot: datetime,
         state: SchedulerState,
     ) -> Tuple[bool, bool]:
-        if not self._scheduler.evaluate(scheduled, slot, state).ready:
-            return False, False
+        readiness = self._scheduler.evaluate(scheduled, slot, state)
         job = scheduled.job
+        if not readiness.ready:
+            if (
+                "job-disabled" in readiness.reasons
+                and scheduled.misfire_policy is MisfirePolicy.SKIP
+            ):
+                # A disabled job does not run for what happened while it
+                # was disabled: the slot is settled as skipped, so enabling
+                # the job later is not a request to catch up. Without this
+                # a job that is only downstream of others keeps the slot of
+                # its dependencies' last completion, and fires the moment
+                # it is enabled — an ETL job switched off for a day ran on
+                # yesterday's feed the instant it was switched back on.
+                skip = getattr(self._ledger, "skip", None)
+                if skip is not None:
+                    skip(job.project_id, job.job_id, slot)
+                    return True, False
+            return False, False
         if not self._ledger.claim(job.project_id, job.job_id, slot):
             return True, False
         reservation_id = None

@@ -34,6 +34,7 @@ MASTER_TABLE_CATALOG: TableCatalog = (
         "project_id", "job_id", "slot", "status", "message_id", "claimed_at",
         "dispatched_at",
     )),
+    ("scheduler_skipped_slots", ("project_id", "job_id", "slot", "skipped_at")),
     ("scheduler_cursors", ("project_id", "job_id", "last_evaluated")),
     ("scheduler_events", (
         "project_id", "event_key", "occurrence_id", "created_at", "consumed_at",

@@ -520,3 +520,41 @@ def test_cron_slot_matching_honours_calendar_exclusions() -> None:
         "2026-07-30 12:00",
         "2026-07-31 12:00",
     ]
+
+
+def test_disabled_dependent_job_does_not_fire_when_enabled_again() -> None:
+    """A job that only waits on others keeps the slot of their last
+    completion; while the job is disabled that slot is settled as skipped,
+    so enabling it later does not run it on what happened meanwhile."""
+    base = scheduled()
+    dependent = replace(
+        base,
+        job=replace(base.job, job_id="build", enabled=False),
+        time_trigger=None,
+        dependencies=(JobDependency(job_id="extract", condition=DependencyCondition.SUCCESS),),
+    )
+    finished = datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc)
+    state = SchedulerState(
+        outcomes={("finance", "extract"): OutcomeStatus.SUCCESS},
+        outcome_times={("finance", "extract"): finished},
+    )
+    dispatcher = Dispatcher()
+    ledger = SQLiteDispatchLedger()
+    schedules = Schedules(dependent)
+    scheduler_loop = SchedulerLoop(MasterScheduler(CalendarRegistry(), dispatcher), schedules, States(state), ledger)
+    # Disabled when the extract finished: the slot is settled, nothing runs.
+    assert scheduler_loop.run_once(finished + timedelta(minutes=5)).dispatched == 0
+    # Enabled an hour later: still nothing — the extract has not run again.
+    schedules.items = (replace(dependent, job=replace(dependent.job, enabled=True)),)
+    assert scheduler_loop.run_once(finished + timedelta(hours=1)).dispatched == 0
+    assert dispatcher.work == []
+    # The extract completes again: now the build runs, once.
+    again = finished + timedelta(hours=2)
+    scheduler_loop._states = States(
+        SchedulerState(
+            outcomes={("finance", "extract"): OutcomeStatus.SUCCESS},
+            outcome_times={("finance", "extract"): again},
+        )
+    )
+    assert scheduler_loop.run_once(again + timedelta(minutes=1)).dispatched == 1
+    assert scheduler_loop.run_once(again + timedelta(minutes=2)).dispatched == 0
