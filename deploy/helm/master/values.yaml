@@ -38,6 +38,8 @@ master:
       secretKey: dsn
   health:
     workerMaxAgeSeconds: 120
+    # the probe starts a Python interpreter; the kubelet's default of one second is not enough on a small node
+    probeTimeoutSeconds: 5
   consumerRetry:
     maxAttempts: 5
     baseBackoffSeconds: 2

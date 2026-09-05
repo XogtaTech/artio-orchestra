@@ -118,10 +118,13 @@ spec:
           readinessProbe:
             exec:
               command: ["python", "-m", "raaga_core.health", "/tmp/raaga-ready", {{ .Values.agent.health.workerMaxAgeSeconds | quote }}]
+            timeoutSeconds: {{ .Values.agent.health.probeTimeoutSeconds }}
           livenessProbe:
             exec:
               command: ["python", "-m", "raaga_core.health", "/tmp/raaga-ready", {{ .Values.agent.health.workerMaxAgeSeconds | quote }}]
             initialDelaySeconds: 30
+
+            timeoutSeconds: {{ .Values.agent.health.probeTimeoutSeconds }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
