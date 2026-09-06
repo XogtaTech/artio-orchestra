@@ -91,7 +91,27 @@ The first executable vertical slice is available:
 	guards, with local file-watch details forwarded to agents.
 - Agent-side arrival/modify/delete file watches with size, stability, and timeout
 	rules, plus local resource leases that block execution without acknowledging
-	the Kafka work record.
+	the Kafka work record. A watch may name a **JSON control file (marker)**:
+	its arrival releases the run, its fields become `RAAGA_PARAM_<NAME>` (a
+	`business_date`/`effective_date` becomes the run's effective date), its path
+	travels as `RAAGA_MARKER_FILE` for the job to reconcile what it promises
+	(records, bytes, sha256/md5/sha1/crc32), and the Agent renames a released
+	marker `<name>.used` after its run succeeds — so a restarted Agent does not
+	release it again, and a failed run leaves it alone. A dispatch waiting on a
+	local condition is re-checked every cycle, not once per bus lease.
+- The scheduler runs **dependency-only jobs once per completion of what they
+	wait for** (their slot is the moment their dependencies last finished, not
+	the clock), requires every dependency to have completed *since the job's own
+	last run*, requires dependencies that disagree on identity parameters to
+	settle first, and **settles a slot that came due while the job was disabled
+	as skipped** — enabling a job is not a request to catch up. In-flight
+	dispatches hold the slot; a watcher is silent, so it never becomes a job's
+	latest outcome and stalls its dependents.
+- Run parameters flow through the graph: a dependent run **inherits the
+	parameters of the runs it waited for**, marked as such and ranked lowest —
+	the control file, then the run's own request, outrank them.
+- The Postgres bus commits offsets as a contiguous prefix; an acknowledged
+	record behind a straggler is remembered, not redelivered.
 - Resumable managed-service execution within a live Agent process across
 	Databricks, Lambda, Dataflow, Cloud Functions, EMR, Dataproc, Glue, Azure
 	Synapse, and Azure Functions, with stable run correlation, driver cancellation,
@@ -117,6 +137,13 @@ The first executable vertical slice is available:
 	- Executable Agent process bootstrap with validated environment configuration,
 	  secure Kafka/TLS wiring, continuous polling, and graceful SIGTERM/SIGINT
 	  shutdown for Kubernetes operation.
+- Helm charts for the master and agent: a worker probe timeout value
+	(`health.probeTimeoutSeconds`, 5 s default), agent deployments replaced
+	(`Recreate`) rather than rolled — one agent per state volume — and a
+	`master.updateStrategy` override, because a rolling master needs cluster
+	headroom a small one does not have. The EKS agent reports its heartbeat
+	under its own child-Airflow reference, so two agents no longer share one
+	heartbeat row.
 
 ## Local development
 
