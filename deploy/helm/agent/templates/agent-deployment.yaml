@@ -113,10 +113,15 @@ spec:
             - name: RAAGA_BUS_LEASE_SECONDS
               value: {{ .Values.bus.postgres.leaseSeconds | quote }}
             {{- end }}
-            {{- if eq .Values.transport "kafka" }}
+            {{- if or (eq .Values.transport "kafka") .Values.agent.extraEnvFrom }}
           envFrom:
+            {{- if eq .Values.transport "kafka" }}
             - secretRef:
                 name: {{ .Values.kafka.secretName }}
+            {{- end }}
+            {{- with .Values.agent.extraEnvFrom }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
             {{- end }}
           resources:
             {{- toYaml .Values.agent.resources | nindent 12 }}

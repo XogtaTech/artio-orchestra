@@ -41,6 +41,9 @@ agent:
     # Files follow the state claim lifecycle; size the claim accordingly.
     enabled: false
     path: /var/lib/raaga/logs
+  # Further Secrets or ConfigMaps whose keys become the agent's environment:
+  # a cloud's identity for the work it runs, kept out of the image.
+  extraEnvFrom: []
   resources:
     requests:
       cpu: 250m
