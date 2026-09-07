@@ -33,6 +33,21 @@ class PostgresExecutionStore:
     def _connection_or_reconnect(self):
         if self._connection is None or self._connection.closed:
             self._connection = self._open()
+            return self._connection
+        # A connection through a load balancer is dropped when idle and does
+        # not know it: the first statement after an hour's quiet fails, and
+        # an agent that let that failure out crashed on the day's first
+        # dispatch. The store is consulted once per dispatch, so a round trip
+        # to find out is cheap; a dead connection is replaced, not raised.
+        try:
+            with self._connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+        except psycopg.OperationalError:
+            try:
+                self._connection.close()
+            except Exception:  # noqa: BLE001 - the connection is already gone
+                pass
+            self._connection = self._open()
         return self._connection
 
     def _ensure_schema(self) -> None:
