@@ -777,6 +777,14 @@ def _scheduled_job(
             raise ValueError("schedule cannot depend on its own job")
         if dependency.group_id and dependency.group_id == payload.group_id:
             raise ValueError("schedule cannot depend on the group it belongs to")
+        if dependency.project_id and not dependency.cross_project and dependency.project_id != project_id:
+            # Accepting this stored a schedule whose declaration and behaviour
+            # disagreed: it said it stayed inside its project, and the
+            # scheduler evaluated it against the named one.
+            raise ValueError(
+                f"dependency names project {dependency.project_id!r} but is not "
+                "marked cross_project; set cross_project or drop the project_id"
+            )
         if dependency.job_id and not dependency.cross_project:
             registry.get_job(project_id, dependency.job_id)
     for action in payload.actions:

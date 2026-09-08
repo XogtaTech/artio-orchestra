@@ -333,12 +333,29 @@ class MasterScheduler:
                 return trigger.event_key
         return None
 
+    @staticmethod
+    def _dependency_project(dependency, scheduled: ScheduledJob) -> str:
+        """The project a dependency is evaluated in.
+
+        `project_id` is honoured only when the dependency declares itself
+        cross-project. A dependency naming another project while saying it is
+        not cross-project used to be evaluated against that other project
+        anyway: a schedule declared to stay inside its own project waited on,
+        and was released by, a project it had said nothing about. The
+        declaration is what the operator reasons with, so the declaration wins
+        and the stray project id is ignored.
+        """
+        if dependency.cross_project and dependency.project_id:
+            return dependency.project_id
+
+        return scheduled.job.project_id
+
     @classmethod
     def dependencies_ready(cls, scheduled: ScheduledJob, at: datetime, state: SchedulerState) -> bool:
         values = []
         for dependency in scheduled.dependencies:
             if dependency.group_id:
-                project_id = dependency.project_id or scheduled.job.project_id
+                project_id = cls._dependency_project(dependency, scheduled)
                 members = state.group_members.get((project_id, dependency.group_id), ())
                 # An unknown or empty group is never satisfied; releasing work
                 # because a group has no members would silently skip the gate.
@@ -351,13 +368,13 @@ class MasterScheduler:
                 )
                 continue
             if dependency.named_token:
-                project_id = dependency.project_id or scheduled.job.project_id
+                project_id = cls._dependency_project(dependency, scheduled)
                 values.append(
                     dependency.named_token in state.signals
                     or (project_id, dependency.named_token) in state.project_signals
                 )
                 continue
-            project_id = dependency.project_id or scheduled.job.project_id
+            project_id = cls._dependency_project(dependency, scheduled)
             values.append(
                 cls._job_condition_met(dependency, project_id, dependency.job_id or "", at, state)
             )
