@@ -8,8 +8,6 @@ waited on, and was released by, a project it had said nothing about — and the
 declaration is what an operator reasons with.
 """
 
-from datetime import datetime, timezone
-
 import pytest
 
 from raaga_core import DependencyCondition, JobDependency

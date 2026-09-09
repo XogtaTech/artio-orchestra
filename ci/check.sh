@@ -4,6 +4,16 @@ set -eu
 repository_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repository_root"
 
+# The repository's own virtualenv, when it has one, so the gate does not depend
+# on the shell it was started from. It did: every command below names `python`,
+# which on a machine with only python3 on PATH is not a command at all, and the
+# script died on its first line. A gate you have to remember to activate
+# something for is one more habit.
+if [ -x .venv/bin/python ]; then
+	PATH="$repository_root/.venv/bin:$PATH"
+	export PATH
+fi
+
 python ci/check_schema_compatibility.py
 python deploy/external_secrets/validate.py
 
@@ -12,7 +22,20 @@ python deploy/external_secrets/validate.py
 python -m pip install --quiet 'ruff>=0.6,<1'
 ruff check master/src agent/src libs tools migration tests ci deploy
 
-pytest -q
+# Stale bytecode has produced a false failure here before: a .pyc left by a
+# module that has since moved makes pytest fail with an error that names a
+# test file rather than the cause. Cheap to remove, and a gate that fails for
+# a reason not in the tree teaches people to rerun it until it passes.
+find . -name __pycache__ -type d -not -path './.venv/*' -exec rm -rf {} + 2>/dev/null || true
+
+# `python -m pytest`, not `pytest`. The module form puts the working directory
+# on sys.path and the console script does not, and tests/unit/test_governance_
+# handoff.py imports a helper from another test module by its `tests.` package
+# path. Under bare pytest it fails at collection with "No module named
+# 'tests'", which it has been doing for as long as that import has existed —
+# unnoticed, because this script named a `python` that is not on this machine
+# and so never reached pytest at all.
+python -m pytest -q
 
 npm ci --prefix ui
 npm test --prefix ui
