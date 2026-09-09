@@ -86,3 +86,67 @@ def test_validation_refuses_a_foreign_project_without_the_flag():
     )
     with pytest.raises(ValueError, match="not marked cross_project"):
         _scheduled_job(payload, "finance", "downstream", registry=None)
+
+
+class _State:
+    """Just enough scheduler state to answer one lookup."""
+
+    def __init__(self, outputs):
+        self.outcome_outputs = outputs
+
+
+class _ScheduledWithDeps(_Scheduled):
+    def __init__(self, project_id, dependencies):
+        super().__init__(project_id)
+        self.dependencies = dependencies
+
+
+def test_parameters_are_inherited_from_the_project_the_dependency_is_evaluated_in():
+    """Evaluation and inheritance have to resolve the project the same way.
+
+    They did not. The dependency was waited on in its own project, correctly,
+    and its parameters were then read from the foreign one — so a job released
+    by finance took risk's business date. New submissions naming a foreign
+    project without cross_project are refused at the API, but a schedule
+    stored before that check is still read here, which is exactly the
+    compatibility path this matters on.
+    """
+    dependency = JobDependency(
+        job_id="upstream",
+        project_id="risk",
+        cross_project=False,
+        condition=DependencyCondition.SUCCESS,
+    )
+    scheduled = _ScheduledWithDeps("finance", [dependency])
+    state = _State(
+        {
+            ("finance", "upstream"): {"param.business_date": "2026-09-08"},
+            ("risk", "upstream"): {"param.business_date": "1999-01-01"},
+        }
+    )
+
+    inherited = MasterScheduler.inherited_parameters(scheduled, state)
+    assert inherited["inherited.param.business_date"] == "2026-09-08", (
+        "the parameters came from the project the dependency was not evaluated in"
+    )
+
+
+def test_a_declared_cross_project_dependency_still_inherits_across():
+    """The other direction: a dependency that says it is cross-project means
+    it, and its parameters come from the project it names."""
+    dependency = JobDependency(
+        job_id="upstream",
+        project_id="risk",
+        cross_project=True,
+        condition=DependencyCondition.SUCCESS,
+    )
+    scheduled = _ScheduledWithDeps("finance", [dependency])
+    state = _State(
+        {
+            ("finance", "upstream"): {"param.business_date": "2026-09-08"},
+            ("risk", "upstream"): {"param.business_date": "2026-09-07"},
+        }
+    )
+
+    inherited = MasterScheduler.inherited_parameters(scheduled, state)
+    assert inherited["inherited.param.business_date"] == "2026-09-07"

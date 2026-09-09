@@ -395,7 +395,14 @@ class MasterScheduler:
         for dependency in scheduled.dependencies:
             if dependency.group_id or dependency.named_token or not dependency.job_id:
                 continue
-            project_id = dependency.project_id or scheduled.job.project_id
+            # The same resolution the dependency is evaluated with. Reading
+            # `project_id` raw here honoured a foreign project that
+            # cross_project had already refused: the dependency was waited on
+            # in its own project and the parameters were inherited from
+            # another one, so a job could be released by finance and take
+            # risk's business date. New submissions are rejected at the API,
+            # but a schedule stored before that check is still read here.
+            project_id = MasterScheduler._dependency_project(dependency, scheduled)
             outputs = state.outcome_outputs.get((project_id, dependency.job_id), {})
             for key, value in outputs.items():
                 if key.startswith("param."):
