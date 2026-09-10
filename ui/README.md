@@ -1,13 +1,13 @@
 # ui — ⑤ scheduling UI
 
-Clean, fluid, **Palate-matching** front end for defining jobs, calendars,
-triggers, environments, and viewing runs. Generated from the standard schema.
+Operational front end for defining jobs, calendars, triggers, environments,
+and investigating runs. Uses the standard API schema and retains Raaga branding.
 
-## What to build here
-- TypeScript/React app; a **single design-token file** carrying the Palate tokens
-  (grays, `#2F6FED` accent, green/amber/red semantics, 11px uppercase labels,
-  8px radii, flat/hairline depth).
-- Everything binds to standard fields; `extra_attributes` shown as read-only JSON.
+## Visual direction
+- TypeScript/React app with centralized light/dark design tokens: cool-neutral
+  `#f6f8fb` canvas, white surfaces, restrained blue, readable dense typography,
+  higher-contrast semantic colors and explicit keyboard focus.
+- Everything binds to standard fields; no fabricated health or SLA metrics.
 
 Refs: raaga-ui-design-language.
 
@@ -21,6 +21,55 @@ operators to Overview while retaining the main-content fragment target. All
 visual values are centralized in `src/styles/tokens.css`; status is conveyed with
 text and symbols rather than filled chips. Loading, API failure, empty, keyboard,
 and reduced-motion states are explicit.
+
+### Operational workspace
+
+- All eleven pages are grouped under Workspace, Operations and Platform.
+  On mobile, a labelled Menu disclosure replaces the compressed icon bar;
+  project Apply, operator, theme, refresh and navigation search remain visible.
+- Cmd/Ctrl+K opens a searchable navigation dialog. Search by page or group,
+  use arrow keys/Enter to navigate, Tab/Shift+Tab within the dialog and Escape
+  to close. Background content is inert and focus returns to the invoker.
+  A skip link targets the focusable main landmark.
+- Theme follows the system setting only: dark when `(prefers-color-scheme: dark)`
+  matches, otherwise light. Light is the default when there is no preference,
+  media-query support is unavailable, or `matchMedia` throws. System changes
+  update the theme immediately; the accessible, noninteractive “System theme:
+  dark/light” indicator replaces the manual toggle. Modern and legacy media-query
+  listeners are cleaned up on unmount. Old `raaga.theme` values are ignored;
+  there are no theme storage reads or writes. Project/operator context, API data,
+  form contents and credentials are never persisted by the UI.
+- Control-plane status reflects complete dashboard requests: checking while
+  fetching, connected after success, unavailable with no snapshot, or stale
+  after failure with a prior snapshot / 45 seconds without a successful update.
+  Last-updated time is the browser receipt time, not an upstream freshness SLA.
+  Stale snapshots remain visible with a warning; provider error bodies are not
+  copied into dashboard status. A complete snapshot requires all eleven reads.
+- Polling runs every 15 seconds, skips overlapping background loads and makes
+  no requests while the document is hidden. Returning to the tab refreshes it.
+  Responses, failures and loading state are guarded by generation and context;
+  changing project or operator immediately removes the old snapshot and forms.
+  A manual refresh can supersede a stalled request; network requests already
+  issued are not aborted, but their superseded results are ignored.
+- Needs attention links to failed outcomes, pending dispatch requests and
+  unreported Child Airflows using API data. Counts describe the loaded window
+  (up to 200 runs / 50 requests), not a global backlog or incident/SLA score.
+- Jobs search matches job ID, name, runtime and environment ID/display name.
+  Runs combine status, job and text filters across history and manual requests.
+  Result counts, no-match states and clear actions distinguish filtering from
+  empty API data. Filters survive refreshes; mutation eligibility and two-step
+  cancellation/disable/remove policies are retained.
+
+### Verification
+
+`npm test` runs the existing Vitest suite including operational component tests
+for keyboard access, system-theme startup/fallbacks, ignored saved themes,
+live theme changes and listener cleanup, counts/filters, API failures/recovery,
+superseded requests, context isolation and hidden-tab polling. `npm run build`
+checks TypeScript and produces production assets. Browser smoke checks at 390px
+cover all eleven routes, visible project/operator controls and document overflow;
+desktop checks cover command navigation and focus restoration. These checks use
+intercepted fixture responses and do not qualify a deployed Master or cloud runtime.
 
 The typed client uses `VITE_RAAGA_API_URL` (default `/api`) and sends
 `X-Raaga-Project-ID` plus `X-Raaga-Operator-ID`. During local development Vite

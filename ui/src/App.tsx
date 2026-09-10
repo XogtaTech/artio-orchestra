@@ -1,83 +1,43 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { cancelRun, cancelRunRequest, consoleAuthState, createCalendar, createEnvironment, createJob, createSchedule, deleteSchedule, loadDashboard, publishEvent, requestJobRun, setJobEnabled, setResourceCapacity, transportLabel } from "./api";
+import { useEffect, useMemo, useState } from "react";
+import { cancelRun, cancelRunRequest, consoleAuthState, createCalendar, createEnvironment, createJob, createSchedule, deleteSchedule, publishEvent, requestJobRun, setJobEnabled, setResourceCapacity, transportLabel } from "./api";
+import { navigation, NavigationPalette, useTheme } from "./components/Navigation";
+import type { Page } from "./components/Navigation";
+import { useDashboard } from "./useDashboard";
 import { buildLineage } from "./lineage";
 import type { LineageNode } from "./lineage";
 import type { ActiveEvent, AuditRecord, BusinessCalendar, BusinessCalendarInput, ChildAirflowHealthSummary, DashboardData, Environment, EnvironmentInput, Job, JobInput, Notification, ResourceCapacity, Run, RunRequest, Schedule, ScheduleInput } from "./types";
 
-type Page = "overview" | "runs" | "jobs" | "lineage" | "airflow" | "environments" | "calendars" | "resources" | "events" | "notifications" | "audit";
 const emptyData: DashboardData = { calendars: [], resources: [], events: [], environments: [], jobs: [], schedules: [], runRequests: [], runs: [], notifications: [], audit: [], childHealth: { project_id: "", evaluated_at: "", stale_after_seconds: 90, healthy: 0, stale: 0, unreported: 0, children: [] } };
 
 const BUS_LABEL = transportLabel();
-
-const navigation: Array<{ id: Page; label: string; glyph: string }> = [
-  { id: "overview", label: "Overview", glyph: "⌁" },
-  { id: "runs", label: "Runs", glyph: "↻" },
-  { id: "jobs", label: "Jobs", glyph: "◇" },
-  { id: "lineage", label: "Lineage", glyph: "⋔" },
-  { id: "airflow", label: "Airflow", glyph: "⌘" },
-  { id: "environments", label: "Environments", glyph: "◎" },
-  { id: "calendars", label: "Calendars", glyph: "□" },
-  { id: "resources", label: "Resources", glyph: "▦" },
-  { id: "events", label: "Events", glyph: "◌" },
-  { id: "notifications", label: "Notifications", glyph: "!" },
-  { id: "audit", label: "Audit", glyph: "≡" },
-];
 
 export function App() {
   const [page, setPage] = useState<Page>("overview");
   const [projectInput, setProjectInput] = useState("finance");
   const [projectId, setProjectId] = useState("finance");
   const [operatorId, setOperatorId] = useState("raaga-ui");
-  const [theme, setTheme] = useState<"light" | "dark">("light");
-  const [data, setData] = useState<DashboardData>(emptyData);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string>();
-  // Superseded dashboard loads (rapid project/operator switches) must not
-  // overwrite the response the console is currently showing.
-  const loadGeneration = useRef(0);
-
-  const refresh = useCallback(async (options?: { background?: boolean }) => {
-    const generation = ++loadGeneration.current;
-    if (!options?.background) {
-      setLoading(true);
-      setError(undefined);
-    }
-    try {
-      const next = await loadDashboard(projectId, operatorId);
-      if (generation === loadGeneration.current) setData(next);
-    } catch (reason) {
-      // Background refreshes keep the last good data on screen instead of
-      // replacing the console with an error page over a transient blip.
-      if (!options?.background) {
-        setError(reason instanceof Error ? reason.message : "Unable to load Raaga data");
+  const { theme } = useTheme();
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
+  const [runStatus, setRunStatus] = useState("");
+  const dashboard = useDashboard(projectId, operatorId);
+  const { loading, error, refresh } = dashboard;
+  const data = dashboard.data ?? emptyData;
+  function navigate(next: Page) {
+    setPage(next); setNavOpen(false); setRunStatus("");
+    // Closing the mobile disclosure must not leave focus on a hidden item.
+    if (navOpen) document.getElementById("main")?.focus();
+  }
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
       }
-    } finally {
-      if (!options?.background) setLoading(false);
     }
-  }, [operatorId, projectId]);
-
-  useEffect(() => void refresh(), [refresh]);
-
-  // Running work must converge on screen without manual refreshes. Polling
-  // pauses while the tab is hidden; a visible refresh resets the interval.
-  const REFRESH_INTERVAL_MS = 15_000;
-  useEffect(() => {
-    if (document.visibilityState === "hidden") return;
-    const timer = window.setInterval(() => {
-      void refresh({ background: true });
-    }, REFRESH_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
-  useEffect(() => {
-    function resume() {
-      if (document.visibilityState === "visible") void refresh({ background: true });
-    }
-    document.addEventListener("visibilitychange", resume);
-    return () => document.removeEventListener("visibilitychange", resume);
-  }, [refresh]);
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-  }, [theme]);
+    document.addEventListener("keydown", shortcut);
+    return () => document.removeEventListener("keydown", shortcut);
+  }, []);
 
   const title = navigation.find((item) => item.id === page)?.label ?? "Overview";
   useEffect(() => {
@@ -85,10 +45,10 @@ export function App() {
   }, [title]);
   const content = useMemo(() => {
     if (loading) return <LoadingState />;
-    if (error) return <ErrorState message={error} retry={refresh} />;
+    if (error && !dashboard.data) return <ErrorState message={error} retry={refresh} />;
     switch (page) {
       case "jobs": return <JobsPage jobs={data.jobs} schedules={data.schedules} environments={data.environments} calendars={data.calendars} onCreate={async (value) => { await createJob(projectId, operatorId, value); await refresh(); }} onSchedule={async (jobId, value) => { await createSchedule(projectId, operatorId, jobId, value); await refresh(); }} onDeleteSchedule={async (jobId, version) => { await deleteSchedule(projectId, operatorId, jobId, version); await refresh(); }} onSetEnabled={async (job, enabled) => { await setJobEnabled(projectId, operatorId, job, enabled); await refresh(); }} onRun={async (jobId, parameters) => { await requestJobRun(projectId, operatorId, jobId, parameters); }} />;
-      case "runs": return <RunsPage runs={data.runs} requests={data.runRequests} jobs={data.jobs} environments={data.environments} onCancelRequest={async (requestId) => { await cancelRunRequest(projectId, operatorId, requestId); await refresh(); }} onCancelRun={async (runId) => { await cancelRun(projectId, operatorId, runId); await refresh(); }} />;
+      case "runs": return <RunsPage statusFilter={runStatus} setStatusFilter={setRunStatus} runs={data.runs} requests={data.runRequests} jobs={data.jobs} environments={data.environments} onCancelRequest={async (requestId) => { await cancelRunRequest(projectId, operatorId, requestId); await refresh(); }} onCancelRun={async (runId) => { await cancelRun(projectId, operatorId, runId); await refresh(); }} />;
       case "lineage": return <LineagePage jobs={data.jobs} schedules={data.schedules} runs={data.runs} />;
       case "airflow": return <AirflowPage jobs={data.jobs} schedules={data.schedules} environments={data.environments} childHealth={data.childHealth} />;
       case "environments": return <EnvironmentsPage environments={data.environments} onCreate={async (value) => { await createEnvironment(projectId, operatorId, value); await refresh(); }} />;
@@ -97,58 +57,63 @@ export function App() {
       case "events": return <EventsPage events={data.events} onPublish={async (eventKey, occurrenceId) => { await publishEvent(projectId, operatorId, eventKey, occurrenceId); await refresh(); }} />;
       case "notifications": return <NotificationsPage notifications={data.notifications} />;
       case "audit": return <AuditPage records={data.audit} />;
-      default: return <Overview data={data} navigate={setPage} />;
+      default: return <Overview data={data} navigate={navigate} inspectRuns={(status) => { setRunStatus(status); setPage("runs"); }} />;
     }
-  }, [data, error, loading, page, refresh]);
+  }, [data, error, loading, page, refresh, runStatus, projectId, operatorId, navOpen]);
 
   function chooseProject(event: React.FormEvent) {
     event.preventDefault();
     const normalized = projectInput.trim();
-    if (normalized) setProjectId(normalized);
+    if (normalized) { setProjectId(normalized); setProjectInput(normalized); setRunStatus(""); }
   }
 
   return (
-    <div className="app-shell">
+    <>
+    <div className="app-shell" aria-hidden={paletteOpen || undefined}>
+      <a className="skip-link" href="#main">Skip to main content</a>
       <aside className="rail">
-        <a className="brand" href="#main" aria-label="Raaga home" onClick={() => setPage("overview")}>
+        <a className="brand" href="#main" aria-label="Raaga home" onClick={() => navigate("overview")}>
           <span className="brand-mark" aria-hidden="true">R</span>
           <span><strong>Raaga</strong><small>by XogtaTech</small></span>
         </a>
-        <nav aria-label="Primary navigation">
-          {navigation.map((item) => (
+        <button className="secondary-button mobile-nav-toggle" aria-expanded={navOpen} aria-controls="primary-navigation" onClick={() => setNavOpen(!navOpen)}>Menu · {navigation.find((item) => item.id === page)?.label}</button>
+        <nav id="primary-navigation" className={navOpen ? "is-open" : ""} aria-label="Primary navigation">
+          {["Workspace", "Operations", "Platform"].map((group) => <div className="nav-group" key={group}><p className="nav-group-label">{group}</p>{navigation.filter((item) => item.group === group).map((item) => (
             <button
               className={page === item.id ? "nav-item active" : "nav-item"}
               key={item.id}
-              onClick={() => setPage(item.id)}
+              onClick={() => navigate(item.id)}
               aria-current={page === item.id ? "page" : undefined}
             >
               <span aria-hidden="true">{item.glyph}</span>{item.label}
             </button>
-          ))}
+          ))}</div>)}
         </nav>
         <div className="rail-footer">
           <span className="eyebrow">Control plane</span>
-          <span className="health"><i /> Connected via API</span>
+          <span className={`health ${dashboard.status}`} role="status"><i />{({ checking: "Checking API…", connected: "Connected to API", unavailable: "API unavailable", stale: "Stale data" })[dashboard.status]}</span>
+          <small>{dashboard.updatedAt === undefined ? "No successful update yet" : <>Last updated <time dateTime={new Date(dashboard.updatedAt).toISOString()}>{new Date(dashboard.updatedAt).toLocaleTimeString()}</time></>}</small>
         </div>
       </aside>
-      <main id="main">
+      <main id="main" tabIndex={-1} aria-label="Main content">
         <header className="topbar">
-          <div><span className="eyebrow">{projectId}</span><h1>{title}</h1></div>
+          <div className="page-heading"><div className="breadcrumb"><span>Raaga</span><span aria-hidden="true">/</span><span>{projectId}</span><span aria-hidden="true">/</span><span>{navigation.find((item) => item.id === page)?.group}</span></div><h1>{title}</h1></div>
           <div className="topbar-actions">
             <form onSubmit={chooseProject} className="project-form">
               <label htmlFor="project">Project</label>
               <input id="project" value={projectInput} onChange={(event) => setProjectInput(event.target.value)} />
+              <button className="secondary-button" type="submit">Apply</button>
             </form>
             <label className="operator-field">Operator
               <input value={operatorId} onChange={(event) => setOperatorId(event.target.value)} />
             </label>
-            <button className="icon-button" onClick={() => setTheme(theme === "light" ? "dark" : "light")} aria-label="Toggle color theme">
-              {theme === "light" ? "◐" : "☀"}
-            </button>
+            <button className="secondary-button palette-trigger" onClick={() => setPaletteOpen(true)} aria-keyshortcuts="Meta+K Control+K">Go to… <kbd>⌘ / Ctrl K</kbd></button>
+            <span className="theme-indicator" role="status" aria-live="polite" aria-atomic="true">System theme: {theme}</span>
             <button className="secondary-button" onClick={() => void refresh()}>Refresh</button>
           </div>
         </header>
-        <section className="content" aria-live="polite">
+        <section className="content" key={JSON.stringify([projectId, operatorId])}>
+          {dashboard.status === "stale" && <p className="freshness-notice" role="status">Showing the last successful snapshot, not live data. {error ?? "No successful update in at least 45 seconds."} <button className="link-button" onClick={() => void refresh()}>Retry update</button></p>}
           {consoleAuthState() === "jwks-unconfigured" && (
             <p className="inline-notice">
               This Master requires OIDC authentication, but the console was opened without a
@@ -160,15 +125,17 @@ export function App() {
         </section>
       </main>
     </div>
+    {paletteOpen && <NavigationPalette navigate={navigate} close={() => setPaletteOpen(false)} />}
+    </>
   );
 }
 
-function Overview({ data, navigate }: { data: DashboardData; navigate: (page: Page) => void }) {
+function Overview({ data, navigate, inspectRuns }: { data: DashboardData; navigate: (page: Page) => void; inspectRuns: (status: string) => void }) {
   const scheduled = new Set(data.schedules.map((item) => item.job_id));
   return <>
     <div className="intro-row">
       <div><h2>Orchestration at a glance</h2><p>Definitions and placement currently registered for this project.</p></div>
-      <span className="status-text success">● Registry available</span>
+      <span className="snapshot-label">Project snapshot</span>
     </div>
     <div className="metric-grid">
       <Metric label="Jobs" value={data.jobs.length} detail={`${data.jobs.filter((job) => job.enabled).length} enabled`} />
@@ -176,6 +143,14 @@ function Overview({ data, navigate }: { data: DashboardData; navigate: (page: Pa
       <Metric label="Environments" value={data.environments.length} detail={`${new Set(data.environments.flatMap((item) => item.serving_agents)).size} serving agents`} />
       <Metric label="Recent runs" value={data.runs.length} detail={`${data.runs.filter((run) => run.status === "RUNNING").length} currently running`} />
     </div>
+    <section className="attention-section" aria-labelledby="attention-title">
+      <div className="section-heading"><div><h3 id="attention-title">Needs attention</h3><p>Observed in the loaded snapshot · up to 200 runs and 50 requests. Counts are not an SLA or overall health score.</p></div></div>
+      <div className="attention-grid">
+        <button className="attention-card" onClick={() => inspectRuns("FAILED")}><span className="status-text error">Failed runs</span><strong>{data.runs.filter((run) => run.status === "FAILED").length}</strong><span>Inspect failed outcomes <span aria-hidden="true">→</span></span></button>
+        <button className="attention-card" onClick={() => inspectRuns("PENDING")}><span className="status-text warning">Pending requests</span><strong>{data.runRequests.filter((request) => request.status === "PENDING").length}</strong><span>Review dispatch requests <span aria-hidden="true">→</span></span></button>
+        <button className="attention-card" onClick={() => navigate("airflow")}><span className="status-text warning">Unreported children</span><strong>{data.childHealth.unreported ?? "—"}</strong><span>Inspect Airflow reports <span aria-hidden="true">→</span></span></button>
+      </div>
+    </section>
     <div className="split-grid">
       <Panel title="Schedule sheet" action="View jobs" onAction={() => navigate("jobs")}>
         {data.schedules.length ? data.schedules.slice(0, 6).map((item) => <ScheduleRow key={item.job_id} schedule={item} />) : <Empty message="No schedules are registered." />}
@@ -187,16 +162,23 @@ function Overview({ data, navigate }: { data: DashboardData; navigate: (page: Pa
   </>;
 }
 
-function RunsPage({ runs, requests, jobs, environments, onCancelRequest, onCancelRun }: { runs: Run[]; requests: RunRequest[]; jobs: Job[]; environments: Environment[]; onCancelRequest: (requestId: string) => Promise<void>; onCancelRun: (runId: string) => Promise<void> }) {
+function RunsPage({ runs, requests, jobs, environments, statusFilter, setStatusFilter, onCancelRequest, onCancelRun }: { runs: Run[]; requests: RunRequest[]; jobs: Job[]; environments: Environment[]; statusFilter: string; setStatusFilter: (status: string) => void; onCancelRequest: (requestId: string) => Promise<void>; onCancelRun: (runId: string) => Promise<void> }) {
   const [jobFilter, setJobFilter] = useState("");
   const [search, setSearch] = useState("");
   const query = search.trim().toLowerCase();
+  const hasFilters = Boolean(query || jobFilter || statusFilter);
+  const matchesJob = (jobId: string) => `${jobId} ${jobs.find((job) => job.job_id === jobId)?.name ?? ""}`.toLowerCase().includes(query);
   const filtered = runs.filter((run) =>
     (!jobFilter || run.job_id === jobFilter)
+    && (!statusFilter || run.status === statusFilter)
     && (!query
+      || matchesJob(run.job_id)
       || run.run_id.toLowerCase().includes(query)
       || run.correlation_id.toLowerCase().includes(query)),
   );
+  const filteredRequests = requests.filter((request) => (!jobFilter || request.job_id === jobFilter)
+    && (!statusFilter || request.status === statusFilter)
+    && (!query || matchesJob(request.job_id) || `${request.request_id} ${request.correlation_id ?? ""}`.toLowerCase().includes(query)));
   const groups = useMemo(
     () => groupRunsByEnvironment(filtered, jobs, environments),
     [environments, filtered, jobs],
@@ -205,30 +187,36 @@ function RunsPage({ runs, requests, jobs, environments, onCancelRequest, onCance
   return <div className="page-stack">
     <div className="intro-row">
       <div><h2>Runs</h2></div>
-      <div className="button-group">
+      <div className="button-group filter-bar">
+        <select aria-label="Filter by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+          <option value="">All statuses</option>
+          {[...new Set(["FAILED", "RUNNING", "SUCCESS", "CANCELLED", "PENDING", "DISPATCHED", "REJECTED", ...runs.map((run) => run.status), ...requests.map((request) => request.status)])].map((status) => <option key={status} value={status}>{pretty(status)}</option>)}
+        </select>
         <select aria-label="Filter by job" value={jobFilter} onChange={(event) => setJobFilter(event.target.value)}>
           <option value="">All jobs</option>
           {jobs.map((job) => <option key={job.job_id} value={job.job_id}>{job.name}</option>)}
         </select>
         <input
           aria-label="Search runs"
-          placeholder="Search run or correlation ID…"
+          placeholder="Search job, run or correlation ID…"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
         />
+        {hasFilters && <button className="secondary-button" onClick={() => { setJobFilter(""); setSearch(""); setStatusFilter(""); }}>Clear filters</button>}
       </div>
     </div>
+    <p className="result-count" role="status">{filtered.length} of {runs.length} runs · {filteredRequests.length} of {requests.length} requests</p>
     <Panel title="Run requests" subtitle="Manual commands accepted by the control plane">
-    {requests.length ? <div className="table-scroll"><table><thead><tr><th>Request</th><th>Job</th><th>Operator</th><th>Requested</th><th>Dispatch correlation</th><th>Status</th><th>Actions</th></tr></thead><tbody>
-      {requests.map((request) => <tr key={request.request_id}><td><strong>{request.request_id}</strong></td><td>{request.job_id}</td><td>{request.requested_by}</td><td>{new Date(request.requested_at).toLocaleString()}</td><td>{request.correlation_id ?? "—"}</td><td><span className={`status-text ${request.status === "DISPATCHED" ? "success" : request.status === "REJECTED" || request.status === "CANCELLED" ? "error" : "muted"}`}>{pretty(request.status)}</span></td><td>{request.status === "PENDING" ? <RunRequestCancel requestId={request.request_id} onCancel={onCancelRequest} /> : "—"}</td></tr>)}
-    </tbody></table></div> : <Empty message="No manual run requests have been recorded." />}
+    {filteredRequests.length ? <div className="table-scroll"><table><thead><tr><th>Request</th><th>Job</th><th>Operator</th><th>Requested</th><th>Dispatch correlation</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+      {filteredRequests.map((request) => <tr key={request.request_id}><td><strong>{request.request_id}</strong></td><td>{request.job_id}</td><td>{request.requested_by}</td><td>{new Date(request.requested_at).toLocaleString()}</td><td>{request.correlation_id ?? "—"}</td><td><span className={`status-text ${request.status === "DISPATCHED" ? "success" : request.status === "REJECTED" || request.status === "CANCELLED" ? "error" : "muted"}`}>{pretty(request.status)}</span></td><td>{request.status === "PENDING" ? <RunRequestCancel requestId={request.request_id} onCancel={onCancelRequest} /> : "—"}</td></tr>)}
+    </tbody></table></div> : <Empty message={hasFilters ? "No requests match these filters." : "No manual run requests have been recorded."} />}
   </Panel>
   {groups.length ? groups.map((group) => <Panel key={group.key} title={group.title} subtitle={group.subtitle} aside={<RunTally runs={group.runs} />}>
     <div className="table-scroll"><table><thead><tr><th>Run</th><th>Job</th><th>Started</th><th>Duration</th><th>Exit</th><th>Status</th><th>Action</th></tr></thead><tbody>
       {group.runs.map((run) => <tr key={run.run_id}><td><strong>{run.run_id}</strong><small>{run.correlation_id}</small></td><td>{run.job_id}</td><td>{run.started_at ? new Date(run.started_at).toLocaleString() : "—"}</td><td>{duration(run.duration_ms)}</td><td>{run.exit_code ?? "—"}</td><td><RunStatus status={run.status} /></td><td>{run.status === "RUNNING" && jobsById.get(run.job_id)?.launch_spec.execution_mode === "REMOTE" ? <ActiveRunCancel runId={run.run_id} onCancel={onCancelRun} /> : "—"}</td></tr>)}
     </tbody></table></div>
   </Panel>) : <Panel title="Run history" subtitle="Progress and terminal outcomes from serving agents">
-    <Empty message="No outcomes have been recorded for this project." />
+    <Empty message={hasFilters ? "No runs match these filters. Clear filters to see all loaded outcomes." : "No outcomes have been recorded for this project."} />
   </Panel>}
   </div>;
 }
@@ -325,9 +313,11 @@ function RunRequestCancel({ requestId, onCancel }: { requestId: string; onCancel
     setError(undefined);
     try {
       await onCancel(requestId);
+      setConfirming(false);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to cancel request");
       setConfirming(false);
+    } finally {
       setSubmitting(false);
     }
   }
@@ -347,9 +337,11 @@ function ActiveRunCancel({ runId, onCancel }: { runId: string; onCancel: (runId:
     setError(undefined);
     try {
       await onCancel(runId);
+      setConfirming(false);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to cancel run");
       setConfirming(false);
+    } finally {
       setSubmitting(false);
     }
   }
@@ -360,14 +352,18 @@ function JobsPage({ jobs, schedules, environments, calendars, onCreate, onSchedu
   const byJob = new Map(schedules.map((item) => [item.job_id, item]));
   const unscheduled = jobs.filter((job) => !byJob.has(job.job_id));
   const [authoring, setAuthoring] = useState<"job" | "schedule">();
+  const [search, setSearch] = useState("");
+  const query = search.trim().toLowerCase();
+  const filtered = jobs.filter((job) => [job.job_id, job.name, job.launch_spec.runtime_type, pretty(job.launch_spec.runtime_type), job.launch_spec.target_environment_ref, environments.find((environment) => environment.environment_id === job.launch_spec.target_environment_ref)?.name ?? ""].some((value) => value.toLowerCase().includes(query)));
   return <><div className="intro-row"><div><h2>Job definitions</h2><p>Define jobs and schedules here as data — no DAG files to write, deploy, or version. The platform maps every definition onto one generic DAG per Child.</p></div><div className="button-group"><button className="secondary-button" disabled={!unscheduled.length} onClick={() => setAuthoring(authoring === "schedule" ? undefined : "schedule")}>New schedule</button><button className="primary-button" disabled={!environments.length} onClick={() => setAuthoring(authoring === "job" ? undefined : "job")}>New job</button></div></div>
     {!environments.length && <p className="inline-notice">Register a target environment before creating a job.</p>}
     {authoring === "job" && <JobForm environments={environments} onCreate={async (value) => { await onCreate(value); setAuthoring(undefined); }} />}
     {authoring === "schedule" && <ScheduleForm jobs={unscheduled} predecessors={jobs} calendars={calendars} knownGroups={[...new Set(schedules.map((item) => item.group_id).filter((value): value is string => Boolean(value)))].sort()} onCreate={async (jobId, value) => { await onSchedule(jobId, value); setAuthoring(undefined); }} />}
   <Panel title="Registered jobs">
-    {jobs.length ? <div className="table-scroll"><table><thead><tr><th>Job</th><th>Runtime</th><th>Environment</th><th>Schedule</th><th>Priority</th><th>State</th><th>Actions</th></tr></thead><tbody>
-      {jobs.map((job) => { const schedule = byJob.get(job.job_id); return <tr key={job.job_id}><td><strong>{job.name}</strong><small>{job.job_id}</small></td><td>{pretty(job.launch_spec.runtime_type)}</td><td>{job.launch_spec.target_environment_ref}</td><td>{schedule ? scheduleLabel(schedule) : "Not scheduled"}</td><td>{job.priority}</td><td><span className={`status-text ${job.enabled ? "success" : "muted"}`}>{job.enabled ? "✓ Enabled" : "— Disabled"}</span></td><td><div className="table-actions">{schedule && job.enabled && <RunNow jobId={job.job_id} onRun={onRun} />}<JobActivation job={job} onSetEnabled={onSetEnabled} />{schedule && <ScheduleDelete jobId={job.job_id} version={schedule.version} onDelete={onDeleteSchedule} />}</div></td></tr>; })}
-    </tbody></table></div> : <Empty message="No job definitions are registered." />}
+    <div className="filter-bar jobs-toolbar"><label htmlFor="job-search">Search jobs</label><input id="job-search" placeholder="Job, name, runtime or environment…" value={search} onChange={(event) => setSearch(event.target.value)} />{search && <button className="secondary-button" onClick={() => setSearch("")}>Clear search</button>}<span className="result-count" role="status">{filtered.length} of {jobs.length} jobs</span></div>
+    {filtered.length ? <div className="table-scroll"><table><thead><tr><th>Job</th><th>Runtime</th><th>Environment</th><th>Schedule</th><th>Priority</th><th>State</th><th>Actions</th></tr></thead><tbody>
+      {filtered.map((job) => { const schedule = byJob.get(job.job_id); return <tr key={job.job_id}><td><strong>{job.name}</strong><small>{job.job_id}</small></td><td>{pretty(job.launch_spec.runtime_type)}</td><td>{job.launch_spec.target_environment_ref}</td><td>{schedule ? scheduleLabel(schedule) : "Not scheduled"}</td><td>{job.priority}</td><td><span className={`status-text ${job.enabled ? "success" : "muted"}`}>{job.enabled ? "✓ Enabled" : "— Disabled"}</span></td><td><div className="table-actions">{schedule && job.enabled && <RunNow jobId={job.job_id} onRun={onRun} />}<JobActivation job={job} onSetEnabled={onSetEnabled} />{schedule && <ScheduleDelete jobId={job.job_id} version={schedule.version} onDelete={onDeleteSchedule} />}</div></td></tr>; })}
+    </tbody></table></div> : <Empty message={query ? "No jobs match your search. Try a job name, runtime or environment." : "No job definitions are registered."} />}
   </Panel></>;
 }
 
@@ -413,9 +409,11 @@ function JobActivation({ job, onSetEnabled }: { job: Job; onSetEnabled: (job: Jo
     setError(undefined);
     try {
       await onSetEnabled(job, !job.enabled);
+      setConfirming(false);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to update job");
       setConfirming(false);
+    } finally {
       setSubmitting(false);
     }
   }
@@ -436,9 +434,11 @@ function ScheduleDelete({ jobId, version, onDelete }: { jobId: string; version: 
     setError(undefined);
     try {
       await onDelete(jobId, version);
+      setConfirming(false);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to remove schedule");
       setConfirming(false);
+    } finally {
       setSubmitting(false);
     }
   }

@@ -45,7 +45,7 @@ describe("Raaga dashboard", () => {
     expect(screen.getByRole("link", { name: "Open Airflow UI" })).toHaveAttribute("href", "https://airflow.finance.example");
     fireEvent.click(screen.getByRole("button", { name: "Runs" }));
     expect(screen.getByText("request-1")).toBeInTheDocument();
-    expect(screen.getByText("Pending")).toBeInTheDocument();
+    expect(screen.getByText("Pending", { selector: "span" })).toBeInTheDocument();
   });
 
   it("authors managed runtimes with provider target fields", async () => {
