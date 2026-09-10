@@ -46,6 +46,7 @@ def headers(project_id: str = "finance"):
     return {
         "X-Raaga-Project-ID": project_id,
         "X-Raaga-Operator-ID": "rajesh",
+        "X-Raaga-Operator-Roles": "raaga-admins",
     }
 
 

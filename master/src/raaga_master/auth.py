@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import time
+import os
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -16,6 +17,14 @@ class AuthenticationError(ValueError):
     pass
 
 
+ADMIN_ROLE_ENV = "RAAGA_ADMIN_ROLE"
+
+
+def admin_role() -> str:
+    """The role or group whose holders may change settings."""
+    return os.environ.get(ADMIN_ROLE_ENV, "").strip()
+
+
 @dataclass(frozen=True)
 class Principal:
     subject: str
@@ -27,7 +36,39 @@ class Principal:
         return project_id in self.projects or "*" in self.projects
 
     def can_mutate(self) -> bool:
-        return bool({"operator", "admin", "raaga:write"} & self.roles)
+        """Whether this principal may change anything at all.
+
+        Holding the administrator role implies it. Without that, a deployment
+        that put someone in the admin group and nothing else would find them
+        refused with "authenticated operator with write role is required" —
+        a message that sends an administrator looking for the wrong problem,
+        on a request they are the most entitled person in the estate to make.
+        An administrator who cannot write is not a coherent state.
+        """
+        return bool({"operator", "admin", "raaga:write"} & self.roles) or self.is_admin()
+
+    def is_admin(self) -> bool:
+        """True when this principal holds the configured administrator role.
+
+        Raaga's settings are the environments jobs run in, the delegation
+        grants that decide which identity an environment may assume, the
+        resource pools that bound concurrency, and the business calendars that
+        decide when every schedule in a project fires. Changing any of them
+        changes the behaviour of jobs somebody else wrote, which is what marks
+        them out from the jobs and schedules themselves.
+
+        An unset RAAGA_ADMIN_ROLE means nobody holds it, not everybody. That
+        is the same reading snook-api takes of SNOOK_ADMIN_GROUP and for the
+        same reason: the alternative would mean a deployment that
+        authenticates every operator still lets each of them repoint a
+        production cluster. The refusal names the variable, so the strict
+        reading costs a line of configuration rather than a mystery.
+        """
+        wanted = admin_role()
+        if not wanted:
+            return False
+
+        return wanted.casefold() in {role.casefold() for role in self.roles}
 
 
 class JwtClaims:
@@ -44,7 +85,10 @@ class JwtClaims:
         projects = self.claim_strings(claims, ("projects", "project", "project_id"))
         if not projects:
             raise AuthenticationError("token project claim is required")
-        roles = self.claim_strings(claims, ("roles", "role"))
+        # "groups" is read alongside "roles" because an enterprise IdP
+        # usually emits group membership under that name, and a deployment
+        # should not have to remap a claim to name its administrators.
+        roles = self.claim_strings(claims, ("roles", "role", "groups", "group"))
         return Principal(subject.strip(), frozenset(projects), frozenset(roles), claims)
 
     def validate(self, claims: Mapping[str, Any]) -> None:

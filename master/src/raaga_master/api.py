@@ -71,7 +71,7 @@ from raaga_master.scheduler import EventTrigger, ResourceRequirement, ScheduledJ
 from raaga_master.retention import SQLiteRetentionMetrics
 from raaga_master.reporting import ReportDefinition, SQLiteReportStore, render_report
 from raaga_master.metering import METER_NAME, SQLiteWorkloadMeter
-from raaga_master.auth import AuthenticationError, HmacJwtAuthenticator, JwksJwtAuthenticator, Principal
+from raaga_master.auth import ADMIN_ROLE_ENV, admin_role, AuthenticationError, HmacJwtAuthenticator, JwksJwtAuthenticator, Principal
 
 
 LOGGER = logging.getLogger("raaga.master.api")
@@ -895,6 +895,79 @@ def _schedule_view(scheduled: ScheduledJob, version: int) -> ScheduleView:
     )
 
 
+
+def _header_roles(request: Request) -> frozenset:
+    """Roles for RAAGA_AUTH_MODE=header, from X-Raaga-Operator-Roles.
+
+    Header mode takes the operator and the project from headers the caller
+    writes, so taking roles from one as well is not a new piece of trust — it
+    is the same piece, and the mode is documented as being for a network where
+    something in front has already established who is calling. A deployment
+    that wants roles it can verify uses jwt or jwks, where they come from a
+    signed token.
+
+    "operator" is always present so that the write role behaves exactly as it
+    did before this header existed; the administrator role has to be named.
+    """
+    raw = request.headers.get("X-Raaga-Operator-Roles", "")
+    named = {part.strip() for part in raw.split(",") if part.strip()}
+
+    return frozenset(named | {"operator"})
+
+
+# ── which changes belong to an administrator ─────────────────────────────────
+#
+# The same split snook-api makes, in Raaga's terms. An administrator decides
+# where jobs may run, which identity an environment may assume, how much
+# concurrency a project has, and which days count as business days. Everybody
+# else defines jobs, schedules them, requests runs and records governance
+# evidence — the work.
+#
+# The test is not read against write. It is whether the change alters the
+# behaviour of jobs somebody else wrote. Repointing an environment does;
+# editing your own job does not.
+#
+# Reads are not listed. A read is already confined to the caller's projects by
+# authorize_project, and an operator who may not change an environment still
+# has to see which one their job runs in.
+SETTINGS_ROUTES = frozenset({
+    # Where work runs, and as whom.
+    ("POST", "/projects/{project_id}/environments"),
+    ("PUT", "/projects/{project_id}/environments/{environment_id}"),
+    ("POST", "/projects/{project_id}/environments/{environment_id}/delegation-grants"),
+    ("DELETE", "/projects/{project_id}/environments/{environment_id}/delegation-grants"),
+    # How much of it may run at once.
+    ("PUT", "/projects/{project_id}/resources/{resource}"),
+    # When it runs. A business calendar is shared by every schedule that names
+    # it, so changing one moves jobs their authors did not touch. That is the
+    # same test as an environment, which is why it is here rather than with
+    # the scheduling work it supports.
+    ("POST", "/projects/{project_id}/calendars"),
+    ("PUT", "/projects/{project_id}/calendars/{calendar_id}"),
+    ("POST", "/projects/{project_id}/calendars/presets/{preset_id}"),
+})
+
+
+def settings_route(application, request: Request) -> bool:
+    """Whether this request is one of the settings changes above.
+
+    Matched against the registered path template rather than the concrete
+    path. Middleware runs before routing, so request.url.path is
+    /projects/finance/environments/prod-eks and not the template — asking the
+    router which route matches is what turns one into the other, and matching
+    templates is what lets a test assert the table describes the application.
+    """
+    for route in application.routes:
+        matches = getattr(route, "matches", None)
+        if matches is None:
+            continue
+        match, _ = matches(request.scope)
+        if match.name != "NONE" and getattr(route, "path", None):
+            return (request.method.upper(), route.path) in SETTINGS_ROUTES
+
+    return False
+
+
 def create_api(
     registry: Optional[EnvironmentRegistry] = None,
     schedules: Optional[SQLiteScheduleStore] = None,
@@ -1039,7 +1112,8 @@ def create_api(
             else:
                 subject = request.headers.get("X-Raaga-Operator-ID", "").strip()
                 project = request.headers.get("X-Raaga-Project-ID", "").strip()
-                principal = Principal(subject, frozenset({project}) if project else frozenset(), frozenset({"operator"}), {})
+                principal = Principal(subject, frozenset({project}) if project else frozenset(),
+                                      _header_roles(request), {})
             request.state.principal = principal
             return await call_next(request)
         except AuthenticationError as error:
@@ -1076,7 +1150,7 @@ def create_api(
                     request.state.principal = Principal(
                         subject,
                         frozenset({project}) if project else frozenset(),
-                        frozenset({"operator"}),
+                        _header_roles(request),
                         {},
                     )
             except AuthenticationError as error:
@@ -1092,6 +1166,24 @@ def create_api(
             response = JSONResponse(
                 status_code=status.HTTP_403_FORBIDDEN if operator_id else status.HTTP_401_UNAUTHORIZED,
                 content={"detail": "authenticated operator with write role is required"},
+            )
+        elif settings_route(application, request) and not principal.is_admin():
+            # Checked here, with the write role, because this is the one place
+            # every mutation already passes through — and because a request
+            # refused for role still belongs in the audit line below. An
+            # operator who tried to repoint a production environment is
+            # something the audit trail should carry, not something that
+            # vanishes because it did not succeed.
+            wanted = admin_role()
+            response = JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": (
+                    "changing settings requires the {!r} role".format(wanted)
+                    if wanted else
+                    "changing settings requires the administrator role, and none "
+                    "is configured on this deployment. Set {} and restart".format(
+                        ADMIN_ROLE_ENV)
+                )},
             )
         else:
             try:

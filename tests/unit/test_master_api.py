@@ -50,10 +50,14 @@ def payload(name="Finance Kubernetes"):
     }
 
 
-def headers(project_id="finance", operator_id="rajesh"):
+def headers(project_id="finance", operator_id="rajesh", roles="raaga-admins"):
     values = {"X-Raaga-Project-ID": project_id}
     if operator_id is not None:
         values["X-Raaga-Operator-ID"] = operator_id
+    if roles is not None:
+        # Settings endpoints require the administrator role; the rest ignore
+        # it. Tests about the role itself live in test_settings_authorization.
+        values["X-Raaga-Operator-Roles"] = roles
     return values
 
 

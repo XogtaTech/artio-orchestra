@@ -12,8 +12,17 @@ deployments send `Authorization: Bearer <token>` instead of the audit headers.
 MASTER=http://localhost:18080
 PROJECT=finance
 OPERATOR=you@company.example
-auth() { curl -sS -H "X-Raaga-Project-ID: $PROJECT" -H "X-Raaga-Operator-ID: $OPERATOR" "$@"; }
+ROLES=raaga-admins   # step 1 is a settings change; steps 2 onward are not
+auth() { curl -sS -H "X-Raaga-Project-ID: $PROJECT" -H "X-Raaga-Operator-ID: $OPERATOR" \
+              -H "X-Raaga-Operator-Roles: $ROLES" "$@"; }
 ```
+
+**Step 1 needs the administrator role; the rest do not.** Registering an
+environment says where jobs run and as which identity, so it belongs to
+whoever administers the installation — see `docs/AUTHORIZATION.md`. Defining a
+job, scheduling it and asking for a run are an operator's own work and need
+only the write role. If you are following this against somebody else's Master,
+step 1 has probably been done for you and `ROLES` can be left out.
 
 ## 1. Place work: register a target environment
 

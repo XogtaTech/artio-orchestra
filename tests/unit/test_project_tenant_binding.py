@@ -28,7 +28,8 @@ from raaga_master.project_registry import SQLiteProjectRegistry, TenantMismatch
 
 
 def headers(project_id: str = "finance", operator_id: str = "rajesh"):
-    return {"X-Raaga-Project-ID": project_id, "X-Raaga-Operator-ID": operator_id}
+    return {"X-Raaga-Project-ID": project_id, "X-Raaga-Operator-ID": operator_id,
+            "X-Raaga-Operator-Roles": "raaga-admins"}
 
 
 def dataset_payload(tenant_id: str = "xogta", dataset_id: str = "finance.ledger"):

@@ -24,6 +24,12 @@ master:
 
   auth:
     mode: jwks
+    # The role or group whose holders may change settings: target
+    # environments, delegation grants, resource pools and business calendars.
+    # Empty means nobody may, and every settings change refuses — see
+    # docs/AUTHORIZATION.md. Read from the token's roles/groups claim under
+    # jwt and jwks, and from X-Raaga-Operator-Roles under header mode.
+    adminRole: ""
     secretName: raaga-master-oidc
     secretKey: hmac-secret
     issuer: https://identity.example.com/

@@ -254,7 +254,10 @@ def api_job(client, job_id: str) -> None:
     })
 
 
-HEADERS = {"X-Raaga-Project-ID": "finance", "X-Raaga-Operator-ID": "rajesh"}
+# Registering an environment is a settings change, so this operator holds the
+# administrator role as well as the write one.
+HEADERS = {"X-Raaga-Project-ID": "finance", "X-Raaga-Operator-ID": "rajesh",
+           "X-Raaga-Operator-Roles": "raaga-admins"}
 BASE_SCHEDULE = {
     "tenant_id": "xogta",
     "child_airflow_ref": "finance-child",

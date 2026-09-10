@@ -82,6 +82,8 @@ spec:
               value: {{ .Values.master.api.heartbeatStaleSeconds | quote }}
             - name: RAAGA_AUTH_MODE
               value: {{ .Values.master.auth.mode | quote }}
+            - name: RAAGA_ADMIN_ROLE
+              value: {{ dig "adminRole" "" .Values.master.auth | quote }}
             {{- if dig "console" "enabled" false .Values.master.api }}
             - name: RAAGA_CONSOLE_DIST
               value: /app/console-dist
