@@ -49,6 +49,7 @@ from raaga_core import (
 from raaga_kafka import TopicNames
 from raaga_master.dispatch_outbox import DispatchRecord, SQLiteDispatchOutbox
 from raaga_master.dataset_registry import SQLiteDatasetRegistry
+from raaga_master.project_registry import SQLiteProjectRegistry
 from raaga_master.evidence_store import SQLiteEvidenceStore
 from raaga_master.impact_analysis import ImpactAnalyzer
 from raaga_master.run_trends import SQLiteRunTrendStore
@@ -587,11 +588,27 @@ def _dataset_view(dataset: Dataset) -> DatasetView:
     return DatasetView(**asdict(dataset))
 
 
+# Every payload carrying a tenant is turned into a domain object by one of the
+# builders below, and each of them binds the tenant before doing so.
+#
+# The bind is here rather than in the nine endpoints that call them because a
+# tenth endpoint is the failure mode. A per-endpoint check is a list somebody
+# has to remember to add to, and forgetting is silent: the endpoint works, the
+# object is stored, and the tenant is a claim again. A builder cannot be
+# skipped — a route that wants a Dataset has to construct one — so the check
+# sits where the type system already forces callers to pass through.
+#
+# `projects` is a required argument on each for the same reason. A default
+# would let a new call site keep the old behaviour by omission, which is the
+# thing being fixed.
 def _dataset(
     payload: DatasetInput,
     project_id: str,
+    projects,
     created_at: Optional[datetime] = None,
+    bound_by: str = "",
 ) -> Dataset:
+    projects.bind(project_id, payload.tenant_id, bound_by)
     now = datetime.now(timezone.utc)
     return Dataset(
         **payload.model_dump(),
@@ -605,19 +622,28 @@ def _dataset_version(
     payload: DatasetVersionInput,
     project_id: str,
     dataset_id: str,
+    projects,
+    bound_by: str = "",
 ) -> DatasetVersion:
+    projects.bind(project_id, payload.tenant_id, bound_by)
     values = payload.model_dump()
     values["created_at"] = payload.created_at or datetime.now(timezone.utc)
     return DatasetVersion(**values, project_id=project_id, dataset_id=dataset_id)
 
 
-def _artifact(payload: ArtifactInput, project_id: str) -> ArtifactReference:
+def _artifact(
+    payload: ArtifactInput, project_id: str, projects, bound_by: str = ""
+) -> ArtifactReference:
+    projects.bind(project_id, payload.tenant_id, bound_by)
     values = payload.model_dump()
     values["created_at"] = payload.created_at or datetime.now(timezone.utc)
     return ArtifactReference(**values, project_id=project_id)
 
 
-def _evidence_event(payload: EvidenceEventInput, project_id: str) -> EvidenceEvent:
+def _evidence_event(
+    payload: EvidenceEventInput, project_id: str, projects, bound_by: str = ""
+) -> EvidenceEvent:
+    projects.bind(project_id, payload.tenant_id, bound_by)
     values = payload.model_dump()
     values["occurred_at"] = payload.occurred_at or datetime.now(timezone.utc)
     return EvidenceEvent(**values, project_id=project_id)
@@ -627,8 +653,11 @@ def _ocds_profile(
     payload: OcdsProfileInput,
     project_id: str,
     dataset_id: str,
+    projects,
     created_at: Optional[datetime] = None,
+    bound_by: str = "",
 ) -> OcdsPublicationProfile:
+    projects.bind(project_id, payload.tenant_id, bound_by)
     now = datetime.now(timezone.utc)
     return OcdsPublicationProfile(
         **payload.model_dump(),
@@ -761,8 +790,15 @@ def _scheduled_job(
     project_id: str,
     job_id: str,
     registry: EnvironmentRegistry,
+    projects,
     calendars: Optional[SQLiteCalendarStore] = None,
+    bound_by: str = "",
 ) -> ScheduledJob:
+    # The one that matters most. A ScheduledJob's tenant_id is what the
+    # dispatcher hands to TopicNames.work and TopicNames.control, so before
+    # this it was the field that chose which tenant's topic a project's work
+    # was published to.
+    projects.bind(project_id, payload.tenant_id, bound_by)
     trigger = payload.time_trigger
     if trigger and calendars:
         for calendar_id in (
@@ -876,6 +912,7 @@ def create_api(
     authenticator: Optional[object] = None,
     datasets: Optional[SQLiteDatasetRegistry] = None,
     evidence: Optional[SQLiteEvidenceStore] = None,
+    projects: Optional[SQLiteProjectRegistry] = None,
     reports: Optional[SQLiteReportStore] = None,
     workload_meter: Optional[SQLiteWorkloadMeter] = None,
     impact_analyzer: Optional[Any] = None,
@@ -899,6 +936,7 @@ def create_api(
     retention_metrics = retention_metrics or storage.retention_metrics()
     datasets = datasets or storage.datasets()
     evidence = evidence or storage.evidence()
+    projects = projects or storage.projects()
     impact_analyzer = impact_analyzer or ImpactAnalyzer(evidence, datasets)
     trend_store = trend_store or SQLiteRunTrendStore(
         Path(os.environ["RAAGA_TREND_DATABASE"])
@@ -1083,6 +1121,18 @@ def create_api(
         response.headers["X-Request-ID"] = request_id
         return response
 
+    def operator_id(request: Request) -> str:
+        """Who is making this request, for the project-tenant binding's record.
+
+        A project's tenant is fixed by the first request that names one, and
+        that request is not authenticated as belonging to any tenant — nothing
+        in a Principal says which one it speaks for. So the useful thing to
+        keep is who made the assertion, which is what this supplies.
+        """
+        principal = getattr(request.state, "principal", None)
+
+        return principal.subject if principal is not None else ""
+
     def authorize_project(
         request: Request,
         project_id: str,
@@ -1155,9 +1205,11 @@ def create_api(
     def create_artifact(
         payload: ArtifactInput,
         project_id: str = Depends(authorize_project),
+        bound_by: str = Depends(operator_id),
     ):
         try:
-            return ArtifactView(**asdict(evidence.register_artifact(_artifact(payload, project_id))))
+            return ArtifactView(**asdict(evidence.register_artifact(
+                _artifact(payload, project_id, projects, bound_by))))
         except ValueError as error:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 
@@ -1183,10 +1235,11 @@ def create_api(
     def create_evidence(
         payload: EvidenceEventInput,
         project_id: str = Depends(authorize_project),
+        bound_by: str = Depends(operator_id),
     ):
         try:
             event = evidence.append_event(
-                _evidence_event(payload, project_id),
+                _evidence_event(payload, project_id, projects, bound_by),
                 dataset_registry=datasets,
             )
             return EvidenceEventView(**asdict(event))
@@ -1258,9 +1311,11 @@ def create_api(
         dataset_id: str,
         payload: OcdsProfileInput,
         project_id: str = Depends(authorize_project),
+        bound_by: str = Depends(operator_id),
     ):
         try:
-            profile = _ocds_profile(payload, project_id, dataset_id)
+            profile = _ocds_profile(payload, project_id, dataset_id, projects,
+                                    bound_by=bound_by)
             validate_ocds_mapping_artifacts(profile)
             return OcdsProfileView(**asdict(datasets.register_ocds_profile(profile)))
         except KeyError as error:
@@ -1277,6 +1332,7 @@ def create_api(
         payload: OcdsProfileInput,
         expected_version: int = Query(ge=1),
         project_id: str = Depends(authorize_project),
+        bound_by: str = Depends(operator_id),
     ):
         try:
             current = datasets.get_ocds_profile(project_id, dataset_id)
@@ -1284,7 +1340,9 @@ def create_api(
                 payload,
                 project_id,
                 dataset_id,
+                projects,
                 created_at=current.created_at,
+                bound_by=bound_by,
             )
             validate_ocds_mapping_artifacts(profile)
             updated = datasets.update_ocds_profile(profile, expected_version)
@@ -1309,9 +1367,11 @@ def create_api(
     def create_dataset(
         payload: DatasetInput,
         project_id: str = Depends(authorize_project),
+        bound_by: str = Depends(operator_id),
     ):
         try:
-            return _dataset_view(datasets.register(_dataset(payload, project_id)))
+            return _dataset_view(datasets.register(
+                _dataset(payload, project_id, projects, bound_by=bound_by)))
         except ValueError as error:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 
@@ -1334,13 +1394,15 @@ def create_api(
         payload: DatasetInput,
         expected_version: int = Query(ge=1),
         project_id: str = Depends(authorize_project),
+        bound_by: str = Depends(operator_id),
     ):
         if payload.dataset_id != dataset_id:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="dataset ID mismatch")
         try:
             current = datasets.get(project_id, dataset_id)
             updated = datasets.update(
-                _dataset(payload, project_id, created_at=current.created_at),
+                _dataset(payload, project_id, projects,
+                         created_at=current.created_at, bound_by=bound_by),
                 expected_version,
             )
             return _dataset_view(updated)
@@ -1374,9 +1436,11 @@ def create_api(
         dataset_id: str,
         payload: DatasetVersionInput,
         project_id: str = Depends(authorize_project),
+        bound_by: str = Depends(operator_id),
     ):
         try:
-            version = datasets.record_version(_dataset_version(payload, project_id, dataset_id))
+            version = datasets.record_version(
+                _dataset_version(payload, project_id, dataset_id, projects, bound_by))
             return DatasetVersionView(**asdict(version))
         except KeyError as error:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
@@ -1679,9 +1743,11 @@ def create_api(
         job_id: str,
         payload: ScheduleInput,
         project_id: str = Depends(authorize_project),
+        bound_by: str = Depends(operator_id),
     ):
         try:
-            scheduled = _scheduled_job(payload, project_id, job_id, registry, calendars)
+            scheduled = _scheduled_job(payload, project_id, job_id, registry,
+                                       projects, calendars, bound_by)
             schedules.register(scheduled)
         except KeyError as error:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
@@ -1711,9 +1777,11 @@ def create_api(
         payload: ScheduleInput,
         expected_version: int = Query(ge=1),
         project_id: str = Depends(authorize_project),
+        bound_by: str = Depends(operator_id),
     ):
         try:
-            scheduled = _scheduled_job(payload, project_id, job_id, registry, calendars)
+            scheduled = _scheduled_job(payload, project_id, job_id, registry,
+                                       projects, calendars, bound_by)
             version = schedules.update(scheduled, expected_version)
         except KeyError as error:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error

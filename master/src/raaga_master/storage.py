@@ -9,6 +9,7 @@ from raaga_master.postgres_stores import (
     PostgresCalendarStore,
     PostgresConsumerRetryStore,
     PostgresDatasetRegistry,
+    PostgresProjectRegistry,
     PostgresEvidenceStore,
     PostgresDispatchLedger,
     PostgresDispatchOutbox,
@@ -96,6 +97,10 @@ class MasterStorageConfiguration:
     def schedules(self, registry):
         from raaga_master.schedule_store import SQLiteScheduleStore
         return self._store(PostgresScheduleStore, SQLiteScheduleStore, registry)
+
+    def projects(self):
+        from raaga_master.project_registry import SQLiteProjectRegistry
+        return self._store(PostgresProjectRegistry, SQLiteProjectRegistry)
 
     def datasets(self):
         from raaga_master.dataset_registry import SQLiteDatasetRegistry

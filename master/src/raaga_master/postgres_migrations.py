@@ -85,6 +85,17 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
         "CREATE INDEX IF NOT EXISTS idx_governance_openlineage_run ON governance_openlineage_events (project_id, run_id, event_time)",
         "CREATE INDEX IF NOT EXISTS idx_governance_openlineage_job ON governance_openlineage_events (project_id, job_namespace, job_name, event_time DESC)",
     ),
+    "projects": (
+        """
+        CREATE TABLE IF NOT EXISTS projects (
+            project_id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            bound_at TIMESTAMPTZ NOT NULL,
+            bound_by TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_projects_tenant ON projects (tenant_id)",
+    ),
     "dataset-registry": (
         """
         CREATE TABLE IF NOT EXISTS governed_datasets (

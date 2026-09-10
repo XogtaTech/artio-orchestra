@@ -65,23 +65,50 @@ every dispatch would satisfy "does not run foreign work" perfectly.
 The exposure is closed: an agent will not run another tenant's work, and no
 message can redirect an outcome.
 
-**What remains open, and is accepted for now.** The master still accepts any
-tenant a caller names, because it has nothing to check the name against.
-Closing that needs one of two design changes, both larger than this one:
+**The master side, since closed.** This ADR first recorded as accepted that
+the master would go on taking any tenant a caller named, because it had
+nothing to check the name against, and it offered two ways out: carry tenant
+in the `Principal`, or introduce a `Project` entity binding project to tenant.
+The second is now done — `raaga_master.project_registry` — and this section
+records what it does and does not achieve.
 
-- carry tenant in the `Principal` — a claim in the JWT and a header in the
-  header mode — and check it the way `authorize_project` checks projects; or
-- introduce a `Project` entity that binds project to tenant once, and refuse
-  any later assertion that disagrees, as `dataset_registry` already does for
-  datasets.
+A project's tenant is a row in `projects`, written by the first request that
+names one and unchanged after that. Every builder in the API — `_dataset`,
+`_dataset_version`, `_artifact`, `_evidence_event`, `_ocds_profile`,
+`_scheduled_job` — binds before constructing its domain object, and a request
+naming a different tenant is refused with 409. The binding is per project, so
+one master still serves many tenants.
 
-Until then the residual is that a caller may cause dispatches to be published
-to a topic named for a tenant that is not theirs. With the agent-side checks
-in place no agent of that tenant will act on them, so the consequence is
-unroutable traffic and dead letters rather than execution or disclosure. That
-is a nuisance, not a data-exposure path, which is why it is recorded here
-rather than fixed in haste.
+The check sits in the builders rather than in the nine endpoints that call
+them because a tenth endpoint is the failure mode: a per-endpoint list is one
+somebody has to remember to extend, and forgetting is silent — the endpoint
+works, the object is stored, and the tenant is a claim again. A route that
+wants a `Dataset` has to build one, so the check sits where the type system
+already forces callers through. `projects` is a required argument on each
+builder for the same reason, and `test_every_builder_binds` reads the builders
+out of the source so a new one is covered on the day it is written.
 
-The second bullet is the cheaper of the two and does not touch the identity
-model; it is the recommended next step if Raaga is deployed with more than one
-tenant on a bus.
+`bind` inserts with `ON CONFLICT DO NOTHING` and then reads, rather than
+reading and then inserting. Two requests naming different tenants for a
+project that does not exist yet can interleave; with the obvious ordering both
+find no row, both insert, and the tenant that ends up bound is whichever
+committed second — so a caller told they were refused may still have had their
+tenant recorded. There is a threaded test for this, because it is the property
+the class exists for and it must not depend on timing.
+
+**What this is, honestly.** Trust on first use. It closes the case this ADR
+was written about: a caller authorised for a project can no longer route that
+project's dispatches onto another tenant's topic, because the project already
+belongs to one. It does not authenticate the *first* assertion — whoever
+creates a project chooses its tenant, and only a tenant claim in the
+`Principal` fixes that. What the binding changes is that such a claim is now
+checkable: tenant is a stored property of a project, so comparing it to a
+token claim is a small change, where before there was nothing to compare
+against. `projects.bound_by` records who made the first assertion, which is
+the useful thing to keep while it remains unauthenticated.
+
+**Migration.** Existing deployments need nothing. The table is created
+idempotently on both backends (`projects` is a PostgreSQL schema component),
+and a project that predates it binds on its next request — which, since that
+request carries the tenant the project has always used, records the right
+answer.

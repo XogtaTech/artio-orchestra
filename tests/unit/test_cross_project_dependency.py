@@ -11,6 +11,7 @@ declaration is what an operator reasons with.
 import pytest
 
 from raaga_core import DependencyCondition, JobDependency
+from raaga_master.project_registry import SQLiteProjectRegistry
 from raaga_master import MasterScheduler
 
 
@@ -85,7 +86,8 @@ def test_validation_refuses_a_foreign_project_without_the_flag():
         ],
     )
     with pytest.raises(ValueError, match="not marked cross_project"):
-        _scheduled_job(payload, "finance", "downstream", registry=None)
+        _scheduled_job(payload, "finance", "downstream", registry=None,
+                       projects=SQLiteProjectRegistry())
 
 
 class _State:

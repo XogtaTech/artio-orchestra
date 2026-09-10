@@ -93,6 +93,7 @@ def test_current_component_migration_does_not_reissue_ddl() -> None:
 
 def test_postgres_migration_catalog_covers_process_owned_components() -> None:
     expected = {
+        "projects",
         "governance-evidence",
         "dataset-registry",
         "schedules",

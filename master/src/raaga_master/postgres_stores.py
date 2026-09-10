@@ -10,6 +10,7 @@ from raaga_master.heartbeats import SQLiteHeartbeatStore
 from raaga_master.notifications import SQLiteNotificationOutbox
 from raaga_master.postgres import PostgresConnection
 from raaga_master.postgres_migrations import migrate_postgres_component
+from raaga_master.project_registry import SQLiteProjectRegistry
 from raaga_master.retention import SQLiteRetentionMetrics
 from raaga_master.run_requests import SQLiteRunRequestStore
 from raaga_master.schedule_store import SQLiteScheduleStore
@@ -29,6 +30,11 @@ class PostgresScheduleStore(_PostgresStore, SQLiteScheduleStore):
     def __init__(self, registry, dsn: str) -> None:
         self._registry = registry
         self._initialize_postgres(dsn, "schedules")
+
+
+class PostgresProjectRegistry(_PostgresStore, SQLiteProjectRegistry):
+    def __init__(self, dsn: str) -> None:
+        self._initialize_postgres(dsn, "projects")
 
 
 class PostgresDatasetRegistry(_PostgresStore, SQLiteDatasetRegistry):
