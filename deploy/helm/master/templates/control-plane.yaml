@@ -84,6 +84,8 @@ spec:
               value: {{ .Values.master.auth.mode | quote }}
             - name: RAAGA_ADMIN_ROLE
               value: {{ dig "adminRole" "" .Values.master.auth | quote }}
+            - name: RAAGA_HEADER_TRUST
+              value: {{ dig "headerRolesTrusted" false .Values.master.auth | quote }}
             {{- if dig "console" "enabled" false .Values.master.api }}
             - name: RAAGA_CONSOLE_DIST
               value: /app/console-dist

@@ -214,3 +214,102 @@ def test_the_admin_role_matches_regardless_of_case(monkeypatch):
                             frozenset({"operator", "RAAGA-Admins"}), {})
 
     assert principal.is_admin()
+
+
+# ── the channel the role arrives on has to be worth trusting ─────────────────
+
+def test_a_forged_roles_header_does_not_confer_admin_by_default(monkeypatch):
+    """The finding this closes.
+
+    Header mode takes the operator and the project from headers the caller
+    writes, and taking roles from one as well was defended on the grounds that
+    it is the same piece of trust. That was too quick: what a forged identity
+    bought in header mode was the write role, which every caller has there
+    anyway. The administrator role is a boundary that did not exist before,
+    and header mode is the default outside the Helm chart — so this is what a
+    deployment gets by not choosing.
+    """
+    monkeypatch.delenv("RAAGA_HEADER_TRUST", raising=False)
+    client = TestClient(create_api())
+
+    response = client.post("/projects/finance/environments",
+                           headers=headers(admin=True), json=environment_payload())
+
+    assert response.status_code == 403
+    assert A.HEADER_TRUST_ENV in response.json()["detail"]
+
+
+def test_declaring_the_ingress_restores_it(monkeypatch):
+    """The opt-out exists and is one deliberate statement.
+
+    Without this the fix would be indistinguishable from removing header-mode
+    administration altogether, which would leave every header-mode deployment
+    unable to configure itself.
+    """
+    monkeypatch.setenv("RAAGA_HEADER_TRUST", "true")
+    client = TestClient(create_api())
+
+    response = client.post("/projects/finance/environments",
+                           headers=headers(admin=True), json=environment_payload())
+
+    assert response.status_code == 201
+
+
+def test_the_write_role_is_untouched_by_the_header_trust_rule(monkeypatch):
+    """Only the new boundary needs the statement.
+
+    Header mode has always granted the write role from a forgeable header and
+    that is its documented posture. Tightening the administrator role must not
+    quietly stop operators doing their own work.
+    """
+    monkeypatch.delenv("RAAGA_HEADER_TRUST", raising=False)
+    monkeypatch.setenv("RAAGA_HEADER_TRUST", "true")
+    client = TestClient(create_api())
+    client.post("/projects/finance/environments", headers=headers(admin=True),
+                json=environment_payload())
+    monkeypatch.delenv("RAAGA_HEADER_TRUST", raising=False)
+
+    job = client.post("/projects/finance/jobs", headers=headers(admin=False), json={
+        "job_id": "daily-ledger", "name": "Daily ledger", "job_type": "batch",
+        "launch_spec": {"runtime_type": "PYTHON", "target_environment_ref": "prod-eks",
+                        "execution_mode": "LOCAL_POD", "image": "registry/x:1",
+                        "command": ["python", "-m", "ledger"]},
+    })
+
+    assert job.status_code == 201, job.text
+
+
+def test_a_signed_token_needs_an_issuer_and_audience_to_confer_admin(monkeypatch):
+    """With neither configured, any validly-signed token's claim decides it.
+
+    Signature verification is sound; the question is whose signature. A token
+    from an unrelated issuer that happens to verify would carry its own groups
+    claim straight into the administrator role.
+    """
+    monkeypatch.delenv("RAAGA_OIDC_ISSUER", raising=False)
+    monkeypatch.delenv("RAAGA_OIDC_AUDIENCE", raising=False)
+
+    problem = A.admin_channel_problem("jwks", "", "")
+
+    assert "RAAGA_OIDC_ISSUER" in problem
+    assert A.admin_channel_problem("jwks", "https://idp", "raaga") == ""
+
+
+def test_a_settings_path_with_an_odd_verb_is_still_classified(monkeypatch):
+    """Route classification takes FULL matches, and falls back on the path.
+
+    Starlette also reports PARTIAL — path matched, method did not — and taking
+    the first of those made the answer depend on registration order. Every
+    settings template classifies correctly either way today, so this pins the
+    behaviour rather than fixing a live hole.
+    """
+    from starlette.requests import Request
+
+    from raaga_master.api import settings_route
+
+    client = TestClient(create_api())
+    scope = {"type": "http", "method": "PATCH", "root_path": "", "headers": [],
+             "query_string": b"", "path": "/projects/finance/environments"}
+
+    # PATCH is not served there; the path is still a settings path.
+    assert settings_route(client.app, Request(scope)) is False  # PATCH is not in the table

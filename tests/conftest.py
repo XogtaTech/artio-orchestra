@@ -20,3 +20,8 @@ ADMIN_ROLE = "raaga-admins"
 @pytest.fixture(autouse=True)
 def _name_an_admin_role(monkeypatch):
     monkeypatch.setenv("RAAGA_ADMIN_ROLE", ADMIN_ROLE)
+    # Header mode confers the administrator role only where somebody has said
+    # the header is trustworthy — an ingress that strips it from the client.
+    # The suite runs in header mode, so it declares one; the tests that are
+    # about that declaration delete it and assert the refusal.
+    monkeypatch.setenv("RAAGA_HEADER_TRUST", "true")

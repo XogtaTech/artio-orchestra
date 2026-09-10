@@ -18,11 +18,65 @@ class AuthenticationError(ValueError):
 
 
 ADMIN_ROLE_ENV = "RAAGA_ADMIN_ROLE"
+HEADER_TRUST_ENV = "RAAGA_HEADER_TRUST"
 
 
 def admin_role() -> str:
     """The role or group whose holders may change settings."""
     return os.environ.get(ADMIN_ROLE_ENV, "").strip()
+
+
+def header_roles_trusted() -> bool:
+    """Whether X-Raaga-Operator-Roles may confer the administrator role.
+
+    Header mode takes the operator and the project from headers the caller
+    writes, and taking roles from one as well was defended here on the grounds
+    that it is the same piece of trust. That was too quick.
+
+    Identity in header mode is already forgeable, and what it bought a forger
+    was the write role — which every caller has in that mode anyway. The
+    administrator role is different: it is a boundary that did not exist
+    before, and putting it on the same spoofable channel means a caller who
+    can reach the port sets one header and repoints a production cluster.
+    Header mode is also the default outside the Helm chart, so this is what a
+    deployment gets by not choosing.
+
+    So the header confers the administrator role only where somebody has said
+    the header is trustworthy — meaning an ingress that strips it from the
+    client and sets it from an authenticated identity. The write role is
+    unaffected; only the new boundary needs the statement.
+    """
+    return os.environ.get(HEADER_TRUST_ENV, "").strip().lower() == "true"
+
+
+def admin_channel_problem(auth_mode: str, issuer: str = "", audience: str = "") -> str:
+    """Why the administrator role cannot be granted, or "" when it can.
+
+    An administrator role is only as good as the channel that carries it, and
+    each mode has a condition that makes its channel mean something. Refusing
+    with the condition named is the same shape as every other refusal here:
+    the strict reading costs a line of configuration, the lax one costs a
+    production cluster.
+    """
+    if not admin_role():
+        return "no administrator role is configured. Set {}".format(ADMIN_ROLE_ENV)
+    if auth_mode == "header" and not header_roles_trusted():
+        return (
+            "roles arrive in a header the caller writes, so the administrator "
+            "role is not granted from one. Put an ingress in front that strips "
+            "X-Raaga-Operator-Roles from the client and sets it from an "
+            "authenticated identity, then set {}=true — or use "
+            "RAAGA_AUTH_MODE=jwt/jwks, where roles come from a signed token"
+            .format(HEADER_TRUST_ENV)
+        )
+    if auth_mode in ("jwt", "jwks") and not (issuer and audience):
+        return (
+            "the administrator role is taken from a token claim, and with no "
+            "issuer or audience configured any validly-signed token decides "
+            "it. Set RAAGA_OIDC_ISSUER and RAAGA_OIDC_AUDIENCE"
+        )
+
+    return ""
 
 
 @dataclass(frozen=True)

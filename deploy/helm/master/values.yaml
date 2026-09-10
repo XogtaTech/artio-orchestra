@@ -30,6 +30,12 @@ master:
     # docs/AUTHORIZATION.md. Read from the token's roles/groups claim under
     # jwt and jwks, and from X-Raaga-Operator-Roles under header mode.
     adminRole: ""
+    # Required for the administrator role under mode: header, and it is an
+    # assertion about your ingress: that it strips X-Raaga-Operator-Roles from
+    # the client and sets it from an authenticated identity. Without an
+    # ingress that does that, leave this false and use jwt or jwks — the
+    # header is written by whoever is calling.
+    headerRolesTrusted: false
     secretName: raaga-master-oidc
     secretKey: hmac-secret
     issuer: https://identity.example.com/

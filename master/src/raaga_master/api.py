@@ -71,7 +71,7 @@ from raaga_master.scheduler import EventTrigger, ResourceRequirement, ScheduledJ
 from raaga_master.retention import SQLiteRetentionMetrics
 from raaga_master.reporting import ReportDefinition, SQLiteReportStore, render_report
 from raaga_master.metering import METER_NAME, SQLiteWorkloadMeter
-from raaga_master.auth import ADMIN_ROLE_ENV, admin_role, AuthenticationError, HmacJwtAuthenticator, JwksJwtAuthenticator, Principal
+from raaga_master.auth import admin_channel_problem, admin_role, AuthenticationError, HmacJwtAuthenticator, JwksJwtAuthenticator, Principal
 
 
 LOGGER = logging.getLogger("raaga.master.api")
@@ -957,13 +957,30 @@ def settings_route(application, request: Request) -> bool:
     router which route matches is what turns one into the other, and matching
     templates is what lets a test assert the table describes the application.
     """
+    # FULL matches only. Starlette also reports PARTIAL — the path matched and
+    # the method did not — and taking the first of those meant the answer came
+    # from whichever route happened to be registered first rather than from
+    # the one that will actually serve the request. Every settings template
+    # classifies correctly either way today, so this is not a live hole; it is
+    # a classification that depends on registration order, which is not a
+    # property anybody would notice changing.
+    partial = None
     for route in application.routes:
         matches = getattr(route, "matches", None)
-        if matches is None:
+        if matches is None or not getattr(route, "path", None):
             continue
         match, _ = matches(request.scope)
-        if match.name != "NONE" and getattr(route, "path", None):
+        if match.name == "FULL":
             return (request.method.upper(), route.path) in SETTINGS_ROUTES
+        if match.name == "PARTIAL" and partial is None:
+            partial = route.path
+
+    # No route serves this method on that path: a 405 the router is about to
+    # produce. Classify on the path anyway rather than defaulting to "not a
+    # setting", so a settings path cannot be probed with an odd verb to learn
+    # whether it exists.
+    if partial is not None:
+        return (request.method.upper(), partial) in SETTINGS_ROUTES
 
     return False
 
@@ -1024,6 +1041,17 @@ def create_api(
     )
     codec = codec or ContractCodec(repository_root)
     selected_auth_mode = (auth_mode or os.environ.get("RAAGA_AUTH_MODE", "header")).lower()
+    _admin_problem = admin_channel_problem(
+        selected_auth_mode,
+        os.environ.get("RAAGA_OIDC_ISSUER", ""),
+        os.environ.get("RAAGA_OIDC_AUDIENCE", ""),
+    )
+    if _admin_problem:
+        # Once, loudly, at startup rather than only on the request that is
+        # refused: a deployment where nobody can change settings is confusing
+        # from the caller's side and the cause is one environment variable.
+        LOGGER.warning("settings changes are refused on this deployment: %s",
+                       _admin_problem)
     if selected_auth_mode not in {"header", "jwt", "jwks"}:
         raise ValueError("RAAGA_AUTH_MODE must be header, jwt, or jwks")
     if selected_auth_mode == "jwt":
@@ -1167,22 +1195,30 @@ def create_api(
                 status_code=status.HTTP_403_FORBIDDEN if operator_id else status.HTTP_401_UNAUTHORIZED,
                 content={"detail": "authenticated operator with write role is required"},
             )
-        elif settings_route(application, request) and not principal.is_admin():
+        elif settings_route(application, request) and (
+            admin_channel_problem(
+                selected_auth_mode,
+                os.environ.get("RAAGA_OIDC_ISSUER", ""),
+                os.environ.get("RAAGA_OIDC_AUDIENCE", ""),
+            ) or not principal.is_admin()
+        ):
             # Checked here, with the write role, because this is the one place
             # every mutation already passes through — and because a request
             # refused for role still belongs in the audit line below. An
             # operator who tried to repoint a production environment is
             # something the audit trail should carry, not something that
             # vanishes because it did not succeed.
-            wanted = admin_role()
+            problem = admin_channel_problem(
+                selected_auth_mode,
+                os.environ.get("RAAGA_OIDC_ISSUER", ""),
+                os.environ.get("RAAGA_OIDC_AUDIENCE", ""),
+            )
             response = JSONResponse(
                 status_code=status.HTTP_403_FORBIDDEN,
                 content={"detail": (
-                    "changing settings requires the {!r} role".format(wanted)
-                    if wanted else
-                    "changing settings requires the administrator role, and none "
-                    "is configured on this deployment. Set {} and restart".format(
-                        ADMIN_ROLE_ENV)
+                    "changing settings requires the {!r} role".format(admin_role())
+                    if not problem else
+                    "changing settings is not available on this deployment: " + problem
                 )},
             )
         else:

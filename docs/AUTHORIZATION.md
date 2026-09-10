@@ -65,11 +65,31 @@ claim to name its administrators. Matching is case-insensitive.
 `operator` is always present, so the write role behaves exactly as it did
 before this header existed; the administrator role has to be named.
 
-This is not a new piece of trust — header mode already takes the operator and
-the project from headers the caller writes, and is documented as being for a
-network where something in front has established who is calling. A deployment
-that wants roles it can verify uses `jwt` or `jwks`, where they arrive in a
-signed token.
+**And named twice.** The header confers the administrator role only where the
+deployment has also set:
+
+    RAAGA_HEADER_TRUST=true
+
+meaning an ingress in front strips `X-Raaga-Operator-Roles` from the client
+and sets it from an authenticated identity. Without it, header mode grants the
+write role as it always has and refuses every settings change, naming the
+variable.
+
+The first version of this argued that taking roles from a header was not a new
+piece of trust, because header mode already takes the operator and the project
+from headers the caller writes. That was too quick. What a forged identity
+bought in header mode was the write role — which every caller has in that mode
+anyway. The administrator role is a boundary that did not exist before, and
+`header` is the default outside the Helm chart, so putting it on the same
+spoofable channel meant a deployment that never chose an auth mode handed full
+settings authority to anyone who could reach the port and set one header.
+
+A deployment that wants roles it can verify uses `jwt` or `jwks`, where they
+arrive in a signed token — and where the administrator role additionally
+requires `RAAGA_OIDC_ISSUER` and `RAAGA_OIDC_AUDIENCE` to be set. Signature
+verification is sound either way; the question those two answer is *whose*
+signature, and without them any validly-signed token's `groups` claim decides
+who administers this installation.
 
 ## Where it is enforced
 
