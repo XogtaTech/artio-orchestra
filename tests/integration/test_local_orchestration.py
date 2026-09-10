@@ -68,7 +68,7 @@ def test_local_job_dispatches_executes_and_releases_downstream_signal() -> None:
 
     dispatcher = Dispatcher(registry, bus, codec)
     resolved = dispatcher.dispatch(work_request())
-    reporter = OutcomeReporter("finance-agent-a", bus, codec)
+    reporter = OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta")
     agent = WorkConsumer(
         agent_id="finance-agent-a",
         tenant_id="xogta",
@@ -112,7 +112,7 @@ def test_agent_quarantines_malformed_work_without_running_driver() -> None:
 
     agent = WorkConsumer(
         "finance-agent-a", "xogta", "finance", bus, codec,
-        LocalCommandDriver(must_not_run), OutcomeReporter("finance-agent-a", bus, codec),
+        LocalCommandDriver(must_not_run), OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),
     )
 
     assert agent.process_once() is None
@@ -144,7 +144,7 @@ def test_agent_quarantines_work_after_retry_budget_is_exhausted() -> None:
     )
     agent = WorkConsumer(
         "finance-agent-a", "xogta", "finance", bus, codec,
-        LocalCommandDriver(fail_job), OutcomeReporter("finance-agent-a", bus, codec),
+        LocalCommandDriver(fail_job), OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),
         retry_coordinator=retries,
     )
 

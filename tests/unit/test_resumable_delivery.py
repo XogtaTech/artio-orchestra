@@ -168,7 +168,7 @@ def build(bus, driver) -> WorkConsumer:
         bus,
         codec,
         LocalCommandDriver(),
-        OutcomeReporter("finance-agent-a", bus, codec),
+        OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),
         driver_registry=registry,
     )
 
@@ -239,7 +239,7 @@ def test_spot_preemption_checkpoints_and_falls_back_without_acknowledging_early(
         bus,
         codec,
         LocalCommandDriver(),
-        OutcomeReporter("finance-agent-a", bus, codec),
+        OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),
         driver_registry=registry,
         execution_store=store,
         local_resources=LocalResourceManager({"spot": 1, "on-demand": 1}),
@@ -312,7 +312,7 @@ def test_preempted_dispatch_resumes_on_fallback_after_consumer_restart(tmp_path)
     first_store = SQLiteExecutionStore(database)
     first = WorkConsumer(
         "finance-agent-a", "xogta", "finance", bus, codec, LocalCommandDriver(),
-        OutcomeReporter("finance-agent-a", bus, codec),
+        OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),
         driver_registry=first_registry,
         execution_store=first_store,
         local_resources=LocalResourceManager({"spot": 1, "on-demand": 1}),
@@ -327,7 +327,7 @@ def test_preempted_dispatch_resumes_on_fallback_after_consumer_restart(tmp_path)
     reopened = SQLiteExecutionStore(database)
     restarted = WorkConsumer(
         "finance-agent-a", "xogta", "finance", bus, codec, LocalCommandDriver(),
-        OutcomeReporter("finance-agent-a", bus, codec),
+        OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),
         driver_registry=resumed_registry,
         execution_store=reopened,
         local_resources=LocalResourceManager({"spot": 1, "on-demand": 1}),

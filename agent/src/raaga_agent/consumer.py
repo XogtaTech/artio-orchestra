@@ -77,6 +77,7 @@ class WorkConsumer:
         retry_coordinator: Optional[ConsumerRetryCoordinator] = None,
     ) -> None:
         self._agent_id = agent_id
+        self._tenant_id = tenant_id
         self._topic = TopicNames.work(tenant_id, project_id)
         self._consumer_group = "raaga-agent-{}".format(agent_id)
         self._bus = bus
@@ -523,6 +524,32 @@ class WorkConsumer:
         return outcome
 
     def _validate_target(self, work: WorkDispatch) -> None:
+        """Check that this dispatch is ours to run, on all three counts.
+
+        The tenant check is here because the topic name is not a sufficient
+        answer on its own. Tenant is the outermost isolation boundary in
+        Raaga — every topic begins with it, and two customers sharing a bus
+        are kept apart by nothing else — yet no tenant id is ever
+        authenticated: a ``Principal`` carries a subject, projects and roles,
+        and the tenant travels as an ordinary field written by whoever
+        composed the message.
+
+        So a dispatch arriving here has satisfied the topic name and nothing
+        more, and the two checks that existed — the record key against the
+        project, the target against this agent id — both pass for a message
+        that names a foreign tenant. Running it would start a job with this
+        agent's credentials, inside this agent's network, on another
+        customer's say-so.
+
+        ``CancellationConsumer`` has always made this check. It was missing
+        on the one path that does not stop a job but starts one.
+        """
+        if work.envelope.tenant_id != self._tenant_id:
+            raise ValueError(
+                "dispatch belongs to tenant {!r}, not {!r}".format(
+                    work.envelope.tenant_id, self._tenant_id
+                )
+            )
         if work.envelope.target != self._agent_id:
             raise ValueError(
                 "work targets {}, not {}".format(work.envelope.target, self._agent_id)

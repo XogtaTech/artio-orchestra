@@ -186,6 +186,7 @@ def test_reporter_places_collected_bundle_in_final_outcome(tmp_path) -> None:
         bus,
         codec,
         governance=GovernanceEvidenceCollector(signer=SIGNER),
+        tenant_id="xogta",
     )
 
     outcome = reporter.final(

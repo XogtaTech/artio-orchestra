@@ -158,7 +158,7 @@ def test_consumer_revokes_and_deletes_vault_credentials(
         bus=bus,
         codec=codec,
         driver=LocalCommandDriver(run_job),
-        reporter=OutcomeReporter("finance-agent-a", bus, codec),
+        reporter=OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),
         credential_sessions=VaultFileCredentialSessionFactory(
             resolver, root=tmp_path
         ),
@@ -212,7 +212,7 @@ def test_consumer_retains_vault_session_across_resumable_polls(tmp_path) -> None
         bus=bus,
         codec=codec,
         driver=LocalCommandDriver(),
-        reporter=OutcomeReporter("finance-agent-a", bus, codec),
+        reporter=OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),
         driver_registry=registry,
         credential_sessions=VaultFileCredentialSessionFactory(
             resolver, root=tmp_path

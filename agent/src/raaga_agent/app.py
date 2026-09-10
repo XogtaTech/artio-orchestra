@@ -266,6 +266,7 @@ class AgentApplication:
                     uri_publisher=governance_uri_publisher,
                     signer=governance_signer,
                 ),
+                tenant_id=settings.tenant_id,
             )
             consumer = WorkConsumer(
                 agent_id=settings.agent_id,

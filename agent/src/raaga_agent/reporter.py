@@ -19,14 +19,34 @@ from raaga_agent.governance import GovernanceEvidenceCollector
 
 
 class OutcomeReporter:
+    """Publishes an agent's outcomes onto its own tenant's topic.
+
+    ``tenant_id`` is the tenant this agent belongs to, and it is required
+    rather than defaulted on purpose: every outcome topic is addressed by
+    tenant, so a default would be a silent choice of blast radius made by
+    whoever forgot the argument.
+
+    It is also the reason the destination is *not* taken from the message
+    being reported on. An outcome carries the job's error text, outputs,
+    metrics and dataset references, and addressing it as
+    ``TopicNames.outcomes(work.envelope.tenant_id)`` let a field written by
+    the message's author decide which tenant received all of that. The
+    agent's own tenant is the one fact here that no message can influence.
+    """
+
     def __init__(
         self,
         agent_id: str,
         bus: MessageBus,
         codec: ContractCodec,
         governance: Optional[GovernanceEvidenceCollector] = None,
+        *,
+        tenant_id: str,
     ) -> None:
+        if not tenant_id:
+            raise ValueError("an outcome reporter must know its own tenant")
         self._agent_id = agent_id
+        self._tenant_id = tenant_id
         self._bus = bus
         self._codec = codec
         self._governance = governance or GovernanceEvidenceCollector()
@@ -101,7 +121,7 @@ class OutcomeReporter:
                 source=self._agent_id,
                 target="master.outcome-consumer",
                 project_id=command.project_id,
-                tenant_id=command.tenant_id,
+                tenant_id=self._tenant_id,
             ),
             job_id=command.job_id,
             run_id=command.run_id,
@@ -112,7 +132,7 @@ class OutcomeReporter:
             error=command.reason,
         )
         self._bus.publish(
-            TopicNames.outcomes(command.tenant_id),
+            TopicNames.outcomes(self._tenant_id),
             command.project_id,
             self._codec.encode(outcome),
         )
@@ -140,7 +160,7 @@ class OutcomeReporter:
                 source=self._agent_id,
                 target="master.outcome-consumer",
                 project_id=work.envelope.project_id,
-                tenant_id=work.envelope.tenant_id,
+                tenant_id=self._tenant_id,
                 extra_attributes=result.extra_attributes if result else b"",
             ),
             job_id=work.job_id,
@@ -162,7 +182,7 @@ class OutcomeReporter:
             downstream_signals=result.downstream_signals if result else [],
         )
         self._bus.publish(
-            TopicNames.outcomes(work.envelope.tenant_id),
+            TopicNames.outcomes(self._tenant_id),
             work.envelope.project_id,
             self._codec.encode(outcome),
         )

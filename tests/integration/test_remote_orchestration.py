@@ -72,7 +72,7 @@ def test_remote_work_resumes_without_resubmission_and_acknowledges_on_completion
     remote = ManagedServiceDriver({RuntimeType.DATABRICKS: client})
     drivers = DriverRegistry()
     drivers.register(remote.runtime_types, remote)
-    reporter = OutcomeReporter("finance-agent-a", bus, codec)
+    reporter = OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta")
     agent = WorkConsumer(
         agent_id="finance-agent-a",
         tenant_id="xogta",
@@ -119,7 +119,7 @@ def test_completed_remote_work_is_acknowledged_after_agent_restart(tmp_path) -> 
         bus=bus,
         codec=codec,
         driver=LocalCommandDriver(),
-        reporter=OutcomeReporter("finance-agent-a", bus, codec),
+        reporter=OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),
         execution_store=store,
     )
 
@@ -146,7 +146,7 @@ def test_agent_restart_restores_run_and_remote_handle_without_resubmission(tmp_p
         bus=bus,
         codec=codec,
         driver=LocalCommandDriver(),
-        reporter=OutcomeReporter("finance-agent-a", bus, codec),
+        reporter=OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),
         driver_registry=first_drivers,
         execution_store=first_store,
     )
@@ -168,7 +168,7 @@ def test_agent_restart_restores_run_and_remote_handle_without_resubmission(tmp_p
         bus=bus,
         codec=codec,
         driver=LocalCommandDriver(),
-        reporter=OutcomeReporter("finance-agent-a", bus, codec),
+        reporter=OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),
         driver_registry=second_drivers,
         execution_store=second_store,
     )

@@ -77,7 +77,7 @@ def test_cancellation_uses_persisted_handle_and_reports_terminal_outcome() -> No
     drivers.register(driver.runtime_types, driver)
     worker = WorkConsumer(
         "finance-agent-a", "xogta", "finance", bus, codec,
-        LocalCommandDriver(), OutcomeReporter("finance-agent-a", bus, codec),
+        LocalCommandDriver(), OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),
         driver_registry=drivers, execution_store=store,
     )
     consumer = CancellationConsumer(
@@ -113,7 +113,7 @@ def test_cancellation_after_natural_completion_preserves_terminal_outcome() -> N
     drivers.register(driver.runtime_types, driver)
     worker = WorkConsumer(
         "finance-agent-a", "xogta", "finance", bus, codec,
-        LocalCommandDriver(), OutcomeReporter("finance-agent-a", bus, codec),
+        LocalCommandDriver(), OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),
         driver_registry=drivers, execution_store=store,
     )
     consumer = CancellationConsumer(
