@@ -38,6 +38,18 @@ spec:
     - to:
         - ipBlock:
             cidr: {{ .cidr | quote }}
+            # Link-local is excluded from every rule, whatever CIDR it names.
+            # 169.254.169.254 is the cloud metadata endpoint, and a workload
+            # that reaches it can usually assume the node's instance role —
+            # which turns "ran code in a pod" into "holds credentials for the
+            # account". An operator writing 0.0.0.0/0 here, or any CIDR wide
+            # enough to contain it, should not be handing that out by
+            # accident.
+            except:
+              - 169.254.0.0/16
+              {{- range .except | default list }}
+              - {{ . | quote }}
+              {{- end }}
       ports:
         - protocol: {{ .protocol }}
           port: {{ .port }}
