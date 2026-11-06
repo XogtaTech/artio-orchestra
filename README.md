@@ -4,9 +4,13 @@ Controlled multi-Airflow central orchestration engine — orchestration without 
 
 ## Licensing
 
-Raaga is proprietary software and is not distributed under an open-source
-license. All rights are reserved by XogtaTech. See [LICENSE](LICENSE) for the
-current terms. Third-party dependencies retain their respective licenses.
+Raaga is source-available under the **Business Source License 1.1**
+([LICENSE](LICENSE)), converting to Apache-2.0 on 2030-08-31. Production use
+is free for an organization that, with its affiliates, has fewer than 50
+employees and less than US$50 million in annual revenue; any other production
+deployment needs a commercial licence from Xogta Technologies Limited.
+Development, testing and evaluation are free for everyone. Third-party
+dependencies retain their respective licenses.
 
 ## Shape
 - **master/** — on-prem trusted control plane: authoring UI backend, global scheduler, dispatcher, registry, outcome consumer.
