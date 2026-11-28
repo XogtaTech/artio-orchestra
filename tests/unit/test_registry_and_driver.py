@@ -5,13 +5,13 @@ import time
 
 import pytest
 
-from raaga_agent import (
+from artio_orchestra_agent import (
     DriverResult,
     GenericDagInterpreter,
     InterruptibleLocalCommandDriver,
     LocalCommandDriver,
 )
-from raaga_core import (
+from artio_orchestra_core import (
     Envelope,
     ExecutionMode,
     LaunchSpec,
@@ -21,7 +21,7 @@ from raaga_core import (
     TriggerType,
     WorkDispatch,
 )
-from raaga_master import EnvironmentKind, EnvironmentRegistry, TargetEnvironment
+from artio_orchestra_master import EnvironmentKind, EnvironmentRegistry, TargetEnvironment
 
 
 NOW = datetime(2026, 7, 28, tzinfo=timezone.utc)
@@ -76,13 +76,13 @@ def test_local_driver_cleans_governance_spool_when_launch_fails(tmp_path) -> Non
     plan = GenericDagInterpreter().interpret(work_dispatch())
     plan = plan.__class__(**{
         **plan.__dict__,
-        "extra_attributes": b'{"raaga_governance":{"dataset_id":"finance.daily-ledger","identity_audit_handle":"irsa:finance-runner","component_version":"2.4.0","container_image_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","definition_version":"ledger-v7"}}',
+        "extra_attributes": b'{"artio_orchestra_governance":{"dataset_id":"finance.daily-ledger","identity_audit_handle":"irsa:finance-runner","component_version":"2.4.0","container_image_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","definition_version":"ledger-v7"}}',
     })
 
     def failing_runner(command, environment, timeout, extra_attributes):
         raise RuntimeError("launch failed")
 
-    from raaga_agent.governance import GovernanceHandoffManager
+    from artio_orchestra_agent.governance import GovernanceHandoffManager
 
     driver = LocalCommandDriver(
         failing_runner,
@@ -121,7 +121,7 @@ def test_local_driver_bounds_captured_output() -> None:
 
     assert result.exit_code == 0
     stdout = result.outputs["stdout"]
-    assert len(stdout) <= 1_048_576 + len("\n...[raaga: output truncated at 1048576 bytes]") + 1
+    assert len(stdout) <= 1_048_576 + len("\n...[artio-orchestra: output truncated at 1048576 bytes]") + 1
     assert stdout.endswith("output truncated at 1048576 bytes]")
     assert result.error == "e" * 64 + "\n"
 

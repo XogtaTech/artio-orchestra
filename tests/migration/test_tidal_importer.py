@@ -3,15 +3,15 @@ from datetime import datetime, time, timezone
 
 import pytest
 
-from raaga_core import ActionEvent, ActionType, DependencyCondition, DependencyLogic, RuntimeType
-from raaga_migration.tidal import (
+from artio_orchestra_core import ActionEvent, ActionType, DependencyCondition, DependencyLogic, RuntimeType
+from artio_orchestra_migration.tidal import (
     TidalEnvironmentBinding,
     TidalImportContext,
     import_tidal_json,
     import_tidal_xml,
 )
-from raaga_master.registry import EnvironmentKind, EnvironmentRegistry, TargetEnvironment
-from raaga_master.schedule_store import SQLiteScheduleStore
+from artio_orchestra_master.registry import EnvironmentKind, EnvironmentRegistry, TargetEnvironment
+from artio_orchestra_master.schedule_store import SQLiteScheduleStore
 
 
 def context() -> TidalImportContext:

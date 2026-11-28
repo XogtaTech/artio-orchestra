@@ -2,8 +2,8 @@ from dataclasses import replace
 
 import pytest
 
-from raaga_core import ActionType, OutcomeStatus
-from raaga_master.recovery_policy import RecoveryPolicy
+from artio_orchestra_core import ActionType, OutcomeStatus
+from artio_orchestra_master.recovery_policy import RecoveryPolicy
 
 from test_actions import outcome
 

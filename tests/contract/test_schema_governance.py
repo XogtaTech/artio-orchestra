@@ -25,17 +25,17 @@ def test_schemas_compile_together_with_envelope_references() -> None:
     parse_schema(load("schemas/governance/evidence_event.avsc"), named_schemas=named_schemas)
     parse_schema(load("schemas/governance/ocds_profile.avsc"), named_schemas=named_schemas)
 
-    assert "com.xogtatech.raaga.v1.Envelope" in named_schemas
-    assert "com.xogtatech.raaga.v1.WorkDispatch" in named_schemas
-    assert "com.xogtatech.raaga.v1.Outcome" in named_schemas
-    assert "com.xogtatech.raaga.v1.ChildHeartbeat" in named_schemas
-    assert "com.xogtatech.raaga.v1.CancelExecution" in named_schemas
-    assert "com.xogtatech.raaga.v1.DeadLetter" in named_schemas
-    assert "com.xogtatech.raaga.governance.v1.Dataset" in named_schemas
-    assert "com.xogtatech.raaga.governance.v1.DatasetVersion" in named_schemas
-    assert "com.xogtatech.raaga.governance.v1.ArtifactReference" in named_schemas
-    assert "com.xogtatech.raaga.governance.v1.EvidenceEvent" in named_schemas
-    assert "com.xogtatech.raaga.governance.v1.OcdsPublicationProfile" in named_schemas
+    assert "com.xogtatech.artio.orchestra.v1.Envelope" in named_schemas
+    assert "com.xogtatech.artio.orchestra.v1.WorkDispatch" in named_schemas
+    assert "com.xogtatech.artio.orchestra.v1.Outcome" in named_schemas
+    assert "com.xogtatech.artio.orchestra.v1.ChildHeartbeat" in named_schemas
+    assert "com.xogtatech.artio.orchestra.v1.CancelExecution" in named_schemas
+    assert "com.xogtatech.artio.orchestra.v1.DeadLetter" in named_schemas
+    assert "com.xogtatech.artio.orchestra.governance.v1.Dataset" in named_schemas
+    assert "com.xogtatech.artio.orchestra.governance.v1.DatasetVersion" in named_schemas
+    assert "com.xogtatech.artio.orchestra.governance.v1.ArtifactReference" in named_schemas
+    assert "com.xogtatech.artio.orchestra.governance.v1.EvidenceEvent" in named_schemas
+    assert "com.xogtatech.artio.orchestra.governance.v1.OcdsPublicationProfile" in named_schemas
 
 
 def test_registry_requires_full_transitive_compatibility() -> None:

@@ -1,7 +1,7 @@
 # schemas/heartbeat — Child Airflow liveness
 
 `ChildHeartbeat` reports typed execution-plane metadata from each Child to the
-Master over `raaga.{tenant}.child-heartbeats`. The project ID remains the Kafka
+Master over `artio-orchestra.{tenant}.child-heartbeats`. The project ID remains the Kafka
 record key and must match the standard envelope.
 
 The payload contains the Child reference, Airflow version, executor, triggerer

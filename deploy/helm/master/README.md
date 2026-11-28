@@ -27,7 +27,7 @@ storage class, or existing claim. PostgreSQL mode uses the PostgreSQL chart or
 managed-service backup policy instead.
 
 Set `master.notifications.secretName` and `secretKey` to a Secret entry containing
-the `RAAGA_NOTIFICATION_WEBHOOKS` JSON channel-to-URL object. The value is exposed
+the `ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS` JSON channel-to-URL object. The value is exposed
 only to the delivery container. Poll, retry, lease, batch, and HTTP timeout values
 are independently constrained by the chart schema.
 
@@ -35,7 +35,7 @@ Include an `"sla"` channel in that object — SLA deadline breaches enqueue thei
 notifications on that channel, and without a route they queue undelivered:
 
 ```json
-{"sla": "https://hooks.example.test/raaga-sla", "ops": "https://hooks.example.test/raaga-ops"}
+{"sla": "https://hooks.example.test/artio-orchestra-sla", "ops": "https://hooks.example.test/artio-orchestra-ops"}
 ```
 
 The Kafka Secret contract matches the Agent chart. The values schema rejects
@@ -61,7 +61,7 @@ hooks do not place cloud credentials or application secrets in chart values.
 
 ## Network isolation
 
-`master.networkPolicy.ingressEnabled` defaults to true. Raaga Master pods deny
+`master.networkPolicy.ingressEnabled` defaults to true. Artio Orchestra Master pods deny
 all ingress, then the control pod admits API traffic on its configured port from
 same-namespace pods. Set `apiIngressNamespaceSelector` to admit a labeled
 ingress-controller or operator namespace; background workers remain ingress-dark.
@@ -80,6 +80,6 @@ Master API pod at `/`, with runtime configuration from `/ui-config.js`. The
 bus label follows the transport (`Kafka` or `PostgreSQL`). Authentication
 follows `master.auth.mode`: `header` works immediately; `jwks`/`jwt`
 deployments must inject a session token into the page
-(`window.__RAAGA_API_TOKEN__`) through their identity proxy — until the
+(`window.__ARTIO_ORCHESTRA_API_TOKEN__`) through their identity proxy — until the
 browser OIDC flow ships, the console shows an explicit authentication banner
 instead of failing with opaque 401s.

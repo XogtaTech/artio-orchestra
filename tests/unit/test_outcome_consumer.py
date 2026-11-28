@@ -4,8 +4,8 @@ from uuid import uuid4
 
 import pytest
 
-from raaga_core import ContractCodec, Envelope, MessageType, Outcome, OutcomeStatus
-from raaga_kafka import (
+from artio_orchestra_core import ContractCodec, Envelope, MessageType, Outcome, OutcomeStatus
+from artio_orchestra_kafka import (
     BusRecord,
     ConsumerRetryCoordinator,
     ConsumerRetrySettings,
@@ -13,8 +13,8 @@ from raaga_kafka import (
     SQLiteConsumerRetryStore,
     TopicNames,
 )
-from raaga_master.outcomes import OutcomeConsumer
-from raaga_master.governance import GovernanceEvidenceRejected, RemoteAttestationMissing
+from artio_orchestra_master.outcomes import OutcomeConsumer
+from artio_orchestra_master.governance import GovernanceEvidenceRejected, RemoteAttestationMissing
 
 
 ROOT = Path(__file__).parents[2]
@@ -126,7 +126,7 @@ def test_outcome_consumer_retries_state_failure_without_quarantine() -> None:
 
     with pytest.raises(RuntimeError, match="database unavailable"):
         consumer.process_once()
-    assert bus.poll(source.topic, "raaga-master-outcomes") == source
+    assert bus.poll(source.topic, "artio-orchestra-master-outcomes") == source
     assert bus.poll(TopicNames.dead_letters("xogta"), "inspection") is None
 
 
@@ -154,7 +154,7 @@ def test_outcome_consumer_imports_governance_before_acknowledgement() -> None:
 
     with pytest.raises(RuntimeError, match="evidence store unavailable"):
         consumer.process_once()
-    assert bus.poll(source.topic, "raaga-master-outcomes") == source
+    assert bus.poll(source.topic, "artio-orchestra-master-outcomes") == source
 
 
 def test_outcome_consumer_quarantines_rejected_governance() -> None:
@@ -256,5 +256,5 @@ def test_outcome_consumer_quarantines_after_durable_retry_exhaustion() -> None:
     assert decoded.source_offset == source.offset
     assert decoded.error_type == "ConsumerRetriesExhausted"
     assert "2 attempt(s) exhausted" in decoded.error_message
-    assert retry_store.get(source, "raaga-master-outcomes").status == "EXHAUSTED"
-    assert bus.poll(source.topic, "raaga-master-outcomes") is None
+    assert retry_store.get(source, "artio-orchestra-master-outcomes").status == "EXHAUSTED"
+    assert bus.poll(source.topic, "artio-orchestra-master-outcomes") is None

@@ -4,17 +4,17 @@
 # path, not the database transport; production values keep `tls.enabled: true`
 # with a real server certificate. Backups and restore drills are deployment-owned
 # (G7) and would only slow the disposable cluster down.
-fullnameOverride: raaga-postgres
+fullnameOverride: artio-orchestra-postgres
 
 postgres:
-  database: raaga
-  username: raaga
+  database: artio-orchestra
+  username: artio-orchestra
   auth:
-    existingSecret: raaga-postgres-auth
+    existingSecret: artio-orchestra-postgres-auth
     passwordKey: password
   tls:
     enabled: false
-    existingSecret: raaga-postgres-tls
+    existingSecret: artio-orchestra-postgres-tls
     certKey: tls.crt
     keyKey: tls.key
     caKey: ca.crt

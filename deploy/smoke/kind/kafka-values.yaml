@@ -1,4 +1,4 @@
-clusterName: raaga
+clusterName: artio-orchestra
 
 kafka:
   version: "3.8.0"

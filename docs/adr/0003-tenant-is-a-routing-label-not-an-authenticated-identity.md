@@ -5,9 +5,9 @@
 
 ## Context
 
-Tenant is the outermost isolation boundary in Raaga. Every topic name begins
-with it — `raaga.<tenant>.<project>.work.dispatch`, `raaga.<tenant>.outcomes`,
-`raaga.<tenant>.dead-letter` — so two customers sharing a bus are separated by
+Tenant is the outermost isolation boundary in Artio Orchestra. Every topic name begins
+with it — `artio-orchestra.<tenant>.<project>.work.dispatch`, `artio-orchestra.<tenant>.outcomes`,
+`artio-orchestra.<tenant>.dead-letter` — so two customers sharing a bus are separated by
 the tenant segment and by nothing else.
 
 It is not, however, part of anyone's identity. A `Principal` is a subject, a
@@ -69,7 +69,7 @@ message can redirect an outcome.
 the master would go on taking any tenant a caller named, because it had
 nothing to check the name against, and it offered two ways out: carry tenant
 in the `Principal`, or introduce a `Project` entity binding project to tenant.
-The second is now done — `raaga_master.project_registry` — and this section
+The second is now done — `artio_orchestra_master.project_registry` — and this section
 records what it does and does not achieve.
 
 A project's tenant is a row in `projects`, written by the first request that

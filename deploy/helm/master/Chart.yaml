@@ -1,6 +1,6 @@
 apiVersion: v2
-name: raaga-master
-description: Raaga on-premises control plane and Master Airflow
+name: artio-orchestra-master
+description: Artio Orchestra on-premises control plane and Master Airflow
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

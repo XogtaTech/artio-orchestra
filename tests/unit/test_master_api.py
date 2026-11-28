@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from raaga_core import (
+from artio_orchestra_core import (
     CancelExecution,
     ChildHeartbeat,
     ContractCodec,
@@ -22,20 +22,20 @@ from raaga_core import (
     TriggerType,
     WorkDispatch,
 )
-from raaga_master.api import create_api
-from raaga_master.audit import SQLiteAuditStore
-from raaga_master.dispatch_outbox import DispatchRecord, SQLiteDispatchOutbox
-from raaga_master.heartbeats import SQLiteHeartbeatStore
-from raaga_master.registry import EnvironmentRegistry
-from raaga_master.notifications import Notification, SQLiteNotificationOutbox
-from raaga_master.run_requests import SQLiteRunRequestStore
-from raaga_master.schedule_store import SQLiteScheduleStore
-from raaga_master.state_store import SQLiteSchedulerStateStore
-from raaga_master.retention import RetentionReport, SQLiteRetentionMetrics
-from raaga_master.reporting import SQLiteReportStore
-from raaga_master.metering import SQLiteWorkloadMeter
-from raaga_master.impact_analysis import ImpactReport, ImpactedConsumer, ImpactedDataset
-from raaga_master.sla_prediction import SlaBacktest, SlaPrediction
+from artio_orchestra_master.api import create_api
+from artio_orchestra_master.audit import SQLiteAuditStore
+from artio_orchestra_master.dispatch_outbox import DispatchRecord, SQLiteDispatchOutbox
+from artio_orchestra_master.heartbeats import SQLiteHeartbeatStore
+from artio_orchestra_master.registry import EnvironmentRegistry
+from artio_orchestra_master.notifications import Notification, SQLiteNotificationOutbox
+from artio_orchestra_master.run_requests import SQLiteRunRequestStore
+from artio_orchestra_master.schedule_store import SQLiteScheduleStore
+from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
+from artio_orchestra_master.retention import RetentionReport, SQLiteRetentionMetrics
+from artio_orchestra_master.reporting import SQLiteReportStore
+from artio_orchestra_master.metering import SQLiteWorkloadMeter
+from artio_orchestra_master.impact_analysis import ImpactReport, ImpactedConsumer, ImpactedDataset
+from artio_orchestra_master.sla_prediction import SlaBacktest, SlaPrediction
 
 
 def payload(name="Finance Kubernetes"):
@@ -50,14 +50,14 @@ def payload(name="Finance Kubernetes"):
     }
 
 
-def headers(project_id="finance", operator_id="rajesh", roles="raaga-admins"):
-    values = {"X-Raaga-Project-ID": project_id}
+def headers(project_id="finance", operator_id="rajesh", roles="artio-orchestra-admins"):
+    values = {"X-Artio-Orchestra-Project-ID": project_id}
     if operator_id is not None:
-        values["X-Raaga-Operator-ID"] = operator_id
+        values["X-Artio-Orchestra-Operator-ID"] = operator_id
     if roles is not None:
         # Settings endpoints require the administrator role; the rest ignore
         # it. Tests about the role itself live in test_settings_authorization.
-        values["X-Raaga-Operator-Roles"] = roles
+        values["X-Artio-Orchestra-Operator-Roles"] = roles
     return values
 
 
@@ -157,11 +157,11 @@ def test_health_endpoints_separate_process_liveness_from_dependency_readiness() 
 
 
 def test_api_uses_configured_repository_root_for_contracts(monkeypatch) -> None:
-    monkeypatch.setenv("RAAGA_REPOSITORY_ROOT", str(Path(__file__).parents[2]))
+    monkeypatch.setenv("ARTIO_ORCHESTRA_REPOSITORY_ROOT", str(Path(__file__).parents[2]))
 
     application = create_api()
 
-    assert application.title == "Raaga Master API"
+    assert application.title == "Artio Orchestra Master API"
 
 
 def test_metrics_endpoint_exposes_retention_counters() -> None:
@@ -176,7 +176,7 @@ def test_metrics_endpoint_exposes_retention_counters() -> None:
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/plain")
-    assert "raaga_retention_rows_purged_total 4" in response.text
+    assert "artio_orchestra_retention_rows_purged_total 4" in response.text
 
 
 def job_payload(job_id, dependencies=(), priority=50):
@@ -359,7 +359,7 @@ def test_child_airflow_health_summarizes_routed_children(monkeypatch) -> None:
                 for child_ref in ("unreported-child", "stale-child", "healthy-child")
             ]
 
-    monkeypatch.setenv("RAAGA_HEARTBEAT_STALE_SECONDS", "90")
+    monkeypatch.setenv("ARTIO_ORCHESTRA_HEARTBEAT_STALE_SECONDS", "90")
     client = TestClient(create_api(
         EnvironmentRegistry(),
         schedules=ScheduleProjection(),
@@ -387,13 +387,13 @@ def test_child_airflow_health_summarizes_routed_children(monkeypatch) -> None:
 
 
 def test_child_airflow_health_rejects_invalid_stale_threshold(monkeypatch) -> None:
-    monkeypatch.setenv("RAAGA_HEARTBEAT_STALE_SECONDS", "0")
+    monkeypatch.setenv("ARTIO_ORCHESTRA_HEARTBEAT_STALE_SECONDS", "0")
 
     try:
         create_api(EnvironmentRegistry())
         raise AssertionError("expected invalid heartbeat threshold")
     except ValueError as error:
-        assert str(error) == "RAAGA_HEARTBEAT_STALE_SECONDS must be positive"
+        assert str(error) == "ARTIO_ORCHESTRA_HEARTBEAT_STALE_SECONDS must be positive"
 
 
 def test_job_crud_preserves_opaque_tail_and_rolls_back_cycles() -> None:
@@ -1257,7 +1257,7 @@ def test_running_execution_cancellation_queues_typed_command_from_dispatch_owner
         ),
     )
     outbox.enqueue(DispatchRecord(
-        dispatch_id, "finance", "raaga.xogta.finance.work.dispatch",
+        dispatch_id, "finance", "artio-orchestra.xogta.finance.work.dispatch",
         "finance", codec.encode(work), at,
     ))
     states.record_outcome(Outcome(
@@ -1303,7 +1303,7 @@ def test_running_execution_cancellation_queues_typed_command_from_dispatch_owner
     assert command.target_message_id == dispatch_id
     assert command.target_agent_id == "finance-agent-a"
     assert command.requested_by == "rajesh"
-    assert queued.topic == "raaga.xogta.finance.control"
+    assert queued.topic == "artio-orchestra.xogta.finance.control"
 
 
 def test_calendar_presets_list_and_seed_into_project() -> None:

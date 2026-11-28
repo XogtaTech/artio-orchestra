@@ -1,27 +1,27 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "raaga-master.name" . }}-outcome-consumer
+  name: {{ include "artio-orchestra-master.name" . }}-outcome-consumer
   labels:
-    {{- include "raaga-master.labels" . | nindent 4 }}
+    {{- include "artio-orchestra-master.labels" . | nindent 4 }}
     app.kubernetes.io/component: outcome-consumer
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app.kubernetes.io/name: {{ include "raaga-master.name" . }}
+      app.kubernetes.io/name: {{ include "artio-orchestra-master.name" . }}
       app.kubernetes.io/instance: {{ .Release.Name }}
       app.kubernetes.io/component: outcome-consumer
   template:
     metadata:
       labels:
-        {{- include "raaga-master.labels" . | nindent 8 }}
+        {{- include "artio-orchestra-master.labels" . | nindent 8 }}
         app.kubernetes.io/component: outcome-consumer
         {{- with .Values.master.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
-      serviceAccountName: {{ include "raaga-master.serviceAccountName" . }}
+      serviceAccountName: {{ include "artio-orchestra-master.serviceAccountName" . }}
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -31,48 +31,48 @@ spec:
         - name: outcome-consumer
           image: "{{ .Values.master.image.repository }}:{{ .Values.master.image.tag }}"
           imagePullPolicy: {{ .Values.master.image.pullPolicy }}
-          args: ["python", "-m", "raaga_master", "outcome-consumer"]
+          args: ["python", "-m", "artio_orchestra_master", "outcome-consumer"]
           env:
-            - name: RAAGA_TENANT_ID
+            - name: ARTIO_ORCHESTRA_TENANT_ID
               value: {{ .Values.master.tenantId | quote }}
-            - name: RAAGA_REPOSITORY_ROOT
+            - name: ARTIO_ORCHESTRA_REPOSITORY_ROOT
               value: /app
-            - name: RAAGA_STATE_DATABASE
-              value: /var/lib/raaga/master.db
-            - name: RAAGA_MASTER_STORAGE_BACKEND
+            - name: ARTIO_ORCHESTRA_STATE_DATABASE
+              value: /var/lib/artio-orchestra/master.db
+            - name: ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND
               value: {{ .Values.master.storageBackend | quote }}
             {{- if .Values.master.registry.postgres.enabled }}
-            - name: RAAGA_REGISTRY_POSTGRES_DSN
+            - name: ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.master.registry.postgres.secretName }}
                   key: {{ .Values.master.registry.postgres.secretKey }}
             {{- end }}
-            - name: RAAGA_CONSUMER_RETRY_MAX_ATTEMPTS
+            - name: ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_ATTEMPTS
               value: {{ .Values.master.consumerRetry.maxAttempts | quote }}
-            - name: RAAGA_CONSUMER_RETRY_BASE_SECONDS
+            - name: ARTIO_ORCHESTRA_CONSUMER_RETRY_BASE_SECONDS
               value: {{ .Values.master.consumerRetry.baseBackoffSeconds | quote }}
-            - name: RAAGA_CONSUMER_RETRY_MAX_SECONDS
+            - name: ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_SECONDS
               value: {{ .Values.master.consumerRetry.maxBackoffSeconds | quote }}
-            - name: RAAGA_TRANSPORT
+            - name: ARTIO_ORCHESTRA_TRANSPORT
               value: {{ .Values.transport | quote }}
             {{- if eq .Values.transport "postgres" }}
-            - name: RAAGA_BUS_DATABASE
+            - name: ARTIO_ORCHESTRA_BUS_DATABASE
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.bus.postgres.secretName }}
                   key: {{ .Values.bus.postgres.secretKey }}
-            - name: RAAGA_BUS_LEASE_SECONDS
+            - name: ARTIO_ORCHESTRA_BUS_LEASE_SECONDS
               value: {{ .Values.bus.postgres.leaseSeconds | quote }}
             {{- else }}
-            - name: RAAGA_KAFKA_BOOTSTRAP_SERVERS
+            - name: ARTIO_ORCHESTRA_KAFKA_BOOTSTRAP_SERVERS
               value: {{ .Values.kafka.bootstrapServers | quote }}
-            - name: RAAGA_KAFKA_SSL_CA_LOCATION
-              value: /var/run/raaga/kafka/ca.crt
-            - name: RAAGA_KAFKA_SSL_CERTIFICATE_LOCATION
-              value: /var/run/raaga/kafka/tls.crt
-            - name: RAAGA_KAFKA_SSL_KEY_LOCATION
-              value: /var/run/raaga/kafka/tls.key
+            - name: ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION
+              value: /var/run/artio-orchestra/kafka/ca.crt
+            - name: ARTIO_ORCHESTRA_KAFKA_SSL_CERTIFICATE_LOCATION
+              value: /var/run/artio-orchestra/kafka/tls.crt
+            - name: ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION
+              value: /var/run/artio-orchestra/kafka/tls.key
           envFrom:
             - secretRef:
                 name: {{ .Values.kafka.secretName }}
@@ -81,11 +81,11 @@ spec:
             {{- toYaml .Values.master.resources | nindent 12 }}
           readinessProbe:
             exec:
-              command: ["python", "-m", "raaga_core.health", "/tmp/raaga-ready", {{ .Values.master.health.workerMaxAgeSeconds | quote }}]
+              command: ["python", "-m", "artio_orchestra_core.health", "/tmp/artio-orchestra-ready", {{ .Values.master.health.workerMaxAgeSeconds | quote }}]
             timeoutSeconds: {{ .Values.master.health.probeTimeoutSeconds }}
           livenessProbe:
             exec:
-              command: ["python", "-m", "raaga_core.health", "/tmp/raaga-ready", {{ .Values.master.health.workerMaxAgeSeconds | quote }}]
+              command: ["python", "-m", "artio_orchestra_core.health", "/tmp/artio-orchestra-ready", {{ .Values.master.health.workerMaxAgeSeconds | quote }}]
             initialDelaySeconds: 30
 
             timeoutSeconds: {{ .Values.master.health.probeTimeoutSeconds }}
@@ -96,12 +96,12 @@ spec:
             readOnlyRootFilesystem: true
           volumeMounts:
             - name: state
-              mountPath: /var/lib/raaga
+              mountPath: /var/lib/artio-orchestra
             - name: tmp
               mountPath: /tmp
             {{- if eq .Values.transport "kafka" }}
             - name: kafka-tls
-              mountPath: /var/run/raaga/kafka
+              mountPath: /var/run/artio-orchestra/kafka
               readOnly: true
             {{- end }}
       volumes:
@@ -110,7 +110,7 @@ spec:
           emptyDir: {}
           {{- else }}
           persistentVolumeClaim:
-            claimName: {{ default (printf "%s-state" (include "raaga-master.name" .)) .Values.master.state.existingClaim }}
+            claimName: {{ default (printf "%s-state" (include "artio-orchestra-master.name" .)) .Values.master.state.existingClaim }}
           {{- end }}
         - name: tmp
           emptyDir: {}

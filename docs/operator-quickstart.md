@@ -12,9 +12,9 @@ deployments send `Authorization: Bearer <token>` instead of the audit headers.
 MASTER=http://localhost:18080
 PROJECT=finance
 OPERATOR=you@company.example
-ROLES=raaga-admins   # step 1 is a settings change; steps 2 onward are not
-auth() { curl -sS -H "X-Raaga-Project-ID: $PROJECT" -H "X-Raaga-Operator-ID: $OPERATOR" \
-              -H "X-Raaga-Operator-Roles: $ROLES" "$@"; }
+ROLES=artio-orchestra-admins   # step 1 is a settings change; steps 2 onward are not
+auth() { curl -sS -H "X-Artio-Orchestra-Project-ID: $PROJECT" -H "X-Artio-Orchestra-Operator-ID: $OPERATOR" \
+              -H "X-Artio-Orchestra-Operator-Roles: $ROLES" "$@"; }
 ```
 
 **Step 1 needs the administrator role; the rest do not.** Registering an
@@ -120,10 +120,10 @@ auth "$MASTER/projects/$PROJECT/jobs/daily-ledger/runs?limit=5"
 
 Local executions stream stdout/stderr to per-run log files on the agent
 (`agent.logs.enabled` in the agent chart, one file per message ID under
-`/var/lib/raaga/logs`). Read them where the pod ran:
+`/var/lib/artio-orchestra/logs`). Read them where the pod ran:
 
 ```sh
-kubectl exec -n raaga deploy/raaga-agent -- ls /var/lib/raaga/logs
+kubectl exec -n artio-orchestra deploy/artio-orchestra-agent -- ls /var/lib/artio-orchestra/logs
 ```
 
 **Job never started** — check what the scheduler is waiting on. Blocked
@@ -134,8 +134,8 @@ windows; the console's Overview surfaces schedule state per job.
 dead-letter topic with capped backoff first:
 
 ```sh
-raaga dead-letter inspect --tenant-id xogta --limit 10 --json
-raaga dead-letter replay --tenant-id xogta --limit 10 --json
+artio-orchestra dead-letter inspect --tenant-id xogta --limit 10 --json
+artio-orchestra dead-letter replay --tenant-id xogta --limit 10 --json
 ```
 
 `replay` republishes inspected records back to their source topics; run it
@@ -149,7 +149,7 @@ and Kubernetes probes:
 
 ```sh
 auth "$MASTER/projects/$PROJECT/child-airflows/health"
-kubectl get pods -n raaga -l app.kubernetes.io/name=raaga-agent
+kubectl get pods -n artio-orchestra -l app.kubernetes.io/name=artio-orchestra-agent
 ```
 
 ## 6. Cancel
@@ -169,5 +169,5 @@ auth -X POST "$MASTER/projects/$PROJECT/runs/<run-id>/cancel" \
 | --- | --- |
 | Run stuck RUNNING | Agent logs + `child-airflows/health`; stale heartbeats mean a blocked worker |
 | Request never DISPATCHED | Scheduler gates (dependencies/resources) or leader lease; check `/metrics` worker counters |
-| Outcomes missing but job ran | Outcome topic lag — postgres transport: `raaga_bus_lag` on `/metrics`; kafka: consumer group lag |
+| Outcomes missing but job ran | Outcome topic lag — postgres transport: `artio_orchestra_bus_lag` on `/metrics`; kafka: consumer group lag |
 | Everything 401 | Auth mode vs. console token injection (see master chart README) |

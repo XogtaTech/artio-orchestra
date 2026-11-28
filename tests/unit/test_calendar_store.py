@@ -2,8 +2,8 @@ from datetime import date
 
 import pytest
 
-from raaga_calendar import BusinessCalendar
-from raaga_master.calendar_store import SQLiteCalendarStore
+from artio_orchestra_calendar import BusinessCalendar
+from artio_orchestra_master.calendar_store import SQLiteCalendarStore
 
 
 def calendar(calendar_id: str = "us-business-days") -> BusinessCalendar:

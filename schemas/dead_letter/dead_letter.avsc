@@ -1,7 +1,7 @@
 {
   "type": "record",
   "name": "DeadLetter",
-  "namespace": "com.xogtatech.raaga.v1",
+  "namespace": "com.xogtatech.artio.orchestra.v1",
   "doc": "Terminally rejected Kafka record retained for diagnosis and controlled replay.",
   "fields": [
     {"name": "dead_letter_id", "type": "string"},

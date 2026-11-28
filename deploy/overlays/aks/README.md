@@ -26,6 +26,6 @@ SQLite state uses Azure Disk because it requires a POSIX ReadWriteOnce volume.
 Install with the shared charts after applying the Key Vault resources:
 
 ```bash
-helm upgrade --install raaga-master deploy/helm/master -f deploy/overlays/aks/master-values.yaml
-helm upgrade --install raaga-agent deploy/helm/agent -f deploy/overlays/aks/agent-values.yaml
+helm upgrade --install artio-orchestra-master deploy/helm/master -f deploy/overlays/aks/master-values.yaml
+helm upgrade --install artio-orchestra-agent deploy/helm/agent -f deploy/overlays/aks/agent-values.yaml
 ```

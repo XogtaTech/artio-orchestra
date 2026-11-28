@@ -3,11 +3,11 @@
 The importer converts a normalized JSON interchange exported from Tidal into
 native `JobDefinition` and `ScheduledJob` models. Source-specific extraction
 should produce top-level `jobs` and/or `groups[{name,jobs}]`. Deployment-specific
-agents and agent lists are bound to Raaga target environments, images, and
+agents and agent lists are bound to Artio Orchestra target environments, images, and
 runtime identities through `TidalImportContext`.
 
 ```python
-from raaga_migration.tidal import TidalImportContext, import_tidal_json
+from artio_orchestra_migration.tidal import TidalImportContext, import_tidal_json
 
 results = import_tidal_json(export_document, TidalImportContext(...))
 ```
@@ -31,4 +31,4 @@ unsupported job/dependency/action types, multiple file or T4 dependencies,
 naive guard timestamps, and action-only schedules fail explicitly. Additional
 source job types and dependency cardinalities remain future importer slices.
 
-Refs: raaga-scheduler-mapping section Tidal.
+Refs: artio-orchestra-scheduler-mapping section Tidal.

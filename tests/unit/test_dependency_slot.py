@@ -2,14 +2,14 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from raaga_core import (
+from artio_orchestra_core import (
     DependencyCondition, Envelope, ExecutionMode, JobDependency, LaunchSpec,
     MessageType, Outcome, OutcomeStatus, RuntimeType,
 )
-from raaga_master.registry import JobDefinition
-from raaga_master.scheduler import ScheduledJob
-from raaga_master.scheduler_loop import SchedulerLoop
-from raaga_master.state_store import SQLiteSchedulerStateStore
+from artio_orchestra_master.registry import JobDefinition
+from artio_orchestra_master.scheduler import ScheduledJob
+from artio_orchestra_master.scheduler_loop import SchedulerLoop
+from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
 
 
 def _outcome(job_id, at, project="retail"):
@@ -101,3 +101,42 @@ def test_dependencies_that_disagree_on_a_parameter_are_not_one_slot():
     assert loop._evaluation_slots(close, t + timedelta(days=1, minutes=1))[0] == []
     done("etl-branch-performance", t + timedelta(days=1, minutes=5), "2026-09-04")
     assert loop._evaluation_slots(close, t + timedelta(days=1, minutes=6))[0] == [t + timedelta(days=1, minutes=5)]
+
+
+def _running(job_id, at, project="retail"):
+    o = _outcome(job_id, at, project)
+    from dataclasses import replace
+    return replace(o, status=OutcomeStatus.RUNNING, ended_at=None,
+                   envelope=replace(o.envelope, message_type=MessageType.OUTCOME_PROGRESS))
+
+
+def test_a_dependency_that_has_started_again_has_not_finished():
+    # Day 2: the card feed starts again. Its start is not a completion, and
+    # the estate that waits for it must not move on until it has finished.
+    store = SQLiteSchedulerStateStore()
+    loop = _Loop(store)
+    day1 = datetime(2026, 9, 1, 22, 1, tzinfo=timezone.utc)
+    phase4 = _scheduled("estate-phase-4", ["ingest-card-txn"])
+    store.record_outcome(_outcome("ingest-card-txn", day1))
+    store.record_outcome(_outcome("estate-phase-4", day1 + timedelta(seconds=15)))
+    store.record_outcome(_running("ingest-card-txn", day1 + timedelta(minutes=2)))
+    assert loop._evaluation_slots(phase4, day1 + timedelta(minutes=3))[0] == []
+    done = day1 + timedelta(minutes=2, seconds=30)
+    store.record_outcome(_outcome("ingest-card-txn", done))
+    assert loop._evaluation_slots(phase4, day1 + timedelta(minutes=4))[0] == [done]
+
+
+def test_the_slot_is_read_from_the_passs_own_snapshot():
+    # The pass checks conditions against the state it read when it began. A
+    # slot computed from a later read let an outcome that arrived in between
+    # make a slot whose SUCCESS condition was checked against the older state.
+    store = SQLiteSchedulerStateStore()
+    loop = _Loop(store)
+    day1 = datetime(2026, 9, 1, 22, 1, tzinfo=timezone.utc)
+    phase4 = _scheduled("estate-phase-4", ["ingest-card-txn"])
+    store.record_outcome(_outcome("ingest-card-txn", day1))
+    store.record_outcome(_outcome("estate-phase-4", day1 + timedelta(seconds=15)))
+    snapshot = store.current_state()          # what the pass began with
+    store.record_outcome(_running("ingest-card-txn", day1 + timedelta(minutes=2)))
+    # From the pass's snapshot nothing new has completed since phase 4 ran.
+    assert loop._evaluation_slots(phase4, day1 + timedelta(minutes=3), snapshot)[0] == []

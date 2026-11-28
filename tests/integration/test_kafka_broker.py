@@ -6,9 +6,9 @@ from uuid import uuid4
 
 import pytest
 
-from raaga_agent.heartbeat import ChildHeartbeatReporter
-from raaga_core import ContractCodec
-from raaga_kafka import (
+from artio_orchestra_agent.heartbeat import ChildHeartbeatReporter
+from artio_orchestra_core import ContractCodec
+from artio_orchestra_kafka import (
     ConsumerRetryCoordinator,
     ConsumerRetrySettings,
     KafkaBus,
@@ -16,13 +16,13 @@ from raaga_kafka import (
     SQLiteConsumerRetryStore,
     TopicNames,
 )
-from raaga_master.heartbeats import HeartbeatConsumer, SQLiteHeartbeatStore
+from artio_orchestra_master.heartbeats import HeartbeatConsumer, SQLiteHeartbeatStore
 
 
-BOOTSTRAP = os.environ.get("RAAGA_TEST_KAFKA_BOOTSTRAP", "").strip()
+BOOTSTRAP = os.environ.get("ARTIO_ORCHESTRA_TEST_KAFKA_BOOTSTRAP", "").strip()
 pytestmark = pytest.mark.skipif(
     not BOOTSTRAP,
-    reason="RAAGA_TEST_KAFKA_BOOTSTRAP is required for broker-backed validation",
+    reason="ARTIO_ORCHESTRA_TEST_KAFKA_BOOTSTRAP is required for broker-backed validation",
 )
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
@@ -31,7 +31,7 @@ REPOSITORY_ROOT = Path(__file__).parents[2]
 def kafka_config() -> KafkaClientConfig:
     return KafkaClientConfig(
         bootstrap_servers=BOOTSTRAP,
-        client_id="raaga-g15-integration",
+        client_id="artio-orchestra-g15-integration",
         security_protocol="PLAINTEXT",
     )
 

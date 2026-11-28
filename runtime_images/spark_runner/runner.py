@@ -17,8 +17,8 @@ _PROTECTED_CONF = {
     "spark.submit.deployMode",
 }
 _PROTECTED_PREFIXES = (
-    "spark.kubernetes.driverEnv.RAAGA_",
-    "spark.executorEnv.RAAGA_",
+    "spark.kubernetes.driverEnv.ARTIO_ORCHESTRA_",
+    "spark.executorEnv.ARTIO_ORCHESTRA_",
 )
 _CREDENTIAL_KEY_PARTS = (
     "access.key",
@@ -35,33 +35,33 @@ class ConfigurationError(ValueError):
 
 
 def build_command(environment: Mapping[str, str], arguments: Sequence[str]) -> List[str]:
-    application = environment.get("RAAGA_SPARK_APPLICATION", "")
-    image = environment.get("RAAGA_SPARK_IMAGE", "")
+    application = environment.get("ARTIO_ORCHESTRA_SPARK_APPLICATION", "")
+    image = environment.get("ARTIO_ORCHESTRA_SPARK_IMAGE", "")
     if not application:
-        raise ConfigurationError("RAAGA_SPARK_APPLICATION is required")
+        raise ConfigurationError("ARTIO_ORCHESTRA_SPARK_APPLICATION is required")
     if not image.strip() or any(character.isspace() for character in image):
-        raise ConfigurationError("RAAGA_SPARK_IMAGE is required and must not contain whitespace")
+        raise ConfigurationError("ARTIO_ORCHESTRA_SPARK_IMAGE is required and must not contain whitespace")
     application_type = _validate_application(application)
 
     master = environment.get(
-        "RAAGA_SPARK_MASTER", "k8s://https://kubernetes.default.svc"
+        "ARTIO_ORCHESTRA_SPARK_MASTER", "k8s://https://kubernetes.default.svc"
     )
     if not master.startswith("k8s://"):
-        raise ConfigurationError("RAAGA_SPARK_MASTER must use k8s://")
-    namespace = environment.get("RAAGA_SPARK_NAMESPACE", "default")
+        raise ConfigurationError("ARTIO_ORCHESTRA_SPARK_MASTER must use k8s://")
+    namespace = environment.get("ARTIO_ORCHESTRA_SPARK_NAMESPACE", "default")
     service_account = environment.get(
-        "RAAGA_SPARK_SERVICE_ACCOUNT", "raaga-runtime"
+        "ARTIO_ORCHESTRA_SPARK_SERVICE_ACCOUNT", "artio-orchestra-runtime"
     )
-    name = environment.get("RAAGA_SPARK_NAME", "raaga-spark-job")
+    name = environment.get("ARTIO_ORCHESTRA_SPARK_NAME", "artio-orchestra-spark-job")
     for variable, value in (
-        ("RAAGA_SPARK_NAMESPACE", namespace),
-        ("RAAGA_SPARK_SERVICE_ACCOUNT", service_account),
-        ("RAAGA_SPARK_NAME", name),
+        ("ARTIO_ORCHESTRA_SPARK_NAMESPACE", namespace),
+        ("ARTIO_ORCHESTRA_SPARK_SERVICE_ACCOUNT", service_account),
+        ("ARTIO_ORCHESTRA_SPARK_NAME", name),
     ):
         if len(value) > 253 or not _KUBERNETES_NAME.fullmatch(value):
             raise ConfigurationError("{} must be a Kubernetes name".format(variable))
 
-    configuration = _configuration(environment.get("RAAGA_SPARK_CONF_JSON", "{}"))
+    configuration = _configuration(environment.get("ARTIO_ORCHESTRA_SPARK_CONF_JSON", "{}"))
     configuration.update(
         {
             "spark.kubernetes.authenticate.driver.serviceAccountName": service_account,
@@ -69,7 +69,7 @@ def build_command(environment: Mapping[str, str], arguments: Sequence[str]) -> L
             "spark.kubernetes.namespace": namespace,
         }
     )
-    for variable in ("RAAGA_EXTRA_ATTRIBUTES_BASE64", "RAAGA_RUNTIME_IDENTITY_REF"):
+    for variable in ("ARTIO_ORCHESTRA_EXTRA_ATTRIBUTES_BASE64", "ARTIO_ORCHESTRA_RUNTIME_IDENTITY_REF"):
         value = environment.get(variable)
         if value:
             configuration["spark.kubernetes.driverEnv.{}".format(variable)] = value
@@ -86,9 +86,9 @@ def build_command(environment: Mapping[str, str], arguments: Sequence[str]) -> L
     for key in sorted(configuration):
         command.extend(("--conf", "{}={}".format(key, configuration[key])))
     if application_type == "jar":
-        main_class = environment.get("RAAGA_SPARK_MAIN_CLASS", "")
+        main_class = environment.get("ARTIO_ORCHESTRA_SPARK_MAIN_CLASS", "")
         if not main_class.strip():
-            raise ConfigurationError("RAAGA_SPARK_MAIN_CLASS is required for JAR applications")
+            raise ConfigurationError("ARTIO_ORCHESTRA_SPARK_MAIN_CLASS is required for JAR applications")
         command.extend(("--class", main_class))
     command.append(application)
     command.extend(arguments)
@@ -99,11 +99,11 @@ def _validate_application(application: str) -> str:
     parsed = urlsplit(application)
     scheme = parsed.scheme.lower()
     if scheme not in _SUPPORTED_SCHEMES:
-        raise ConfigurationError("unsupported RAAGA_SPARK_APPLICATION scheme")
+        raise ConfigurationError("unsupported ARTIO_ORCHESTRA_SPARK_APPLICATION scheme")
     if parsed.fragment:
-        raise ConfigurationError("RAAGA_SPARK_APPLICATION must not contain a fragment")
+        raise ConfigurationError("ARTIO_ORCHESTRA_SPARK_APPLICATION must not contain a fragment")
     if scheme != "abfss" and (parsed.username or parsed.password):
-        raise ConfigurationError("RAAGA_SPARK_APPLICATION must not contain credentials or a fragment")
+        raise ConfigurationError("ARTIO_ORCHESTRA_SPARK_APPLICATION must not contain credentials or a fragment")
     if scheme == "local":
         if parsed.netloc or not parsed.path.startswith("/"):
             raise ConfigurationError("local Spark applications must use local:///absolute/path")
@@ -121,9 +121,9 @@ def _configuration(raw: str) -> Dict[str, str]:
     try:
         loaded = json.loads(raw)
     except json.JSONDecodeError as error:
-        raise ConfigurationError("RAAGA_SPARK_CONF_JSON must be valid JSON") from error
+        raise ConfigurationError("ARTIO_ORCHESTRA_SPARK_CONF_JSON must be valid JSON") from error
     if not isinstance(loaded, dict):
-        raise ConfigurationError("RAAGA_SPARK_CONF_JSON must be a JSON object")
+        raise ConfigurationError("ARTIO_ORCHESTRA_SPARK_CONF_JSON must be a JSON object")
     configuration: Dict[str, str] = {}
     for key, value in loaded.items():
         if not isinstance(key, str) or not key.startswith("spark."):
@@ -147,7 +147,7 @@ def main(arguments: Sequence[str]) -> int:
     except ConfigurationError as error:
         print(str(error), file=sys.stderr)
         return 64
-    binary = os.environ.get("RAAGA_SPARK_SUBMIT_BIN", "/opt/spark/bin/spark-submit")
+    binary = os.environ.get("ARTIO_ORCHESTRA_SPARK_SUBMIT_BIN", "/opt/spark/bin/spark-submit")
     os.execv(binary, [binary, *command])
     return 70
 

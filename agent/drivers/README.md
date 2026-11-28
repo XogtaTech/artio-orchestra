@@ -16,4 +16,4 @@ submit/poll/fetch/cancel lifecycle and deferrable Airflow operators.
 - The base driver + registry keyed by `runtime_type`.
 - Async/deferrable support (Airflow triggerer) for long remote runs.
 
-Subfolders: `local/`, `remote/`. Refs: raaga-runtime-launch § driver abstraction.
+Subfolders: `local/`, `remote/`. Refs: artio-orchestra-runtime-launch § driver abstraction.

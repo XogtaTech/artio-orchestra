@@ -2,9 +2,9 @@
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: {{ include "raaga-postgres.fullname" . }}-backup
+  name: {{ include "artio-orchestra-postgres.fullname" . }}-backup
   labels:
-    {{- include "raaga-postgres.labels" . | nindent 4 }}
+    {{- include "artio-orchestra-postgres.labels" . | nindent 4 }}
 spec:
   schedule: {{ .Values.postgres.backup.schedule | quote }}
   successfulJobsHistoryLimit: {{ .Values.postgres.backup.successfulJobsHistoryLimit }}
@@ -15,7 +15,7 @@ spec:
       template:
         metadata:
           labels:
-            {{- include "raaga-postgres.selectorLabels" . | nindent 12 }}
+            {{- include "artio-orchestra-postgres.selectorLabels" . | nindent 12 }}
             app.kubernetes.io/component: backup
         spec:
           restartPolicy: OnFailure
@@ -37,7 +37,7 @@ spec:
                   export PGSSLROOTCERT="/etc/postgres-tls/{{ .Values.postgres.tls.caKey }}"
                   {{- end }}
                   backup="/backup/{{ .Values.postgres.database }}-$(date -u +%Y%m%dT%H%M%SZ).dump"
-                  pg_dump --format=custom --file="${backup}" --host="{{ include "raaga-postgres.fullname" . }}-rw" --port="{{ .Values.postgres.service.port }}" --username="${POSTGRES_USER}" --dbname="${POSTGRES_DB}"
+                  pg_dump --format=custom --file="${backup}" --host="{{ include "artio-orchestra-postgres.fullname" . }}-rw" --port="{{ .Values.postgres.service.port }}" --username="${POSTGRES_USER}" --dbname="${POSTGRES_DB}"
                   find /backup -type f -name '*.dump' -mtime +{{ .Values.postgres.backup.retentionDays }} -delete
               env:
                 - name: POSTGRES_DB
@@ -47,7 +47,7 @@ spec:
                 - name: POSTGRES_PASSWORD
                   valueFrom:
                     secretKeyRef:
-                      name: {{ include "raaga-postgres.authSecret" . }}
+                      name: {{ include "artio-orchestra-postgres.authSecret" . }}
                       key: {{ .Values.postgres.auth.passwordKey }}
               volumeMounts:
                 - name: backups
@@ -65,11 +65,11 @@ spec:
             {{- else }}
             - name: backups
               persistentVolumeClaim:
-                claimName: {{ include "raaga-postgres.fullname" . }}-backups
+                claimName: {{ include "artio-orchestra-postgres.fullname" . }}-backups
             {{- end }}
             {{- if .Values.postgres.tls.enabled }}
             - name: postgres-tls
               secret:
-                secretName: {{ include "raaga-postgres.tlsSecret" . }}
+                secretName: {{ include "artio-orchestra-postgres.tlsSecret" . }}
             {{- end }}
 {{- end }}

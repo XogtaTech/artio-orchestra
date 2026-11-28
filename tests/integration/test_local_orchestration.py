@@ -2,8 +2,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from raaga_agent import DriverResult, LocalCommandDriver, OutcomeReporter, WorkConsumer
-from raaga_core import (
+from artio_orchestra_agent import DriverResult, LocalCommandDriver, OutcomeReporter, WorkConsumer
+from artio_orchestra_core import (
     ContractCodec,
     Envelope,
     ExecutionMode,
@@ -15,14 +15,14 @@ from raaga_core import (
     TriggerType,
     WorkDispatch,
 )
-from raaga_kafka import (
+from artio_orchestra_kafka import (
     ConsumerRetryCoordinator,
     ConsumerRetrySettings,
     InMemoryBus,
     SQLiteConsumerRetryStore,
     TopicNames,
 )
-from raaga_master import (
+from artio_orchestra_master import (
     Dispatcher,
     EnvironmentKind,
     EnvironmentRegistry,
@@ -155,8 +155,8 @@ def test_agent_quarantines_work_after_retry_budget_is_exhausted() -> None:
     assert dead_letter.payload == codec.encode(resolved)
     assert dead_letter.error_type == "ConsumerRetriesExhausted"
     source = bus.poll(TopicNames.work("xogta", "finance"), "inspection")
-    assert retry_store.get(source, "raaga-agent-finance-agent-a").status == "EXHAUSTED"
-    assert bus.poll(source.topic, "raaga-agent-finance-agent-a") is None
+    assert retry_store.get(source, "artio-orchestra-agent-finance-agent-a").status == "EXHAUSTED"
+    assert bus.poll(source.topic, "artio-orchestra-agent-finance-agent-a") is None
 
 
 def work_request() -> WorkDispatch:

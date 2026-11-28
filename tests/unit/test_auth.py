@@ -8,8 +8,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi.testclient import TestClient
 
-from raaga_master.api import create_api
-from raaga_master.auth import AuthenticationError, HmacJwtAuthenticator, JwksJwtAuthenticator
+from artio_orchestra_master.api import create_api
+from artio_orchestra_master.auth import AuthenticationError, HmacJwtAuthenticator, JwksJwtAuthenticator
 
 
 def token(claims, secret="test-secret"):
@@ -61,7 +61,7 @@ def jwk(private_key, key_id):
 
 def test_hmac_jwt_validates_signature_claims_and_project_roles() -> None:
     authenticator = HmacJwtAuthenticator(
-        "test-secret", issuer="https://issuer.example", audience="raaga"
+        "test-secret", issuer="https://issuer.example", audience="artio-orchestra"
     )
     principal = authenticator.authenticate(
         "Bearer " + token({
@@ -69,7 +69,7 @@ def test_hmac_jwt_validates_signature_claims_and_project_roles() -> None:
             "projects": ["finance"],
             "roles": ["operator"],
             "iss": "https://issuer.example",
-            "aud": "raaga",
+            "aud": "artio-orchestra",
         })
     )
 
@@ -133,7 +133,7 @@ def test_jwks_jwt_validates_rs256_and_refreshes_unknown_key() -> None:
     authenticator = JwksJwtAuthenticator(
         "https://issuer.example/.well-known/jwks.json",
         issuer="https://issuer.example",
-        audience="raaga",
+        audience="artio-orchestra",
         fetch=fetch,
     )
     claims = {
@@ -141,7 +141,7 @@ def test_jwks_jwt_validates_rs256_and_refreshes_unknown_key() -> None:
         "projects": ["finance"],
         "roles": ["operator"],
         "iss": "https://issuer.example",
-        "aud": "raaga",
+        "aud": "artio-orchestra",
         "exp": time.time() + 60,
     }
 
@@ -156,14 +156,14 @@ def test_jwks_jwt_rejects_unknown_key_and_wrong_signature() -> None:
     authenticator = JwksJwtAuthenticator(
         "https://issuer.example/jwks",
         issuer="https://issuer.example",
-        audience="raaga",
+        audience="artio-orchestra",
         fetch=lambda _url: {"keys": [jwk(trusted_key, "trusted")]},
     )
     claims = {
         "sub": "operator",
         "projects": ["finance"],
         "iss": "https://issuer.example",
-        "aud": "raaga",
+        "aud": "artio-orchestra",
     }
 
     for bearer in (
@@ -183,7 +183,7 @@ def test_api_jwks_mode_uses_verified_principal() -> None:
     authenticator = JwksJwtAuthenticator(
         "https://issuer.example/jwks",
         issuer="https://issuer.example",
-        audience="raaga",
+        audience="artio-orchestra",
         fetch=lambda _url: {"keys": [jwk(private_key, "active")]},
     )
     client = TestClient(create_api(auth_mode="jwks", authenticator=authenticator))
@@ -192,7 +192,7 @@ def test_api_jwks_mode_uses_verified_principal() -> None:
         "projects": ["finance"],
         "roles": ["operator"],
         "iss": "https://issuer.example",
-        "aud": "raaga",
+        "aud": "artio-orchestra",
     }, private_key, "active")
 
     assert client.get(

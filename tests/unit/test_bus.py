@@ -1,6 +1,6 @@
 import pytest
 
-from raaga_kafka import InMemoryBus, TopicNames
+from artio_orchestra_kafka import InMemoryBus, TopicNames
 
 
 def test_unacknowledged_record_is_redelivered() -> None:

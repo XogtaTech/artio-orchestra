@@ -6,8 +6,9 @@ export default defineConfig({
   server: {
     proxy: {
       "/api": {
-        // tools/demo-up.sh forwards a fully wired Master to this port.
-        target: "http://localhost:8080",
+        // tools/demo-up.sh forwards a fully wired Master to this port;
+        // ARTIO_ORCHESTRA_API points the console at a master elsewhere.
+        target: process.env.ARTIO_ORCHESTRA_API ?? "http://localhost:8080",
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api/, ""),
       },

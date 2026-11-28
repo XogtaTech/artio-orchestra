@@ -1,10 +1,10 @@
-# tools — Raaga CLI and developer tooling
+# tools — Artio Orchestra CLI and developer tooling
 
-The installed `raaga` command starts with contract validation:
+The installed `artio-orchestra` command starts with contract validation:
 
 ```bash
-raaga schema validate --repository-root .
-raaga schema validate --repository-root . --json
+artio-orchestra schema validate --repository-root .
+artio-orchestra schema validate --repository-root . --json
 ```
 
 This compiles all production message schemas and checks every governed subject
@@ -14,9 +14,9 @@ baseline. A non-zero exit status means the checkout must not be released.
 Inspect project-scoped Target Environments directly from the Master registry:
 
 ```bash
-raaga environment list --database /var/lib/raaga/master.db --project-id finance
-raaga environment show prod-eks --database /var/lib/raaga/master.db --project-id finance --json
-raaga environment register --database /var/lib/raaga/master.db --project-id finance --file environment.json
+artio-orchestra environment list --database /var/lib/artio-orchestra/master.db --project-id finance
+artio-orchestra environment show prod-eks --database /var/lib/artio-orchestra/master.db --project-id finance --json
+artio-orchestra environment register --database /var/lib/artio-orchestra/master.db --project-id finance --file environment.json
 ```
 
 Inspection requires an existing database and never creates one. Detail lookup
@@ -31,8 +31,8 @@ For PostgreSQL, keep credentials out of process arguments and set the DSN in an
 environment variable:
 
 ```bash
-export RAAGA_POSTGRES_DSN='postgresql://raaga@postgres.internal/raaga'
-raaga environment list --project-id finance
+export ARTIO_ORCHESTRA_POSTGRES_DSN='postgresql://artio-orchestra@postgres.internal/artio-orchestra'
+artio-orchestra environment list --project-id finance
 ```
 
 The PostgreSQL adapter currently covers the authoritative environment/job
@@ -40,8 +40,8 @@ registry and all process-owned Master stores. Transfer an existing state databas
 with credentials supplied through the Master container environment:
 
 ```bash
-export RAAGA_REGISTRY_POSTGRES_DSN='postgresql://raaga@postgres.internal/raaga'
-raaga storage transfer-sqlite --source /var/lib/raaga/master.db --json
+export ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN='postgresql://artio-orchestra@postgres.internal/artio-orchestra'
+artio-orchestra storage transfer-sqlite --source /var/lib/artio-orchestra/master.db --json
 ```
 
 The command refuses non-empty destinations and copies all rows transactionally.
@@ -51,13 +51,13 @@ Inspect the governed tenant dead-letter topic with the dedicated Strimzi
 operator principal:
 
 ```bash
-export RAAGA_KAFKA_BOOTSTRAP_SERVERS='kafka-bootstrap:9093'
-export RAAGA_KAFKA_SASL_USERNAME='raaga-dead-letter-operator-xogta'
-export RAAGA_KAFKA_SASL_PASSWORD='...'
-export RAAGA_KAFKA_SSL_CA_LOCATION='/var/run/raaga/ca.crt'
-export RAAGA_KAFKA_SSL_CERTIFICATE_LOCATION='/var/run/raaga/tls.crt'
-export RAAGA_KAFKA_SSL_KEY_LOCATION='/var/run/raaga/tls.key'
-raaga dead-letter inspect --tenant-id xogta --repository-root . --json
+export ARTIO_ORCHESTRA_KAFKA_BOOTSTRAP_SERVERS='kafka-bootstrap:9093'
+export ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME='artio-orchestra-dead-letter-operator-xogta'
+export ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD='...'
+export ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION='/var/run/artio-orchestra/ca.crt'
+export ARTIO_ORCHESTRA_KAFKA_SSL_CERTIFICATE_LOCATION='/var/run/artio-orchestra/tls.crt'
+export ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION='/var/run/artio-orchestra/tls.key'
+artio-orchestra dead-letter inspect --tenant-id xogta --repository-root . --json
 ```
 
 Inspection reports redacted failure metadata, payload size, and SHA-256 without
@@ -65,7 +65,7 @@ printing payload bytes. Use the explicit replay command only after correcting
 the terminal cause:
 
 ```bash
-raaga dead-letter replay --tenant-id xogta --repository-root . --limit 1 --json
+artio-orchestra dead-letter replay --tenant-id xogta --repository-root . --limit 1 --json
 ```
 
 Replay accepts only source topics inside the requested tenant namespace. It

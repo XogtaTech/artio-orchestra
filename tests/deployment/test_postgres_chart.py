@@ -16,7 +16,7 @@ def test_postgres_chart_provisions_single_writer_tls_stateful_storage() -> None:
     statefulset = read("templates/statefulset.yaml")
     service = read("templates/service.yaml")
 
-    assert "name: raaga-postgres" in chart
+    assert "name: artio-orchestra-postgres" in chart
     assert 'tag: "17-alpine"' in values
     assert "kind: StatefulSet" in statefulset
     assert "replicas: 1" in statefulset
@@ -26,7 +26,7 @@ def test_postgres_chart_provisions_single_writer_tls_stateful_storage() -> None:
     assert "ssl_cert_file" in statefulset
     assert "kind: PersistentVolumeClaim" in read("templates/storage.yaml")
     assert "clusterIP: None" in service
-    assert "name: {{ include \"raaga-postgres.fullname\" . }}-rw" in service
+    assert "name: {{ include \"artio-orchestra-postgres.fullname\" . }}-rw" in service
 
 
 def test_postgres_chart_has_backup_and_restore_verification_contract() -> None:

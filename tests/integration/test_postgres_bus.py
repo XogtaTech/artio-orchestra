@@ -4,12 +4,12 @@ from datetime import datetime, timedelta, timezone
 import psycopg
 import pytest
 
-from raaga_kafka.postgres_bus import PostgresBus
+from artio_orchestra_kafka.postgres_bus import PostgresBus
 
-DSN = os.environ.get("RAAGA_TEST_POSTGRES_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="RAAGA_TEST_POSTGRES_DSN is not configured")
+DSN = os.environ.get("ARTIO_ORCHESTRA_TEST_POSTGRES_DSN")
+pytestmark = pytest.mark.skipif(not DSN, reason="ARTIO_ORCHESTRA_TEST_POSTGRES_DSN is not configured")
 
-TOPIC = "raaga.xogta.finance.work.dispatch"
+TOPIC = "artio-orchestra.xogta.finance.work.dispatch"
 GROUP = "finance-agent-a"
 
 
@@ -17,9 +17,9 @@ GROUP = "finance-agent-a"
 def bus():
     connection = psycopg.connect(DSN, autocommit=True)
     with connection.cursor() as cursor:
-        cursor.execute("DROP TABLE IF EXISTS raaga_bus_messages")
-        cursor.execute("DROP TABLE IF EXISTS raaga_bus_offsets")
-        cursor.execute("DROP TABLE IF EXISTS raaga_bus_leases")
+        cursor.execute("DROP TABLE IF EXISTS artio_orchestra_bus_messages")
+        cursor.execute("DROP TABLE IF EXISTS artio_orchestra_bus_offsets")
+        cursor.execute("DROP TABLE IF EXISTS artio_orchestra_bus_leases")
     connection.close()
 
     instance = PostgresBus(DSN)
@@ -138,7 +138,7 @@ def test_postgres_bus_redelivers_after_lease_expiry(bus) -> None:
 
     connection = psycopg.connect(DSN, autocommit=True)
     with connection.cursor() as cursor:
-        cursor.execute("UPDATE raaga_bus_leases SET lease_expires_at = now()")
+        cursor.execute("UPDATE artio_orchestra_bus_leases SET lease_expires_at = now()")
     connection.close()
 
     recovered = other.poll(TOPIC, GROUP)
@@ -154,8 +154,8 @@ def test_postgres_execution_store_shares_journal_across_replicas() -> None:
     from datetime import datetime, timezone
     from uuid import uuid4
 
-    from raaga_core import RuntimeType
-    from raaga_agent.postgres_execution_store import PostgresExecutionStore
+    from artio_orchestra_core import RuntimeType
+    from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
 
     store_a = PostgresExecutionStore(DSN)
     store_b = PostgresExecutionStore(DSN)
@@ -182,22 +182,22 @@ def test_postgres_execution_store_shares_journal_across_replicas() -> None:
 
 
 def test_bus_lag_prometheus_reports_per_group_backlog(bus) -> None:
-    from raaga_kafka.postgres_bus import bus_lag_prometheus
+    from artio_orchestra_kafka.postgres_bus import bus_lag_prometheus
 
     _publish(bus, "job-1", b"one")
     _publish(bus, "job-2", b"two")
 
     # Before any delivery no group is known to the bus database.
-    assert "raaga_bus_lag{" not in bus_lag_prometheus(DSN)
+    assert "artio_orchestra_bus_lag{" not in bus_lag_prometheus(DSN)
 
     record = bus.poll(TOPIC, GROUP)
     rendered = bus_lag_prometheus(DSN)
-    assert "# TYPE raaga_bus_lag gauge" in rendered
-    assert 'raaga_bus_lag{topic="%s",consumer_group="%s"} 2' % (TOPIC, GROUP) in rendered
+    assert "# TYPE artio_orchestra_bus_lag gauge" in rendered
+    assert 'artio_orchestra_bus_lag{topic="%s",consumer_group="%s"} 2' % (TOPIC, GROUP) in rendered
 
     bus.acknowledge(record, GROUP)
     second = bus.poll(TOPIC, GROUP)
     bus.acknowledge(second, GROUP)
 
     rendered = bus_lag_prometheus(DSN)
-    assert 'raaga_bus_lag{topic="%s",consumer_group="%s"} 0' % (TOPIC, GROUP) in rendered
+    assert 'artio_orchestra_bus_lag{topic="%s",consumer_group="%s"} 0' % (TOPIC, GROUP) in rendered

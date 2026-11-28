@@ -10,8 +10,8 @@
 - Strimzi/Redpanda custom resources; mTLS + SASL config.
 
 Terminal contract or topic-identity failures are published to the tenant
-`raaga.<tenant>.dead-letter` topic before the source offset is acknowledged.
+`artio-orchestra.<tenant>.dead-letter` topic before the source offset is acknowledged.
 Agent and Master principals have write-only application ACLs; inspection and
 replay require a separate operational principal.
 
-Refs: raaga-kubernetes-deployment § connectivity/security.
+Refs: artio-orchestra-kubernetes-deployment § connectivity/security.

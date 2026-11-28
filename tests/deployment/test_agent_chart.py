@@ -28,7 +28,7 @@ def test_airflow_uses_kubernetes_executor_triggerer_and_external_postgres() -> N
     assert "triggerer:\n    enabled: true" in values
     assert "postgresql:\n    enabled: false" in values
     assert "sslmode: require" in values
-    assert "mountPath: /opt/airflow/dags/raaga_generic.py" in values
+    assert "mountPath: /opt/airflow/dags/artio_orchestra_generic.py" in values
 
 
 def test_agent_consumer_is_hardened_and_uses_secret_reference() -> None:
@@ -40,18 +40,18 @@ def test_agent_consumer_is_hardened_and_uses_secret_reference() -> None:
     assert 'drop: ["ALL"]' in deployment
     assert "readOnlyRootFilesystem: true" in deployment
     assert "secretRef:" in deployment
-    assert "mountPath: /var/run/raaga/kafka" in deployment
-    assert "mountPath: /var/run/raaga/runtime-credentials" in deployment
+    assert "mountPath: /var/run/artio-orchestra/kafka" in deployment
+    assert "mountPath: /var/run/artio-orchestra/runtime-credentials" in deployment
     assert "name: runtime-credentials" in deployment
     assert "medium: Memory" in deployment
     assert "sizeLimit: 16Mi" in deployment
-    assert "RAAGA_KAFKA_SSL_CA_LOCATION" in deployment
-    assert "RAAGA_REPOSITORY_ROOT" in deployment
-    assert "RAAGA_STATE_DATABASE" in deployment
-    assert "RAAGA_CONSUMER_RETRY_MAX_ATTEMPTS" in deployment
-    assert "RAAGA_CONSUMER_RETRY_BASE_SECONDS" in deployment
-    assert "RAAGA_CONSUMER_RETRY_MAX_SECONDS" in deployment
-    assert "mountPath: /var/lib/raaga" in deployment
+    assert "ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION" in deployment
+    assert "ARTIO_ORCHESTRA_REPOSITORY_ROOT" in deployment
+    assert "ARTIO_ORCHESTRA_STATE_DATABASE" in deployment
+    assert "ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_ATTEMPTS" in deployment
+    assert "ARTIO_ORCHESTRA_CONSUMER_RETRY_BASE_SECONDS" in deployment
+    assert "ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_SECONDS" in deployment
+    assert "mountPath: /var/lib/artio-orchestra" in deployment
     assert "kind: PersistentVolumeClaim" in deployment
     for forbidden in ("sasl.password", "private-key", "password:"):
         assert forbidden not in deployment.lower()
@@ -61,7 +61,7 @@ def test_agent_has_heartbeat_based_health_probes() -> None:
     deployment = read("templates/agent-deployment.yaml")
     schema = json.loads(read("values.schema.json"))
 
-    assert deployment.count("raaga_core.health") == 2
+    assert deployment.count("artio_orchestra_core.health") == 2
     assert "health" in schema["properties"]["agent"]["required"]
     assert schema["properties"]["agent"]["properties"]["health"]["properties"][
         "workerMaxAgeSeconds"
@@ -73,7 +73,7 @@ def test_agent_network_policy_denies_ingress_and_requires_explicit_egress() -> N
     values = read("values.yaml")
     schema = json.loads(read("values.schema.json"))
 
-    assert "name: {{ include \"raaga-agent.name\" . }}-deny-ingress" in policy
+    assert "name: {{ include \"artio-orchestra-agent.name\" . }}-deny-ingress" in policy
     assert "ingress: []" in policy
     assert "kubernetes.io/metadata.name: kube-system" in policy
     assert "cidr: {{ .cidr | quote }}" in policy
@@ -84,7 +84,7 @@ def test_agent_network_policy_denies_ingress_and_requires_explicit_egress() -> N
 
 
 def test_single_generic_dag_is_unscheduled_and_parameterized() -> None:
-    source = read("files/dags/raaga_generic.py")
+    source = read("files/dags/artio_orchestra_generic.py")
     tree = ast.parse(source)
 
     dag_calls = [
@@ -95,7 +95,7 @@ def test_single_generic_dag_is_unscheduled_and_parameterized() -> None:
         and node.func.id == "DAG"
     ]
     assert len(dag_calls) == 1
-    assert 'dag_id="raaga_generic"' in source
+    assert 'dag_id="artio_orchestra_generic"' in source
     assert "schedule=None" in source
     assert 'params={"dispatch": {}}' in source
     assert "extra_attributes_base64" in source
@@ -147,7 +147,7 @@ def test_managed_runtimes_and_log_streaming_render_conditionally() -> None:
 
     assert "managedRuntimes: []" in values
     assert "enabled: false" in values
-    assert "path: /var/lib/raaga/logs" in values
+    assert "path: /var/lib/artio-orchestra/logs" in values
     # Only bare-boto3-constructible runtimes may be enabled through values.
     assert agent_schema["managedRuntimes"]["items"]["enum"] == [
         "lambda",
@@ -160,21 +160,21 @@ def test_managed_runtimes_and_log_streaming_render_conditionally() -> None:
 
     deployment = read("templates/agent-deployment.yaml")
     assert "{{- if .Values.agent.managedRuntimes }}" in deployment
-    assert "RAAGA_MANAGED_RUNTIMES" in deployment
+    assert "ARTIO_ORCHESTRA_MANAGED_RUNTIMES" in deployment
     assert "{{- if .Values.agent.logs.enabled }}" in deployment
-    assert "RAAGA_AGENT_LOG_DIRECTORY" in deployment
+    assert "ARTIO_ORCHESTRA_AGENT_LOG_DIRECTORY" in deployment
 
 
 def test_postgres_transport_enables_multi_replica_and_shared_journal() -> None:
     deployment = read("templates/agent-deployment.yaml")
     values = read("values.yaml")
 
-    assert "RAAGA_TRANSPORT" in deployment
-    assert "RAAGA_BUS_DATABASE" in deployment
+    assert "ARTIO_ORCHESTRA_TRANSPORT" in deployment
+    assert "ARTIO_ORCHESTRA_BUS_DATABASE" in deployment
     assert "{{- if eq .Values.transport \"postgres\" }}" in deployment
     # Kafka-only plumbing is conditional in postgres mode.
     assert "{{- if eq .Values.transport \"kafka\" }}" in deployment
     # In postgres mode the journal is shared: per-pod state is ephemeral.
     assert "# Durable agent state (execution journal) lives in PostgreSQL" in deployment
     assert "transport: kafka" in values
-    assert "secretName: raaga-bus-database" in values
+    assert "secretName: artio-orchestra-bus-database" in values

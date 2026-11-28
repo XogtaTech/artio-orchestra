@@ -3,9 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from raaga_core import TriggerContext, TriggerType
-from raaga_agent.local_triggers import LocalConditionEvaluator, WatchExpired
-from raaga_master.scheduler import scheduled_trigger_type
+from artio_orchestra_core import TriggerContext, TriggerType
+from artio_orchestra_agent.local_triggers import LocalConditionEvaluator, WatchExpired
+from artio_orchestra_master.scheduler import scheduled_trigger_type
 
 
 class _Plan:
@@ -38,8 +38,8 @@ def test_arrival_releases_once_per_file_and_hands_the_file_to_the_job(tmp_path):
     (landing / "card_txn_2026-09-01.dat").write_bytes(b"day one")
     assert ev.ready(first, t0 + timedelta(seconds=1)) is True
     env = ev.environment_for(first)
-    assert env["RAAGA_WATCH_FILES"] == str(landing / "card_txn_2026-09-01.dat")
-    assert env["RAAGA_WATCH_PATTERN"] == "card_txn_*.dat"
+    assert env["ARTIO_ORCHESTRA_WATCH_FILES"] == str(landing / "card_txn_2026-09-01.dat")
+    assert env["ARTIO_ORCHESTRA_WATCH_PATTERN"] == "card_txn_*.dat"
 
     # The next dispatch of the same job is not released by the same file.
     second = _Plan("m2", _details(landing))
@@ -76,7 +76,7 @@ def test_two_waiting_dispatches_do_not_skip_each_other_forever():
     reported the other as a duplicate on every cycle, the cycle returned
     before polling the bus, and no other dispatch was ever taken."""
     from types import SimpleNamespace
-    from raaga_agent.consumer import WorkConsumer
+    from artio_orchestra_agent.consumer import WorkConsumer
 
     class Consumer:
         def __init__(self):
@@ -92,17 +92,17 @@ def test_two_waiting_dispatches_do_not_skip_each_other_forever():
 
 
 def test_a_json_marker_releases_the_run_with_its_contents_as_parameters(tmp_path):
-    from raaga_agent.local_triggers import marker_parameters
+    from artio_orchestra_agent.local_triggers import marker_parameters
     landing = tmp_path / "landing"
     landing.mkdir()
     (landing / "card_txn_2026-09-04.dat").write_bytes(b"data")
     marker = landing / "card_txn_2026-09-04.ctl"
     marker.write_text('{"data_file": "card_txn_2026-09-04.dat", "business_date": "2026-09-04", "records": 500000, "final": true, "nested": {"x": 1}}')
     assert marker_parameters(str(marker)) == {
-        "RAAGA_PARAM_DATA_FILE": "card_txn_2026-09-04.dat",
-        "RAAGA_PARAM_BUSINESS_DATE": "2026-09-04",
-        "RAAGA_PARAM_RECORDS": "500000",
-        "RAAGA_PARAM_FINAL": "true",
+        "ARTIO_ORCHESTRA_PARAM_DATA_FILE": "card_txn_2026-09-04.dat",
+        "ARTIO_ORCHESTRA_PARAM_BUSINESS_DATE": "2026-09-04",
+        "ARTIO_ORCHESTRA_PARAM_RECORDS": "500000",
+        "ARTIO_ORCHESTRA_PARAM_FINAL": "true",
     }
     ev = LocalConditionEvaluator()
     t0 = datetime.now(timezone.utc)
@@ -110,9 +110,9 @@ def test_a_json_marker_releases_the_run_with_its_contents_as_parameters(tmp_path
     plan = _Plan("m1", details)
     assert ev.ready(plan, t0) is True
     env = ev.environment_for(plan)
-    assert env["RAAGA_MARKER_FILE"] == str(marker)
-    assert env["RAAGA_PARAM_DATA_FILE"] == "card_txn_2026-09-04.dat"
-    assert env["RAAGA_WATCH_FILES"] == str(marker)   # the data file did not match the pattern; the marker did
+    assert env["ARTIO_ORCHESTRA_MARKER_FILE"] == str(marker)
+    assert env["ARTIO_ORCHESTRA_PARAM_DATA_FILE"] == "card_txn_2026-09-04.dat"
+    assert env["ARTIO_ORCHESTRA_WATCH_FILES"] == str(marker)   # the data file did not match the pattern; the marker did
 
 
 def test_a_used_marker_is_renamed_after_success_and_no_longer_matches(tmp_path):

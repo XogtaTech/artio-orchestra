@@ -1,6 +1,6 @@
 """Settings belong to an administrator; operators define and schedule jobs.
 
-The same split snook-api makes, in Raaga's terms. An administrator decides
+The same split artio-ingest-api makes, in Artio Orchestra's terms. An administrator decides
 where jobs may run, which identity an environment may assume, how much
 concurrency a project has and which days are business days. Operators define
 jobs, schedule them, request runs and record governance evidence.
@@ -16,17 +16,17 @@ or grant an environment a new identity to assume.
 
 from fastapi.testclient import TestClient
 
-from raaga_master import auth as A
-from raaga_master.api import SETTINGS_ROUTES, create_api
+from artio_orchestra_master import auth as A
+from artio_orchestra_master.api import SETTINGS_ROUTES, create_api
 
 
-ADMIN_ROLE = "raaga-admins"
+ADMIN_ROLE = "artio-orchestra-admins"
 
 
 def headers(*, admin: bool, project="finance", operator="rajesh"):
-    values = {"X-Raaga-Project-ID": project, "X-Raaga-Operator-ID": operator}
+    values = {"X-Artio-Orchestra-Project-ID": project, "X-Artio-Orchestra-Operator-ID": operator}
     if admin:
-        values["X-Raaga-Operator-Roles"] = ADMIN_ROLE
+        values["X-Artio-Orchestra-Operator-Roles"] = ADMIN_ROLE
     return values
 
 
@@ -65,7 +65,7 @@ def test_an_operator_may_still_do_their_own_work():
     """The positive half, and the reason the product still functions.
 
     A split that refused operators everything would satisfy the test above and
-    leave Raaga usable by one person. Defining a job, scheduling it and asking
+    leave Artio Orchestra usable by one person. Defining a job, scheduling it and asking
     for a run is the work, and none of it is a setting.
     """
     client = TestClient(create_api())
@@ -109,7 +109,7 @@ def test_with_no_admin_role_configured_nobody_may_change_settings(monkeypatch):
     whether a deployment that forgot one line of configuration restricts
     settings or does not.
     """
-    monkeypatch.delenv("RAAGA_ADMIN_ROLE", raising=False)
+    monkeypatch.delenv("ARTIO_ORCHESTRA_ADMIN_ROLE", raising=False)
     client = TestClient(create_api())
 
     response = client.post("/projects/finance/environments",
@@ -126,7 +126,7 @@ def test_the_write_role_alone_is_not_the_admin_role():
 
     response = client.post(
         "/projects/finance/environments",
-        headers={**headers(admin=False), "X-Raaga-Operator-Roles": "operator"},
+        headers={**headers(admin=False), "X-Artio-Orchestra-Operator-Roles": "operator"},
         json=environment_payload())
 
     assert response.status_code == 403
@@ -164,9 +164,9 @@ def test_every_settings_route_is_registered_and_refuses_an_operator():
 
 
 def test_a_route_outside_the_table_is_not_treated_as_a_setting():
-    """The default is the opposite of snook-api's, and deliberately so.
+    """The default is the opposite of artio-ingest-api's, and deliberately so.
 
-    Raaga already refuses every mutation from a principal without the write
+    Artio Orchestra already refuses every mutation from a principal without the write
     role, so an unclassified route is not unguarded — it is guarded at the
     operator tier. Defaulting it to admin instead would mean a new endpoint
     silently stops working for everybody who is not an administrator, which in
@@ -177,7 +177,7 @@ def test_a_route_outside_the_table_is_not_treated_as_a_setting():
     """
     from starlette.requests import Request
 
-    from raaga_master.api import settings_route
+    from artio_orchestra_master.api import settings_route
 
     client = TestClient(create_api())
     scope = {"type": "http", "method": "POST", "path": "/projects/finance/jobs",
@@ -194,7 +194,7 @@ def test_a_groups_claim_names_an_administrator(monkeypatch):
     Reading it alongside "roles" means a deployment does not have to remap a
     claim just to name its administrators.
     """
-    monkeypatch.setenv("RAAGA_ADMIN_ROLE", ADMIN_ROLE)
+    monkeypatch.setenv("ARTIO_ORCHESTRA_ADMIN_ROLE", ADMIN_ROLE)
     claims = {"sub": "alice", "projects": ["finance"], "groups": [ADMIN_ROLE]}
 
     principal = A.JwtClaims(None, None, lambda: 0).principal(claims)
@@ -209,9 +209,9 @@ def test_a_groups_claim_names_an_administrator(monkeypatch):
 
 
 def test_the_admin_role_matches_regardless_of_case(monkeypatch):
-    monkeypatch.setenv("RAAGA_ADMIN_ROLE", ADMIN_ROLE)
+    monkeypatch.setenv("ARTIO_ORCHESTRA_ADMIN_ROLE", ADMIN_ROLE)
     principal = A.Principal("alice", frozenset({"finance"}),
-                            frozenset({"operator", "RAAGA-Admins"}), {})
+                            frozenset({"operator", "ARTIO-ORCHESTRA-Admins"}), {})
 
     assert principal.is_admin()
 
@@ -229,7 +229,7 @@ def test_a_forged_roles_header_does_not_confer_admin_by_default(monkeypatch):
     and header mode is the default outside the Helm chart — so this is what a
     deployment gets by not choosing.
     """
-    monkeypatch.delenv("RAAGA_HEADER_TRUST", raising=False)
+    monkeypatch.delenv("ARTIO_ORCHESTRA_HEADER_TRUST", raising=False)
     client = TestClient(create_api())
 
     response = client.post("/projects/finance/environments",
@@ -246,7 +246,7 @@ def test_declaring_the_ingress_restores_it(monkeypatch):
     administration altogether, which would leave every header-mode deployment
     unable to configure itself.
     """
-    monkeypatch.setenv("RAAGA_HEADER_TRUST", "true")
+    monkeypatch.setenv("ARTIO_ORCHESTRA_HEADER_TRUST", "true")
     client = TestClient(create_api())
 
     response = client.post("/projects/finance/environments",
@@ -262,12 +262,12 @@ def test_the_write_role_is_untouched_by_the_header_trust_rule(monkeypatch):
     that is its documented posture. Tightening the administrator role must not
     quietly stop operators doing their own work.
     """
-    monkeypatch.delenv("RAAGA_HEADER_TRUST", raising=False)
-    monkeypatch.setenv("RAAGA_HEADER_TRUST", "true")
+    monkeypatch.delenv("ARTIO_ORCHESTRA_HEADER_TRUST", raising=False)
+    monkeypatch.setenv("ARTIO_ORCHESTRA_HEADER_TRUST", "true")
     client = TestClient(create_api())
     client.post("/projects/finance/environments", headers=headers(admin=True),
                 json=environment_payload())
-    monkeypatch.delenv("RAAGA_HEADER_TRUST", raising=False)
+    monkeypatch.delenv("ARTIO_ORCHESTRA_HEADER_TRUST", raising=False)
 
     job = client.post("/projects/finance/jobs", headers=headers(admin=False), json={
         "job_id": "daily-ledger", "name": "Daily ledger", "job_type": "batch",
@@ -286,13 +286,13 @@ def test_a_signed_token_needs_an_issuer_and_audience_to_confer_admin(monkeypatch
     from an unrelated issuer that happens to verify would carry its own groups
     claim straight into the administrator role.
     """
-    monkeypatch.delenv("RAAGA_OIDC_ISSUER", raising=False)
-    monkeypatch.delenv("RAAGA_OIDC_AUDIENCE", raising=False)
+    monkeypatch.delenv("ARTIO_ORCHESTRA_OIDC_ISSUER", raising=False)
+    monkeypatch.delenv("ARTIO_ORCHESTRA_OIDC_AUDIENCE", raising=False)
 
     problem = A.admin_channel_problem("jwks", "", "")
 
-    assert "RAAGA_OIDC_ISSUER" in problem
-    assert A.admin_channel_problem("jwks", "https://idp", "raaga") == ""
+    assert "ARTIO_ORCHESTRA_OIDC_ISSUER" in problem
+    assert A.admin_channel_problem("jwks", "https://idp", "artio-orchestra") == ""
 
 
 def test_a_settings_path_with_an_odd_verb_is_still_classified(monkeypatch):
@@ -305,7 +305,7 @@ def test_a_settings_path_with_an_odd_verb_is_still_classified(monkeypatch):
     """
     from starlette.requests import Request
 
-    from raaga_master.api import settings_route
+    from artio_orchestra_master.api import settings_route
 
     client = TestClient(create_api())
     scope = {"type": "http", "method": "PATCH", "root_path": "", "headers": [],

@@ -15,13 +15,13 @@ def test_gke_values_use_artifact_registry_workload_identity_and_secrets() -> Non
 
     for values in (master, agent):
         assert "-docker.pkg.dev/" in values
-        assert "/raaga-" in values
+        assert "/artio-orchestra-" in values
         assert "iam.gke.io/gcp-service-account:" in values
         assert "metadataSecretName:" in values
         assert "metadataConnection: null" in values
         assert "secretName:" in values
     assert "storageClassName: premium-rwo" in master
-    assert "name: raaga-runtime" in agent
+    assert "name: artio-orchestra-runtime" in agent
     assert "targetEnvironments:" in agent
 
 

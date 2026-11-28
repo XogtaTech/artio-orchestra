@@ -24,7 +24,7 @@ agent:
     annotations: {}
   podLabels: {}
   image:
-    repository: ghcr.io/xogtatech/raaga-agent
+    repository: ghcr.io/xogtatech/artio-orchestra-agent
     tag: "0.1.0"
     pullPolicy: IfNotPresent
   replicas: 1
@@ -34,13 +34,13 @@ agent:
     size: 1Gi
   # Managed runtimes this agent may launch. Only the AWS aliases (lambda,
   # glue, emr) are constructible from chart values alone; they require the
-  # agent image to include the AWS SDK extra (pip install 'raaga[aws]').
+  # agent image to include the AWS SDK extra (pip install 'artio-orchestra[aws]').
   managedRuntimes: []
   logs:
     # Stream job stdout/stderr to per-run files under the state volume.
     # Files follow the state claim lifecycle; size the claim accordingly.
     enabled: false
-    path: /var/lib/raaga/logs
+    path: /var/lib/artio-orchestra/logs
   # Further Secrets or ConfigMaps whose keys become the agent's environment:
   # a cloud's identity for the work it runs, kept out of the image.
   extraEnvFrom: []
@@ -52,6 +52,10 @@ agent:
       cpu: "1"
       memory: 1Gi
   targetEnvironments: []
+  # /tmp is node-local (emptyDir) unless this is set; set it for jobs that
+  # spill more than the node's ephemeral storage allows, e.g.
+  #   scratch: { size: 200Gi, storageClassName: standard-rwo, fsGroup: 1000 }
+  scratch: null
 
 # Master/Child transport: kafka (default) or postgres. The postgres bus runs
 # the same MessageBus contract over a durable database for mature workspaces
@@ -60,18 +64,18 @@ transport: kafka
 
 bus:
   postgres:
-    secretName: raaga-bus-database
+    secretName: artio-orchestra-bus-database
     secretKey: dsn
     # How long a claimed-but-unacknowledged record stays exclusive before
     # another replica may reclaim it; also the failover detection window.
     leaseSeconds: 300
 
 kafka:
-  bootstrapServers: kafka.raaga.internal:9094
-  secretName: raaga-agent-kafka
+  bootstrapServers: kafka.artio-orchestra.internal:9094
+  secretName: artio-orchestra-agent-kafka
 
 airflow:
-  # Child Airflow is installed by default; set false to deploy only the Raaga
+  # Child Airflow is installed by default; set false to deploy only the Artio Orchestra
   # agent consumer (used by the kind smoke, which asserts the Kafka path).
   enabled: true
   executor: KubernetesExecutor
@@ -96,21 +100,21 @@ airflow:
       enabled: false
   scheduler:
     extraVolumes:
-      - name: raaga-generic-dag
+      - name: artio-orchestra-generic-dag
         configMap:
-          name: raaga-generic-dag
+          name: artio-orchestra-generic-dag
     extraVolumeMounts:
-      - name: raaga-generic-dag
-        mountPath: /opt/airflow/dags/raaga_generic.py
-        subPath: raaga_generic.py
+      - name: artio-orchestra-generic-dag
+        mountPath: /opt/airflow/dags/artio_orchestra_generic.py
+        subPath: artio_orchestra_generic.py
         readOnly: true
   workers:
     extraVolumes:
-      - name: raaga-generic-dag
+      - name: artio-orchestra-generic-dag
         configMap:
-          name: raaga-generic-dag
+          name: artio-orchestra-generic-dag
     extraVolumeMounts:
-      - name: raaga-generic-dag
-        mountPath: /opt/airflow/dags/raaga_generic.py
-        subPath: raaga_generic.py
+      - name: artio-orchestra-generic-dag
+        mountPath: /opt/airflow/dags/artio_orchestra_generic.py
+        subPath: artio_orchestra_generic.py
         readOnly: true

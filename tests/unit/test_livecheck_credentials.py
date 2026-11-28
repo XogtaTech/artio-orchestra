@@ -7,12 +7,12 @@ from ci import livecheck_credentials
 
 def test_vault_check_fails_closed_without_configuration(monkeypatch) -> None:
     for variable in (
-        "RAAGA_LIVECHECK_VAULT_ADDR",
-        "RAAGA_LIVECHECK_VAULT_TOKEN",
-        "RAAGA_LIVECHECK_VAULT_PATH",
+        "ARTIO_ORCHESTRA_LIVECHECK_VAULT_ADDR",
+        "ARTIO_ORCHESTRA_LIVECHECK_VAULT_TOKEN",
+        "ARTIO_ORCHESTRA_LIVECHECK_VAULT_PATH",
     ):
         monkeypatch.delenv(variable, raising=False)
-    with pytest.raises(livecheck_credentials.LiveCheckFailure, match="RAAGA_LIVECHECK_VAULT"):
+    with pytest.raises(livecheck_credentials.LiveCheckFailure, match="ARTIO_ORCHESTRA_LIVECHECK_VAULT"):
         livecheck_credentials.check_vault()
 
 

@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from raaga_master.impact_analysis import ImpactAnalyzer, ImpactNotificationRouter
-from raaga_master.notifications import SQLiteNotificationOutbox
+from artio_orchestra_master.impact_analysis import ImpactAnalyzer, ImpactNotificationRouter
+from artio_orchestra_master.notifications import SQLiteNotificationOutbox
 
 
 def event(project, event_id, consumed=(), produced=(), component="spark"):

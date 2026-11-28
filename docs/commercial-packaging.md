@@ -1,14 +1,14 @@
-# Raaga commercial packaging
+# Artio Orchestra commercial packaging
 
 > Commercial draft for design-partner discussion. Prices are not a public offer and require approval before publication.
 
 ## Meter
 
-The billing meter is **ORCHESTRATED_WORKLOADS**: one unique work dispatch accepted by Raaga for a project. Scheduler, manual, and recovery dispatches use the same meter.
+The billing meter is **ORCHESTRATED_WORKLOADS**: one unique work dispatch accepted by Artio Orchestra for a project. Scheduler, manual, and recovery dispatches use the same meter.
 
 Transport retries with the same dispatch ID are counted once. A recovery rerun has a new deterministic dispatch ID and is a new workload. Usage is grouped by UTC calendar month. Agents, users, jobs, environments, and retained run records are not metered.
 
-`RAAGA_WORKLOAD_ALLOWANCES` configures enforced monthly project limits as a JSON object, for example:
+`ARTIO_ORCHESTRA_WORKLOAD_ALLOWANCES` configures enforced monthly project limits as a JSON object, for example:
 
 ```json
 {"finance": 50000, "marketing": 10000}

@@ -1,4 +1,4 @@
-from raaga_master import postgres_registry
+from artio_orchestra_master import postgres_registry
 
 
 class FakeConnection:
@@ -20,7 +20,7 @@ class FakeConnection:
 
 
 def test_postgres_registry_migrates_recovery_policy(monkeypatch) -> None:
-    connection = FakeConnection("postgresql://example/raaga")
+    connection = FakeConnection("postgresql://example/artio-orchestra")
     monkeypatch.setattr(postgres_registry, "_PostgresConnection", lambda dsn: connection)
 
     registry = postgres_registry.PostgresEnvironmentRegistry(connection.dsn)

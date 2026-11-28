@@ -1,5 +1,5 @@
 #!/bin/sh
 set -eu
 
-runner=${RAAGA_SQL_RUNNER_PATH:-/opt/raaga/sql_runner.py}
+runner=${ARTIO_ORCHESTRA_SQL_RUNNER_PATH:-/opt/artio-orchestra/sql_runner.py}
 exec python3 "$runner" "$@"

@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from raaga_master.retention import (
+from artio_orchestra_master.retention import (
     MasterRetentionCoordinator,
     RetentionPolicy,
     RetentionReport,
@@ -81,8 +81,8 @@ def test_sqlite_retention_metrics_accumulate_and_render(tmp_path) -> None:
     metrics.record_failure(at)
 
     rendered = metrics.prometheus()
-    assert "raaga_retention_runs_total 2" in rendered
-    assert "raaga_retention_rows_purged_total 5" in rendered
-    assert "raaga_retention_rows_purged_total_scheduler_runs 5" in rendered
-    assert "raaga_retention_failures_total 1" in rendered
-    assert "raaga_retention_last_run_timestamp_seconds " in rendered
+    assert "artio_orchestra_retention_runs_total 2" in rendered
+    assert "artio_orchestra_retention_rows_purged_total 5" in rendered
+    assert "artio_orchestra_retention_rows_purged_total_scheduler_runs 5" in rendered
+    assert "artio_orchestra_retention_failures_total 1" in rendered
+    assert "artio_orchestra_retention_last_run_timestamp_seconds " in rendered

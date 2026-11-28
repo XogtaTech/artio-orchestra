@@ -1,5 +1,5 @@
 {
-  "title": "Raaga Platform",
+  "title": "Artio Orchestra Platform",
   "schemaVersion": 39,
   "version": 1,
   "panels": [
@@ -8,7 +8,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "sum by (status) (rate(raaga_api_requests_total[5m]))",
+          "expr": "sum by (status) (rate(artio_orchestra_api_requests_total[5m]))",
           "legendFormat": "{{status}}"
         }
       ]
@@ -18,7 +18,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "sum by (worker) (rate(raaga_worker_cycles_total[5m]))",
+          "expr": "sum by (worker) (rate(artio_orchestra_worker_cycles_total[5m]))",
           "legendFormat": "{{worker}}"
         }
       ]
@@ -28,7 +28,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "raaga_retention_rows_purged_total"
+          "expr": "artio_orchestra_retention_rows_purged_total"
         }
       ]
     },
@@ -37,7 +37,7 @@
       "type": "table",
       "targets": [
         {
-          "expr": "time() - raaga_worker_last_success_timestamp_seconds",
+          "expr": "time() - artio_orchestra_worker_last_success_timestamp_seconds",
           "format": "table"
         }
       ]

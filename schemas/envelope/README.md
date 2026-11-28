@@ -11,6 +11,6 @@ Common header on every Kafka message, regardless of type.
 ## What to build here
 - The envelope schema, versioned, with an explicit compatibility policy.
 - Helpers for stamping/reading correlation + partition keys (used by
-  `libs/raaga_kafka`).
+  `libs/artio_orchestra_kafka`).
 
-Refs: raaga-message-contract § Standard envelope.
+Refs: artio-orchestra-message-contract § Standard envelope.

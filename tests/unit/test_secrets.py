@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from raaga_secrets import MountedSecretStore, SecretReference
+from artio_orchestra_secrets import MountedSecretStore, SecretReference
 
 
 def write_secret(root: Path, name: str, key: str, value: bytes) -> None:
@@ -12,12 +12,12 @@ def write_secret(root: Path, name: str, key: str, value: bytes) -> None:
 
 
 def test_store_reads_text_json_and_bytes_without_exposing_repr(tmp_path: Path) -> None:
-    write_secret(tmp_path, "raaga-db", "connection", b"postgresql://db")
-    write_secret(tmp_path, "raaga-webhooks", "webhooks.json", b'{"ops":"https://hook"}')
+    write_secret(tmp_path, "artio-orchestra-db", "connection", b"postgresql://db")
+    write_secret(tmp_path, "artio-orchestra-webhooks", "webhooks.json", b'{"ops":"https://hook"}')
     store = MountedSecretStore(tmp_path)
 
-    connection = store.get("secret://raaga-db/connection")
-    webhooks = store.get(SecretReference("raaga-webhooks", "webhooks.json"))
+    connection = store.get("secret://artio-orchestra-db/connection")
+    webhooks = store.get(SecretReference("artio-orchestra-webhooks", "webhooks.json"))
 
     assert connection.reveal_bytes() == b"postgresql://db"
     assert connection.reveal_text() == "postgresql://db"
@@ -27,25 +27,25 @@ def test_store_reads_text_json_and_bytes_without_exposing_repr(tmp_path: Path) -
 
 
 def test_store_observes_projected_volume_rotation(tmp_path: Path) -> None:
-    write_secret(tmp_path, "raaga-db", "connection", b"first")
+    write_secret(tmp_path, "artio-orchestra-db", "connection", b"first")
     store = MountedSecretStore(tmp_path)
 
-    assert store.get("secret://raaga-db/connection").reveal_text() == "first"
+    assert store.get("secret://artio-orchestra-db/connection").reveal_text() == "first"
 
-    write_secret(tmp_path, "raaga-db", "connection", b"rotated")
-    assert store.get("secret://raaga-db/connection").reveal_text() == "rotated"
+    write_secret(tmp_path, "artio-orchestra-db", "connection", b"rotated")
+    assert store.get("secret://artio-orchestra-db/connection").reveal_text() == "rotated"
 
 
 @pytest.mark.parametrize(
     "uri",
     [
-        "https://raaga-db/connection",
-        "secret://raaga-db",
+        "https://artio-orchestra-db/connection",
+        "secret://artio-orchestra-db",
         "secret://Bad_Name/connection",
-        "secret://raaga-db/../connection",
-        "secret://raaga-db/not allowed",
-        "secret://user:password@raaga-db/connection",
-        "secret://raaga-db/connection?version=1",
+        "secret://artio-orchestra-db/../connection",
+        "secret://artio-orchestra-db/not allowed",
+        "secret://user:password@artio-orchestra-db/connection",
+        "secret://artio-orchestra-db/connection?version=1",
     ],
 )
 def test_reference_rejects_malformed_or_credential_bearing_uris(uri: str) -> None:
@@ -56,20 +56,20 @@ def test_reference_rejects_malformed_or_credential_bearing_uris(uri: str) -> Non
 def test_store_rejects_symlink_escape(tmp_path: Path) -> None:
     outside = tmp_path.parent / "outside-secret"
     outside.write_bytes(b"must-not-read")
-    directory = tmp_path / "raaga-db"
+    directory = tmp_path / "artio-orchestra-db"
     directory.mkdir()
     (directory / "connection").symlink_to(outside)
     store = MountedSecretStore(tmp_path)
 
     with pytest.raises(ValueError, match="outside mount root"):
-        store.get("secret://raaga-db/connection")
+        store.get("secret://artio-orchestra-db/connection")
 
 
 def test_reference_round_trips_uniform_name_and_key() -> None:
     reference = SecretReference.parse(
-        "secret://raaga-notification-webhooks/webhooks.json"
+        "secret://artio-orchestra-notification-webhooks/webhooks.json"
     )
 
-    assert reference.name == "raaga-notification-webhooks"
+    assert reference.name == "artio-orchestra-notification-webhooks"
     assert reference.key == "webhooks.json"
-    assert reference.uri == "secret://raaga-notification-webhooks/webhooks.json"
+    assert reference.uri == "secret://artio-orchestra-notification-webhooks/webhooks.json"

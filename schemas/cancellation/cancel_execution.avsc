@@ -1,7 +1,7 @@
 {
   "type": "record",
   "name": "CancelExecution",
-  "namespace": "com.xogtatech.raaga.v1",
+  "namespace": "com.xogtatech.artio.orchestra.v1",
   "doc": "Idempotent request for the owning Agent to cancel a dispatched execution.",
   "fields": [
     {"name": "command_id", "type": "string"},

@@ -8,4 +8,4 @@ Deployment config/values for the control-plane Airflow instance.
 - Wiring to scheduler/dispatcher components.
 
 Note: Postgres here is Airflow metadata only — NOT the comms bus (that's Kafka).
-Refs: raaga-kubernetes-deployment.
+Refs: artio-orchestra-kubernetes-deployment.

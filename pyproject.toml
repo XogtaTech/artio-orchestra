@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "raaga"
+name = "artio-orchestra"
 version = "0.1.0"
 description = "Controlled multi-environment orchestration platform by XogtaTech"
 license = { file = "LICENSE" }
@@ -11,11 +11,11 @@ requires-python = ">=3.9"
 dependencies = ["avro>=1.11,<2", "croniter>=2,<7", "cryptography>=42,<47", "fastapi>=0.115,<1", "fastavro>=1.9,<2", "psycopg[binary]>=3.2,<4", "uvicorn>=0.30,<1"]
 
 [project.scripts]
-raaga = "raaga_cli.app:main"
+artio-orchestra = "artio_orchestra_cli.app:main"
 
 [project.optional-dependencies]
 dev = ["httpx>=0.27,<1", "pytest>=8,<9", "PyYAML>=6,<7", "ruff>=0.6,<1"]
-# The published bundle parser; raaga_master.governance_bundle stands in when it is absent.
+# The published bundle parser; artio_orchestra_master.governance_bundle stands in when it is absent.
 governance = ["xogtatech-governance-bindings==1.1.0"]
 kafka = ["confluent-kafka>=2.5,<3"]
 aws = ["boto3>=1.34,<2"]
@@ -23,8 +23,8 @@ gcp = ["google-cloud-dataproc>=5,<6", "google-cloud-functions>=1,<2", "google-cl
 azure = ["azure-mgmt-datafactory>=6,<10"]
 
 [tool.setuptools]
-packages = ["ci", "raaga_agent", "raaga_calendar", "raaga_cli", "raaga_core", "raaga_identity", "raaga_kafka", "raaga_master", "raaga_migration", "raaga_migration.autosys", "raaga_migration.controlm", "raaga_migration.tidal", "raaga_secrets", "raaga_storage"]
-package-dir = {ci = "ci", raaga_agent = "agent/src/raaga_agent", raaga_calendar = "libs/raaga_calendar/src/raaga_calendar", raaga_cli = "tools/raaga_cli", raaga_core = "libs/raaga_core/src/raaga_core", raaga_identity = "libs/raaga_identity/src/raaga_identity", raaga_kafka = "libs/raaga_kafka/src/raaga_kafka", raaga_master = "master/src/raaga_master", raaga_migration = "migration", "raaga_migration.autosys" = "migration/autosys", "raaga_migration.controlm" = "migration/controlm", "raaga_migration.tidal" = "migration/tidal", raaga_secrets = "libs/raaga_secrets/src/raaga_secrets", raaga_storage = "libs/raaga_storage/src/raaga_storage"}
+packages = ["ci", "artio_orchestra_agent", "artio_orchestra_calendar", "artio_orchestra_cli", "artio_orchestra_core", "artio_orchestra_identity", "artio_orchestra_kafka", "artio_orchestra_master", "artio_orchestra_migration", "artio_orchestra_migration.autosys", "artio_orchestra_migration.controlm", "artio_orchestra_migration.tidal", "artio_orchestra_secrets", "artio_orchestra_storage"]
+package-dir = {ci = "ci", artio_orchestra_agent = "agent/src/artio_orchestra_agent", artio_orchestra_calendar = "libs/artio_orchestra_calendar/src/artio_orchestra_calendar", artio_orchestra_cli = "tools/artio_orchestra_cli", artio_orchestra_core = "libs/artio_orchestra_core/src/artio_orchestra_core", artio_orchestra_identity = "libs/artio_orchestra_identity/src/artio_orchestra_identity", artio_orchestra_kafka = "libs/artio_orchestra_kafka/src/artio_orchestra_kafka", artio_orchestra_master = "master/src/artio_orchestra_master", artio_orchestra_migration = "migration", "artio_orchestra_migration.autosys" = "migration/autosys", "artio_orchestra_migration.controlm" = "migration/controlm", "artio_orchestra_migration.tidal" = "migration/tidal", artio_orchestra_secrets = "libs/artio_orchestra_secrets/src/artio_orchestra_secrets", artio_orchestra_storage = "libs/artio_orchestra_storage/src/artio_orchestra_storage"}
 
 [tool.pytest.ini_options]
 addopts = "-q"

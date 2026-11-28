@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from raaga_master.postgres import PostgresConnection
+from artio_orchestra_master.postgres import PostgresConnection
 
 
 class FakeConnection:

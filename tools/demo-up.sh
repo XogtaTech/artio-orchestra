@@ -1,5 +1,5 @@
 #!/bin/sh
-# Start the whole Raaga demo: a real control plane on kind plus the console.
+# Start the whole Artio Orchestra demo: a real control plane on kind plus the console.
 #
 # Everything the console shows is produced by the installed system - the Master
 # schedules, Kafka carries the dispatch, a Child agent executes it, and the
@@ -12,14 +12,14 @@
 # seconds. Ctrl-C stops the console and the port-forward; the cluster is left
 # running so the next start is fast. Remove it with:
 #
-#   kind delete cluster --name raaga-smoke
+#   kind delete cluster --name artio-orchestra-smoke
 
 set -eu
 
 repository_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repository_root"
 
-smoke_namespace=raaga-smoke
+smoke_namespace=artio-orchestra-smoke
 project_id=finance
 environment_ref=finance-k8s
 tenant_id=xogta
@@ -58,24 +58,24 @@ fi
 
 # 1. Ensure the control plane exists and runs current code. The smoke script is
 #    the installer: it builds the images, installs every chart, and asserts one
-#    real run. Set RAAGA_DEMO_REBUILD=1 after changing Master or Agent code, or
+#    real run. Set ARTIO_ORCHESTRA_DEMO_REBUILD=1 after changing Master or Agent code, or
 #    the cluster keeps serving the image it was installed with.
-if [ "${RAAGA_DEMO_REBUILD:-0}" = "1" ]; then
+if [ "${ARTIO_ORCHESTRA_DEMO_REBUILD:-0}" = "1" ]; then
     printf '%s\n' "Rebuilding images and reinstalling the control plane..."
-    RAAGA_RUN_KIND_SMOKE=1 RAAGA_KEEP_KIND=1 sh ci/smoke-kind.sh
-elif ! kubectl get deployment raaga-master-control --namespace "$smoke_namespace" >/dev/null 2>&1; then
+    ARTIO_ORCHESTRA_RUN_KIND_SMOKE=1 ARTIO_ORCHESTRA_KEEP_KIND=1 sh ci/smoke-kind.sh
+elif ! kubectl get deployment artio-orchestra-master-control --namespace "$smoke_namespace" >/dev/null 2>&1; then
     printf '%s\n' "No control plane found. Installing it (several minutes on first run)..."
-    RAAGA_RUN_KIND_SMOKE=1 RAAGA_KEEP_KIND=1 sh ci/smoke-kind.sh
+    ARTIO_ORCHESTRA_RUN_KIND_SMOKE=1 ARTIO_ORCHESTRA_KEEP_KIND=1 sh ci/smoke-kind.sh
 fi
 
-kubectl rollout status deployment/raaga-master-control \
+kubectl rollout status deployment/artio-orchestra-master-control \
     --namespace "$smoke_namespace" --timeout=300s
-kubectl rollout status deployment/raaga-agent \
+kubectl rollout status deployment/artio-orchestra-agent \
     --namespace "$smoke_namespace" --timeout=300s
 
 # 2. Expose the Master API where the console's proxy expects it.
 kubectl port-forward --namespace "$smoke_namespace" \
-    service/raaga-master-api "$api_port":8080 >/dev/null 2>&1 &
+    service/artio-orchestra-master-api "$api_port":8080 >/dev/null 2>&1 &
 port_forward_pid=$!
 
 attempts=0
@@ -90,7 +90,7 @@ done
 printf '%s\n' "Master API ready on http://127.0.0.1:$api_port"
 
 # 3. Seed the runnable hello-world catalogue. Already-registered jobs are kept.
-"$python_command" -m raaga_cli demo seed \
+"$python_command" -m artio_orchestra_cli demo seed \
     --base-url "http://127.0.0.1:$api_port" \
     --project-id "$project_id" \
     --environment-ref "$environment_ref" \
@@ -111,7 +111,7 @@ until curl --silent --fail --output /dev/null "http://127.0.0.1:5173/"; do
     sleep 2
 done
 
-printf '\n%s\n' "Raaga demo is up."
+printf '\n%s\n' "Artio Orchestra demo is up."
 printf '%s\n' "  Console:  http://127.0.0.1:5173   (project: $project_id)"
 printf '%s\n' "  API:      http://127.0.0.1:$api_port"
 printf '%s\n' "  Jobs page: hello-python, hello-shell, hello-container, hello-sql"

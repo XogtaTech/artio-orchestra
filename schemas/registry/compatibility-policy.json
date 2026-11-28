@@ -5,8 +5,8 @@
       "schema": "schemas/work_dispatch/work_dispatch.avsc",
       "references": [
         {
-          "name": "com.xogtatech.raaga.v1.Envelope",
-          "subject": "raaga-envelope",
+          "name": "com.xogtatech.artio.orchestra.v1.Envelope",
+          "subject": "artio-orchestra-envelope",
           "version": 1
         }
       ]
@@ -15,8 +15,8 @@
       "schema": "schemas/outcome/outcome.avsc",
       "references": [
         {
-          "name": "com.xogtatech.raaga.v1.Envelope",
-          "subject": "raaga-envelope",
+          "name": "com.xogtatech.artio.orchestra.v1.Envelope",
+          "subject": "artio-orchestra-envelope",
           "version": 1
         }
       ]
@@ -25,8 +25,8 @@
       "schema": "schemas/heartbeat/heartbeat.avsc",
       "references": [
         {
-          "name": "com.xogtatech.raaga.v1.Envelope",
-          "subject": "raaga-envelope",
+          "name": "com.xogtatech.artio.orchestra.v1.Envelope",
+          "subject": "artio-orchestra-envelope",
           "version": 1
         }
       ]

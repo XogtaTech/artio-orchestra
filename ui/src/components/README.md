@@ -8,4 +8,4 @@ Palate-language building blocks:
   event, resource-pool selector
 - Environment card, JSON-parameters disclosure (`extra_attributes`)
 
-Refs: raaga-ui-design-language § components.
+Refs: artio-orchestra-ui-design-language § components.

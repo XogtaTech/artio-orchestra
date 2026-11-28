@@ -2,8 +2,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from raaga_master.run_trends import SlaObservation
-from raaga_master.sla_prediction import QuantileSlaPredictor
+from artio_orchestra_master.run_trends import SlaObservation
+from artio_orchestra_master.sla_prediction import QuantileSlaPredictor
 
 
 START = datetime(2026, 7, 1, tzinfo=timezone.utc)

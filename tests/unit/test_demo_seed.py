@@ -3,7 +3,7 @@ from typing import Any, Dict, List
 
 import pytest
 
-from raaga_cli.demo import (
+from artio_orchestra_cli.demo import (
     HELLO_WORLD_JOBS,
     DemoSeedError,
     job_payload,
@@ -139,8 +139,8 @@ def test_seed_registers_a_job_and_schedule_for_each_definition() -> None:
     job_calls = [call for call in recorder.calls if call["url"].endswith("/jobs")]
     assert len(job_calls) == len(HELLO_WORLD_JOBS)
     for call in recorder.calls:
-        assert call["headers"]["x-raaga-project-id"] == "finance"
-        assert call["headers"]["x-raaga-operator-id"] == "operator@example.com"
+        assert call["headers"]["x-artio-orchestra-project-id"] == "finance"
+        assert call["headers"]["x-artio-orchestra-operator-id"] == "operator@example.com"
 
 
 def test_seed_reports_existing_jobs_without_failing() -> None:

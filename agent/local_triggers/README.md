@@ -9,7 +9,7 @@ Conditions the on-prem Master cannot see and must be judged on the agent.
 - Master dispatches a "watch-then-run" spec; this module does the wait, then the
   generic DAG runs.
 
-Refs: raaga-scheduling-model § Master vs Child evaluation (T2 is local).
+Refs: artio-orchestra-scheduling-model § Master vs Child evaluation (T2 is local).
 
 ## Implemented evaluator
 

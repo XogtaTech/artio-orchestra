@@ -26,11 +26,11 @@ def test_chart_uses_kraft_durable_storage_and_secure_listeners() -> None:
 def test_topics_match_the_transport_naming_contract() -> None:
     topics = read("templates/topics.yaml")
 
-    assert "topicName: raaga.{{ $tenant.id }}.{{ $project.id }}.work.dispatch" in topics
-    assert "topicName: raaga.{{ $tenant.id }}.{{ $project.id }}.control" in topics
-    assert "topicName: raaga.{{ $tenant.id }}.outcomes" in topics
-    assert "topicName: raaga.{{ $tenant.id }}.child-heartbeats" in topics
-    assert "topicName: raaga.{{ $tenant.id }}.dead-letter" in topics
+    assert "topicName: artio-orchestra.{{ $tenant.id }}.{{ $project.id }}.work.dispatch" in topics
+    assert "topicName: artio-orchestra.{{ $tenant.id }}.{{ $project.id }}.control" in topics
+    assert "topicName: artio-orchestra.{{ $tenant.id }}.outcomes" in topics
+    assert "topicName: artio-orchestra.{{ $tenant.id }}.child-heartbeats" in topics
+    assert "topicName: artio-orchestra.{{ $tenant.id }}.dead-letter" in topics
     assert "retention.ms: {{ $.Values.topics.work.retentionMs }}" in topics
     assert "retention.ms: {{ $.Values.topics.control.retentionMs }}" in topics
     assert "retention.ms: {{ $.Values.topics.outcomes.retentionMs }}" in topics
@@ -44,14 +44,14 @@ def test_agent_master_and_dead_letter_acls_are_literal_and_directionally_scoped(
     assert "name: {{ $project.agentId }}" in users
     assert "operations: [Read, Describe]" in users
     assert "operations: [Write, Describe]" in users
-    assert "name: raaga.{{ $tenant.id }}.child-heartbeats" in users
-    assert "name: raaga-master-heartbeats" in users
-    assert "name: raaga.{{ $tenant.id }}.{{ $project.id }}.control" in users
-    assert "name: raaga-agent-{{ $project.agentId }}-control" in users
-    assert "name: raaga-dead-letter-operator-{{ $tenant.id }}" in users
-    assert "name: raaga-dead-letter-operator-inspect" in users
-    assert "name: raaga-dead-letter-operator-replay" in users
-    assert users.count("name: raaga.{{ $tenant.id }}.dead-letter") == 3
+    assert "name: artio-orchestra.{{ $tenant.id }}.child-heartbeats" in users
+    assert "name: artio-orchestra-master-heartbeats" in users
+    assert "name: artio-orchestra.{{ $tenant.id }}.{{ $project.id }}.control" in users
+    assert "name: artio-orchestra-agent-{{ $project.agentId }}-control" in users
+    assert "name: artio-orchestra-dead-letter-operator-{{ $tenant.id }}" in users
+    assert "name: artio-orchestra-dead-letter-operator-inspect" in users
+    assert "name: artio-orchestra-dead-letter-operator-replay" in users
+    assert users.count("name: artio-orchestra.{{ $tenant.id }}.dead-letter") == 3
     assert users.count("patternType: literal") == 21
     assert "patternType: prefix" not in users
     assert "operations: [All]" not in users

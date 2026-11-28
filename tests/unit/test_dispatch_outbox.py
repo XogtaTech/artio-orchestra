@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from raaga_master.dispatch_outbox import (
+from artio_orchestra_master.dispatch_outbox import (
     DispatchPublisher,
     DispatchPublisherRun,
     DispatchRecord,
@@ -17,7 +17,7 @@ def dispatch(value: bytes = b"work", dispatch_id: str = "message-1") -> Dispatch
     return DispatchRecord(
         dispatch_id,
         "finance",
-        "raaga.xogta.finance.work.dispatch",
+        "artio-orchestra.xogta.finance.work.dispatch",
         "finance",
         value,
         NOW,

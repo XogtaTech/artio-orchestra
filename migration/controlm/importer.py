@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from datetime import time
 from typing import List, Mapping, Optional, Tuple
 
-from raaga_core import (
+from artio_orchestra_core import (
     ActionEvent,
     ActionType,
     DependencyCondition,
@@ -15,8 +15,8 @@ from raaga_core import (
     RuntimeResources,
     RuntimeType,
 )
-from raaga_master.registry import JobDefinition
-from raaga_master.scheduler import ResourceRequirement, ScheduledJob, TimeTrigger
+from artio_orchestra_master.registry import JobDefinition
+from artio_orchestra_master.scheduler import ResourceRequirement, ScheduledJob, TimeTrigger
 
 
 _WEEKDAYS = {

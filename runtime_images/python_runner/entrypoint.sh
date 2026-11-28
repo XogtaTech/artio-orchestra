@@ -1,19 +1,19 @@
 #!/bin/sh
 set -eu
 
-entrypoint=${RAAGA_PYTHON_ENTRYPOINT:-}
-artifact_ref=${RAAGA_ARTIFACT_REF:-}
-work_dir=${RAAGA_WORK_DIR:-/work}
+entrypoint=${ARTIO_ORCHESTRA_PYTHON_ENTRYPOINT:-}
+artifact_ref=${ARTIO_ORCHESTRA_ARTIFACT_REF:-}
+work_dir=${ARTIO_ORCHESTRA_WORK_DIR:-/work}
 
 if [ -z "$entrypoint" ]; then
-  echo "RAAGA_PYTHON_ENTRYPOINT is required" >&2
+  echo "ARTIO_ORCHESTRA_PYTHON_ENTRYPOINT is required" >&2
   exit 64
 fi
 
 if [ -n "$artifact_ref" ]; then
   case "$entrypoint" in
     /*|../*|*/../*|*/..)
-      echo "artifact-backed RAAGA_PYTHON_ENTRYPOINT must remain under /work: $entrypoint" >&2
+      echo "artifact-backed ARTIO_ORCHESTRA_PYTHON_ENTRYPOINT must remain under /work: $entrypoint" >&2
       exit 64
       ;;
   esac
@@ -21,7 +21,7 @@ if [ -n "$artifact_ref" ]; then
   case "$artifact_ref" in
     https://*|http://*|file://*|/*|./*|../*) ;;
     *)
-      echo "unsupported RAAGA_ARTIFACT_REF: $artifact_ref" >&2
+      echo "unsupported ARTIO_ORCHESTRA_ARTIFACT_REF: $artifact_ref" >&2
       exit 64
       ;;
   esac

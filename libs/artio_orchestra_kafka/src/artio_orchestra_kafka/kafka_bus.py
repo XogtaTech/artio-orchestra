@@ -1,0 +1,168 @@
+import logging
+from threading import Lock
+from typing import Any, Callable, Dict, Optional, Tuple
+
+from artio_orchestra_kafka.bus import BusRecord
+from artio_orchestra_kafka.config import KafkaClientConfig
+
+
+ConsumerFactory = Callable[[Dict[str, object]], Any]
+
+_LOGGER = logging.getLogger(__name__)
+
+# librdkafka reports more than failures through `message.error()`.
+#
+# `_PARTITION_EOF` says the reader reached the end of a partition, which is the
+# normal state of an idle consumer. `_MAX_POLL_EXCEEDED` says this consumer
+# spent longer than `max.poll.interval.ms` between two polls and was dropped
+# from its group; the client rejoins by itself on the next poll.
+#
+# Neither leaves the consumer unusable, so neither is a reason to end the
+# process. Treating them as fatal killed `artio-orchestra-outcomes` and `artio-orchestra-agent`
+# repeatedly on a developer machine, and the trigger was not a slow batch: both
+# died in the same second having overshot the 300s interval by 630611ms and
+# 630642ms, 31ms apart. Nothing in the application takes ten minutes and
+# nothing coordinates two processes that precisely — the host had suspended,
+# and the eviction was reported on wake. A laptop that sleeps is not a failure
+# the services should die of.
+RECOVERABLE_CONSUME_ERRORS = frozenset({"_PARTITION_EOF", "_MAX_POLL_EXCEEDED"})
+
+
+class KafkaBus:
+    """Confluent Kafka transport with explicit at-least-once acknowledgement."""
+
+    def __init__(
+        self,
+        config: KafkaClientConfig,
+        producer: Optional[Any] = None,
+        consumer_factory: Optional[ConsumerFactory] = None,
+        poll_timeout_seconds: float = 1.0,
+    ) -> None:
+        default_producer = None
+        default_consumer_factory = None
+        if producer is None or consumer_factory is None:
+            default_producer, default_consumer_factory = self._default_clients(config)
+        self._config = config
+        self._producer = producer or default_producer
+        self._consumer_factory = consumer_factory or default_consumer_factory
+        self._poll_timeout_seconds = poll_timeout_seconds
+        self._consumers: Dict[Tuple[str, str], Any] = {}
+        self._inflight: Dict[Tuple[str, str, int, int], Any] = {}
+        self._lock = Lock()
+
+    @classmethod
+    def from_config(cls, config: KafkaClientConfig, poll_timeout_seconds: float = 1.0) -> "KafkaBus":
+        return cls(config=config, poll_timeout_seconds=poll_timeout_seconds)
+
+    def publish(self, topic: str, key: str, value: bytes) -> BusRecord:
+        if not topic or not key or not isinstance(value, bytes):
+            raise ValueError("topic, key, and byte payload are required")
+        delivered: Dict[str, Any] = {}
+
+        def on_delivery(error: Any, message: Any) -> None:
+            delivered["error"] = error
+            delivered["message"] = message
+
+        self._producer.produce(
+            topic=topic,
+            key=key.encode("utf-8"),
+            value=value,
+            on_delivery=on_delivery,
+        )
+        remaining = self._producer.flush()
+        if remaining:
+            raise TimeoutError("{} Kafka message(s) were not delivered".format(remaining))
+        if delivered.get("error") is not None:
+            raise RuntimeError("Kafka delivery failed: {}".format(delivered["error"]))
+        message = delivered.get("message")
+        if message is None:
+            raise RuntimeError("Kafka producer did not return delivery metadata")
+        return self._record(message)
+
+    def poll(self, topic: str, consumer_group: str) -> Optional[BusRecord]:
+        consumer = self._consumer(topic, consumer_group)
+        message = consumer.poll(self._poll_timeout_seconds)
+        if message is None:
+            return None
+        error = message.error()
+        if error is not None:
+            if self._is_recoverable(error):
+                # Same answer as an empty poll: the caller loops and tries
+                # again, which is exactly what lets the client rejoin.
+                _LOGGER.warning(
+                    "Kafka poll on %s/%s continuing after a recoverable error: %s",
+                    topic,
+                    consumer_group,
+                    error,
+                )
+                return None
+            raise RuntimeError("Kafka consume failed: {}".format(error))
+        record = self._record(message)
+        with self._lock:
+            self._inflight[(topic, consumer_group, record.partition, record.offset)] = message
+        return record
+
+    def acknowledge(self, record: BusRecord, consumer_group: str) -> None:
+        identity = (record.topic, consumer_group, record.partition, record.offset)
+        with self._lock:
+            try:
+                message = self._inflight.pop(identity)
+            except KeyError as error:
+                raise ValueError("record is not awaiting acknowledgement") from error
+        consumer = self._consumer(record.topic, consumer_group)
+        consumer.commit(message=message, asynchronous=False)
+
+    def close(self) -> None:
+        with self._lock:
+            consumers = list(self._consumers.values())
+            self._consumers.clear()
+            self._inflight.clear()
+        for consumer in consumers:
+            consumer.close()
+
+    def _consumer(self, topic: str, consumer_group: str) -> Any:
+        identity = (topic, consumer_group)
+        with self._lock:
+            consumer = self._consumers.get(identity)
+            if consumer is None:
+                consumer = self._consumer_factory(
+                    self._config.consumer_properties(consumer_group)
+                )
+                consumer.subscribe([topic])
+                self._consumers[identity] = consumer
+            return consumer
+
+    @staticmethod
+    def _is_recoverable(error: Any) -> bool:
+        """Whether polling again is the right response to `error`.
+
+        Read through `getattr` rather than importing `confluent_kafka`: this
+        module works against any object with librdkafka's message shape, and
+        the import is deliberately deferred to `_default_clients`.
+        """
+        name = getattr(error, "name", None)
+        if callable(name) and name() in RECOVERABLE_CONSUME_ERRORS:
+            return True
+        retriable = getattr(error, "retriable", None)
+        return bool(callable(retriable) and retriable())
+
+    @staticmethod
+    def _record(message: Any) -> BusRecord:
+        key = message.key()
+        return BusRecord(
+            topic=message.topic(),
+            key=key.decode("utf-8") if isinstance(key, bytes) else str(key),
+            value=message.value(),
+            offset=message.offset(),
+            partition=message.partition(),
+        )
+
+    @staticmethod
+    def _default_clients(config: KafkaClientConfig) -> Tuple[Any, ConsumerFactory]:
+        try:
+            from confluent_kafka import Consumer, Producer
+        except ImportError as error:
+            raise RuntimeError(
+                "production Kafka support requires: pip install 'artio-orchestra[kafka]'"
+            ) from error
+        return Producer(config.producer_properties()), Consumer

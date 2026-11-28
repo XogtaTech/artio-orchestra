@@ -13,4 +13,4 @@ validates the project partition key and upserts the newest report into the share
 SQLite state database for the read-only Master API. Heartbeats never travel over
 the UI API from Child to Master.
 
-Depends on: libs/raaga_kafka, registry.
+Depends on: libs/artio_orchestra_kafka, registry.

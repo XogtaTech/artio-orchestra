@@ -3,14 +3,14 @@ postgres:
     repository: postgres
     tag: "17-alpine"
     pullPolicy: IfNotPresent
-  database: raaga
-  username: raaga
+  database: artio-orchestra
+  username: artio-orchestra
   auth:
-    existingSecret: raaga-postgres-auth
+    existingSecret: artio-orchestra-postgres-auth
     passwordKey: password
   tls:
     enabled: true
-    existingSecret: raaga-postgres-tls
+    existingSecret: artio-orchestra-postgres-tls
     certKey: tls.crt
     keyKey: tls.key
     caKey: ca.crt
@@ -32,7 +32,7 @@ postgres:
     allowedNamespaceSelector: {}
     allowedPodSelector:
       matchLabels:
-        app.kubernetes.io/name: raaga-master
+        app.kubernetes.io/name: artio-orchestra-master
   backup:
     enabled: true
     schedule: "0 2 * * *"

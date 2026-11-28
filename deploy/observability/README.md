@@ -1,4 +1,4 @@
-# Raaga Observability
+# Artio Orchestra Observability
 
 The Master API exposes Prometheus text metrics at `/metrics`. Enable the
 Master chart `master.observability.serviceMonitor` when the Prometheus

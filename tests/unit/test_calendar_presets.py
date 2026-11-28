@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from raaga_calendar.presets import (
+from artio_orchestra_calendar.presets import (
     PresetError,
     describe_preset,
     preset_calendar,

@@ -5,4 +5,4 @@
 - **Environment registry** (cards, agent↔env 1:N)
 - **Calendars**, **Dashboards**, **Run history**
 
-Refs: raaga-ui-design-language § screens.
+Refs: artio-orchestra-ui-design-language § screens.

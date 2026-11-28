@@ -1,10 +1,10 @@
 apiVersion: kafka.strimzi.io/v1beta2
 kind: KafkaNodePool
 metadata:
-  name: {{ include "raaga-kafka.name" . }}-brokers
+  name: {{ include "artio-orchestra-kafka.name" . }}-brokers
   labels:
-    strimzi.io/cluster: {{ include "raaga-kafka.name" . }}
-    {{- include "raaga-kafka.labels" . | nindent 4 }}
+    strimzi.io/cluster: {{ include "artio-orchestra-kafka.name" . }}
+    {{- include "artio-orchestra-kafka.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.kafka.replicas }}
   roles:
@@ -23,9 +23,9 @@ spec:
 apiVersion: kafka.strimzi.io/v1beta2
 kind: Kafka
 metadata:
-  name: {{ include "raaga-kafka.name" . }}
+  name: {{ include "artio-orchestra-kafka.name" . }}
   labels:
-    {{- include "raaga-kafka.labels" . | nindent 4 }}
+    {{- include "artio-orchestra-kafka.labels" . | nindent 4 }}
   annotations:
     strimzi.io/node-pools: enabled
     strimzi.io/kraft: enabled

@@ -21,7 +21,7 @@ def test_aks_values_use_acr_workload_identity_and_external_secrets() -> None:
         assert "metadataConnection: null" in values
         assert "secretName:" in values
     assert "storageClassName: managed-csi-premium" in master
-    assert "name: raaga-runtime" in agent
+    assert "name: artio-orchestra-runtime" in agent
     assert "targetEnvironments:" in agent
 
 

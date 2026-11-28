@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 from uuid import uuid4
 
-from raaga_agent import (
+from artio_orchestra_agent import (
     DriverRegistry,
     DriverResult,
     LocalResourceManager,
@@ -22,8 +22,8 @@ from raaga_agent import (
     SQLiteExecutionStore,
     WorkConsumer,
 )
-from raaga_agent.drivers import LocalCommandDriver
-from raaga_core import (
+from artio_orchestra_agent.drivers import LocalCommandDriver
+from artio_orchestra_core import (
     ContractCodec,
     CapacityClass,
     Envelope,
@@ -37,7 +37,7 @@ from raaga_core import (
     TriggerType,
     WorkDispatch,
 )
-from raaga_kafka import InMemoryBus, TopicNames
+from artio_orchestra_kafka import InMemoryBus, TopicNames
 
 
 ROOT = Path(__file__).parents[2]

@@ -2,15 +2,15 @@ from pathlib import Path
 
 import pytest
 
-from raaga_master.registry import EnvironmentKind, EnvironmentRegistry, TargetEnvironment
-from raaga_master.schedule_store import SQLiteScheduleStore
-from raaga_migration.autosys import AutoSysImportContext, import_jil
-from raaga_migration.controlm import (
+from artio_orchestra_master.registry import EnvironmentKind, EnvironmentRegistry, TargetEnvironment
+from artio_orchestra_master.schedule_store import SQLiteScheduleStore
+from artio_orchestra_migration.autosys import AutoSysImportContext, import_jil
+from artio_orchestra_migration.controlm import (
     ControlMEnvironmentBinding,
     ControlMImportContext,
     import_controlm_json,
 )
-from raaga_migration.tidal import (
+from artio_orchestra_migration.tidal import (
     TidalEnvironmentBinding,
     TidalImportContext,
     import_tidal_json,

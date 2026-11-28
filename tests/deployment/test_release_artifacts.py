@@ -12,20 +12,20 @@ def test_master_image_installs_runtime_and_runs_unprivileged() -> None:
     dockerfile = read("master/Dockerfile")
 
     assert "FROM python:3.11-slim-bookworm" in dockerfile
-    assert "RAAGA_REPOSITORY_ROOT=/app" in dockerfile
+    assert "ARTIO_ORCHESTRA_REPOSITORY_ROOT=/app" in dockerfile
     assert 'python -m pip install --no-cache-dir ".[kafka]"' in dockerfile
     assert "USER 10001:10001" in dockerfile
-    assert 'CMD ["uvicorn", "raaga_master.api:app"' in dockerfile
+    assert 'CMD ["uvicorn", "artio_orchestra_master.api:app"' in dockerfile
 
 
 def test_agent_image_installs_runtime_and_runs_unprivileged() -> None:
     dockerfile = read("agent/Dockerfile")
 
     assert "FROM python:3.11-slim-bookworm" in dockerfile
-    assert "RAAGA_REPOSITORY_ROOT=/app" in dockerfile
+    assert "ARTIO_ORCHESTRA_REPOSITORY_ROOT=/app" in dockerfile
     assert 'python -m pip install --no-cache-dir ".[kafka]"' in dockerfile
     assert "USER 10001:10001" in dockerfile
-    assert 'CMD ["python", "-m", "raaga_agent"]' in dockerfile
+    assert 'CMD ["python", "-m", "artio_orchestra_agent"]' in dockerfile
 
 
 def test_docker_context_excludes_local_and_generated_state() -> None:
@@ -48,4 +48,4 @@ def test_release_publishes_signed_sbom_images_and_oci_charts() -> None:
     assert 'cosign sign --yes "${IMAGE}@${DIGEST}"' in workflow
     assert "for chart in kafka master agent postgres" in workflow
     assert "helm push" in workflow
-    assert 'cosign sign --yes "ghcr.io/xogtatech/charts/raaga-${chart}@${digest}"' in workflow
+    assert 'cosign sign --yes "ghcr.io/xogtatech/charts/artio-orchestra-${chart}@${digest}"' in workflow

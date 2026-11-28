@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 
-from raaga_master import EnvironmentKind, EnvironmentRegistry, TargetEnvironment
+from artio_orchestra_master import EnvironmentKind, EnvironmentRegistry, TargetEnvironment
 
 
 def environment() -> TargetEnvironment:

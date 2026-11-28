@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from raaga_core import (
+from artio_orchestra_core import (
     Dataset,
     Ed25519BundleSigner,
     Ed25519BundleVerifier,
@@ -14,9 +14,9 @@ from raaga_core import (
     Outcome,
     OutcomeStatus,
 )
-from raaga_master.dataset_registry import SQLiteDatasetRegistry
-from raaga_master.evidence_store import SQLiteEvidenceStore
-from raaga_master.governance import (
+from artio_orchestra_master.dataset_registry import SQLiteDatasetRegistry
+from artio_orchestra_master.evidence_store import SQLiteEvidenceStore
+from artio_orchestra_master.governance import (
     EVIDENCE_KEY,
     GovernanceBundleImporter,
     RemoteAttestationMissing,

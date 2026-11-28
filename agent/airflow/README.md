@@ -7,7 +7,7 @@ Per-environment execution Airflow instance config.
 - Its own Postgres metadata DB (managed per cloud or in-cluster).
 - Mounts for runtime images / driver registry.
 
-Refs: raaga-kubernetes-deployment.
+Refs: artio-orchestra-kubernetes-deployment.
 
 ## Implemented adapter and deployment
 

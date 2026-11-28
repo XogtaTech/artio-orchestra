@@ -12,11 +12,11 @@ Authoritative store for everything the platform schedules and runs.
 - Persistence (its own DB), versioning of definitions, referential integrity for
   `target_environment_ref` and dependency graphs.
 
-Refs: raaga-runtime-launch § Target Environment.
+Refs: artio-orchestra-runtime-launch § Target Environment.
 
 ## Implemented foundation
 
-`raaga_master.registry.EnvironmentRegistry` provides a SQLite-backed reference
+`artio_orchestra_master.registry.EnvironmentRegistry` provides a SQLite-backed reference
 store for Target Environments, ordered agent bindings, delegation grants, and
 job definitions. It enforces:
 

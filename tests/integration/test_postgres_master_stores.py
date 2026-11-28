@@ -5,9 +5,9 @@ from pathlib import Path
 import psycopg
 import pytest
 
-from raaga_master.postgres import PostgresConnection
-from raaga_master.postgres_migrations import migrate_postgres_component
-from raaga_master.postgres_stores import (
+from artio_orchestra_master.postgres import PostgresConnection
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
+from artio_orchestra_master.postgres_stores import (
     PostgresActionExecutionStore,
     PostgresAuditStore,
     PostgresCalendarStore,
@@ -24,17 +24,17 @@ from raaga_master.postgres_stores import (
     PostgresSchedulerLeaderLease,
     PostgresSchedulerStateStore,
 )
-from raaga_master.retention import RetentionReport
-from raaga_master.storage import MasterStorageConfiguration
+from artio_orchestra_master.retention import RetentionReport
+from artio_orchestra_master.storage import MasterStorageConfiguration
 
 
-DSN = os.environ.get("RAAGA_TEST_POSTGRES_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="RAAGA_TEST_POSTGRES_DSN is not configured")
+DSN = os.environ.get("ARTIO_ORCHESTRA_TEST_POSTGRES_DSN")
+pytestmark = pytest.mark.skipif(not DSN, reason="ARTIO_ORCHESTRA_TEST_POSTGRES_DSN is not configured")
 
 
 @pytest.fixture(autouse=True)
 def clean_master_tables() -> None:
-    from raaga_master.postgres_migrations import migrate_postgres
+    from artio_orchestra_master.postgres_migrations import migrate_postgres
 
     migrate_postgres(DSN)
     tables = (
@@ -183,7 +183,7 @@ def test_postgres_resource_claim_and_retention_paths() -> None:
     audits.record("request", "operator", "finance", "POST", "/runs", 202)
     assert audits.purge_before(now + timedelta(days=1)) == 1
     metrics.record(RetentionReport({"audit": 1}), now)
-    assert "raaga_retention_rows_purged_total 1" in metrics.prometheus()
+    assert "artio_orchestra_retention_rows_purged_total 1" in metrics.prometheus()
 
     for store in (first_state, second_state, audits, metrics):
         store.close()

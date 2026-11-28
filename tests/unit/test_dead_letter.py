@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from raaga_core import ContractCodec
-from raaga_kafka import DeadLetterPublisher, InMemoryBus, TopicNames
+from artio_orchestra_core import ContractCodec
+from artio_orchestra_kafka import DeadLetterPublisher, InMemoryBus, TopicNames
 
 
 REPOSITORY_ROOT = Path(__file__).parents[2]

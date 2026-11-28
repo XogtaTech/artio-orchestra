@@ -5,15 +5,15 @@ from uuid import uuid4
 
 import pytest
 
-from raaga_cli.dead_letters import process_dead_letters
-from raaga_core import ContractCodec, DeadLetter
-from raaga_kafka import InMemoryBus, TopicNames
+from artio_orchestra_cli.dead_letters import process_dead_letters
+from artio_orchestra_core import ContractCodec, DeadLetter
+from artio_orchestra_kafka import InMemoryBus, TopicNames
 
 
 ROOT = Path(__file__).parents[2]
 
 
-def quarantine(bus, codec, source_topic="raaga.xogta.finance.work.dispatch"):
+def quarantine(bus, codec, source_topic="artio-orchestra.xogta.finance.work.dispatch"):
     dead_letter = DeadLetter(
         dead_letter_id=str(uuid4()),
         tenant_id="xogta",
@@ -21,7 +21,7 @@ def quarantine(bus, codec, source_topic="raaga.xogta.finance.work.dispatch"):
         source_key="finance",
         source_partition=2,
         source_offset=41,
-        consumer_group="raaga-agent-finance",
+        consumer_group="artio-orchestra-agent-finance",
         failed_at=datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc),
         error_type="ContractDecodeError",
         error_message="invalid work dispatch",
@@ -41,7 +41,7 @@ def test_inspection_reports_redacted_metadata_without_replay() -> None:
     dead_letter = quarantine(bus, codec)
 
     records = process_dead_letters(
-        bus, codec, "xogta", "raaga-dead-letter-operator-inspect", 10
+        bus, codec, "xogta", "artio-orchestra-dead-letter-operator-inspect", 10
     )
 
     assert records == [{
@@ -51,7 +51,7 @@ def test_inspection_reports_redacted_metadata_without_replay() -> None:
         "source_key": "finance",
         "source_partition": 2,
         "source_offset": 41,
-        "consumer_group": "raaga-agent-finance",
+        "consumer_group": "artio-orchestra-agent-finance",
         "failed_at": "2026-07-31T13:00:00+00:00",
         "error_type": "ContractDecodeError",
         "error_message": "invalid work dispatch",
@@ -68,7 +68,7 @@ def test_replay_preserves_original_topic_key_and_payload() -> None:
     dead_letter = quarantine(bus, codec)
 
     records = process_dead_letters(
-        bus, codec, "xogta", "raaga-dead-letter-operator-replay", 1, replay=True
+        bus, codec, "xogta", "artio-orchestra-dead-letter-operator-replay", 1, replay=True
     )
 
     replayed = bus.poll(dead_letter.source_topic, "source-inspection")
@@ -90,22 +90,22 @@ def test_replay_publish_failure_leaves_dead_letter_unacknowledged() -> None:
 
     with pytest.raises(RuntimeError, match="broker unavailable"):
         process_dead_letters(
-            bus, codec, "xogta", "raaga-dead-letter-operator-replay", 1,
+            bus, codec, "xogta", "artio-orchestra-dead-letter-operator-replay", 1,
             replay=True,
         )
 
     assert bus.poll(
-        TopicNames.dead_letters("xogta"), "raaga-dead-letter-operator-replay"
+        TopicNames.dead_letters("xogta"), "artio-orchestra-dead-letter-operator-replay"
     ) is not None
 
 
 def test_replay_rejects_source_topic_outside_tenant_namespace() -> None:
     bus = InMemoryBus()
     codec = ContractCodec(ROOT)
-    quarantine(bus, codec, "raaga.other.finance.work.dispatch")
+    quarantine(bus, codec, "artio-orchestra.other.finance.work.dispatch")
 
     with pytest.raises(ValueError, match="outside the tenant namespace"):
         process_dead_letters(
-            bus, codec, "xogta", "raaga-dead-letter-operator-replay", 1,
+            bus, codec, "xogta", "artio-orchestra-dead-letter-operator-replay", 1,
             replay=True,
         )

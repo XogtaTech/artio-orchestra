@@ -1,4 +1,4 @@
-clusterName: raaga
+clusterName: artio-orchestra
 
 kafka:
   version: "3.8.0"
@@ -17,7 +17,7 @@ kafka:
   external:
     enabled: true
     type: loadbalancer
-    bootstrapHost: kafka.raaga.internal
+    bootstrapHost: kafka.artio-orchestra.internal
 
 topics:
   work:

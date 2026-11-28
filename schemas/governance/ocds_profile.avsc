@@ -1,7 +1,7 @@
 {
   "type": "record",
   "name": "OcdsPublicationProfile",
-  "namespace": "com.xogtatech.raaga.governance.v1",
+  "namespace": "com.xogtatech.artio.orchestra.governance.v1",
   "doc": "Versioned OCDS conformance and publication configuration for one governed dataset.",
   "fields": [
     {"name": "schema_version", "type": "string", "default": "1.0.0"},

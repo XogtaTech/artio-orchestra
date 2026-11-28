@@ -21,9 +21,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - name: raaga-master
+          - name: artio-orchestra-master
             dockerfile: master/Dockerfile
-          - name: raaga-agent
+          - name: artio-orchestra-agent
             dockerfile: agent/Dockerfile
     steps:
       - uses: actions/checkout@v4
@@ -85,7 +85,7 @@ jobs:
             output=$(helm push "$archive" oci://ghcr.io/xogtatech/charts)
             digest=$(printf '%s\n' "$output" | awk '/Digest:/ {print $2}')
             test -n "$digest"
-            cosign sign --yes "ghcr.io/xogtatech/charts/raaga-${chart}@${digest}"
+            cosign sign --yes "ghcr.io/xogtatech/charts/artio-orchestra-${chart}@${digest}"
           done
       - uses: actions/upload-artifact@v4
         with:

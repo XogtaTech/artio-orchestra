@@ -3,8 +3,8 @@ from datetime import time
 
 import pytest
 
-from raaga_core import ActionEvent, ActionType, LockMode, RuntimeType
-from raaga_migration.controlm import (
+from artio_orchestra_core import ActionEvent, ActionType, LockMode, RuntimeType
+from artio_orchestra_migration.controlm import (
     ControlMEnvironmentBinding,
     ControlMImportContext,
     import_controlm_json,

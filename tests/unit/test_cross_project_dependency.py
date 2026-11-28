@@ -10,9 +10,9 @@ declaration is what an operator reasons with.
 
 import pytest
 
-from raaga_core import DependencyCondition, JobDependency
-from raaga_master.project_registry import SQLiteProjectRegistry
-from raaga_master import MasterScheduler
+from artio_orchestra_core import DependencyCondition, JobDependency
+from artio_orchestra_master.project_registry import SQLiteProjectRegistry
+from artio_orchestra_master import MasterScheduler
 
 
 def _project_of(dependency, scheduled):
@@ -70,7 +70,7 @@ def test_validation_refuses_a_foreign_project_without_the_flag():
     schedule behaving as it was declared; refusing it here stops another one
     being written.
     """
-    from raaga_master.api import DependencyInput, ScheduleInput, _scheduled_job
+    from artio_orchestra_master.api import DependencyInput, ScheduleInput, _scheduled_job
 
     payload = ScheduleInput(
         tenant_id="xogta",

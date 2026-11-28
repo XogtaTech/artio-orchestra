@@ -6,10 +6,10 @@
     "onprem": "deploy/overlays/onprem/vault-secrets.yaml"
   },
   "secrets": {
-    "raaga-master-kafka": {"mode": "extract"},
-    "raaga-agent-kafka": {"mode": "extract"},
-    "raaga-notification-webhooks": {"keys": ["webhooks.json"]},
-    "raaga-master-airflow-metadata": {"keys": ["connection"]},
-    "raaga-agent-airflow-metadata": {"keys": ["connection"]}
+    "artio-orchestra-master-kafka": {"mode": "extract"},
+    "artio-orchestra-agent-kafka": {"mode": "extract"},
+    "artio-orchestra-notification-webhooks": {"keys": ["webhooks.json"]},
+    "artio-orchestra-master-airflow-metadata": {"keys": ["connection"]},
+    "artio-orchestra-agent-airflow-metadata": {"keys": ["connection"]}
   }
 }

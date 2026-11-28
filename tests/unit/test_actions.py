@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from raaga_core import (
+from artio_orchestra_core import (
     ActionEvent,
     ActionType,
     Envelope,
@@ -18,12 +18,12 @@ from raaga_core import (
     RuntimeType,
     TriggerType,
 )
-from raaga_master.actions import ForceDownstreamEnqueuer, NotificationEnqueuer, PostRunActionExecutor, RerunDispatcher, SQLiteActionExecutionStore
-from raaga_master.notifications import SQLiteNotificationOutbox
-from raaga_master.registry import JobDefinition
-from raaga_master.run_requests import SQLiteRunRequestStore
-from raaga_master.scheduler import EventTrigger, ScheduledJob
-from raaga_master.state_store import SQLiteSchedulerStateStore
+from artio_orchestra_master.actions import ForceDownstreamEnqueuer, NotificationEnqueuer, PostRunActionExecutor, RerunDispatcher, SQLiteActionExecutionStore
+from artio_orchestra_master.notifications import SQLiteNotificationOutbox
+from artio_orchestra_master.registry import JobDefinition
+from artio_orchestra_master.run_requests import SQLiteRunRequestStore
+from artio_orchestra_master.scheduler import EventTrigger, ScheduledJob
+from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
 
 
 def outcome(status: OutcomeStatus = OutcomeStatus.SUCCESS) -> Outcome:

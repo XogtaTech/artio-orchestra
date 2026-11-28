@@ -15,7 +15,7 @@ export function App() {
   const [page, setPage] = useState<Page>("overview");
   const [projectInput, setProjectInput] = useState("finance");
   const [projectId, setProjectId] = useState("finance");
-  const [operatorId, setOperatorId] = useState("raaga-ui");
+  const [operatorId, setOperatorId] = useState("artio-orchestra-ui");
   const { theme } = useTheme();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
@@ -41,7 +41,7 @@ export function App() {
 
   const title = navigation.find((item) => item.id === page)?.label ?? "Overview";
   useEffect(() => {
-    document.title = `${title} · Raaga Orchestration`;
+    document.title = `${title} · Artio Orchestra Orchestration`;
   }, [title]);
   const content = useMemo(() => {
     if (loading) return <LoadingState />;
@@ -72,9 +72,9 @@ export function App() {
     <div className="app-shell" aria-hidden={paletteOpen || undefined}>
       <a className="skip-link" href="#main">Skip to main content</a>
       <aside className="rail">
-        <a className="brand" href="#main" aria-label="Raaga home" onClick={() => navigate("overview")}>
+        <a className="brand" href="#main" aria-label="Artio Orchestra home" onClick={() => navigate("overview")}>
           <span className="brand-mark" aria-hidden="true">R</span>
-          <span><strong>Raaga</strong><small>by XogtaTech</small></span>
+          <span><strong>Artio Orchestra</strong><small>by XogtaTech</small></span>
         </a>
         <button className="secondary-button mobile-nav-toggle" aria-expanded={navOpen} aria-controls="primary-navigation" onClick={() => setNavOpen(!navOpen)}>Menu · {navigation.find((item) => item.id === page)?.label}</button>
         <nav id="primary-navigation" className={navOpen ? "is-open" : ""} aria-label="Primary navigation">
@@ -97,7 +97,7 @@ export function App() {
       </aside>
       <main id="main" tabIndex={-1} aria-label="Main content">
         <header className="topbar">
-          <div className="page-heading"><div className="breadcrumb"><span>Raaga</span><span aria-hidden="true">/</span><span>{projectId}</span><span aria-hidden="true">/</span><span>{navigation.find((item) => item.id === page)?.group}</span></div><h1>{title}</h1></div>
+          <div className="page-heading"><div className="breadcrumb"><span>Artio Orchestra</span><span aria-hidden="true">/</span><span>{projectId}</span><span aria-hidden="true">/</span><span>{navigation.find((item) => item.id === page)?.group}</span></div><h1>{title}</h1></div>
           <div className="topbar-actions">
             <form onSubmit={chooseProject} className="project-form">
               <label htmlFor="project">Project</label>
@@ -268,7 +268,7 @@ function AirflowPage({ jobs, schedules, environments, childHealth }: { jobs: Job
   const healthyChildren = childHealth.healthy;
   return <>
     <div className="intro-row"><div><h2>Child Airflow topology</h2><p>Execution engines routed by schedule. Jobs are defined and operated here — the platform maintains one generic DAG per Child, so nothing is authored or deployed to Airflow.</p></div><span className={`status-text ${healthyChildren === children.length && children.length ? "success" : "warning"}`}>{healthyChildren} of {children.length} healthy</span></div>
-    <div className="airflow-route" aria-label="Raaga execution route">
+    <div className="airflow-route" aria-label="Artio Orchestra execution route">
       <div><span className="eyebrow">Control plane</span><strong>Master dispatcher</strong><small>Global schedules</small></div><span aria-hidden="true">→</span>
       <div><span className="eyebrow">Event bus</span><strong>{BUS_LABEL}</strong><small>Work and outcomes</small></div><span aria-hidden="true">→</span>
       <div><span className="eyebrow">Execution engine</span><strong>Child Airflow</strong><small>One generic DAG — no DAGs to write</small></div><span aria-hidden="true">→</span>
@@ -284,7 +284,7 @@ function AirflowPage({ jobs, schedules, environments, childHealth }: { jobs: Job
       const state = heartbeat?.status.toLowerCase() ?? "unreported";
       return <article className="airflow-child" key={childRef}>
         <header><div><span className="eyebrow">Child Airflow</span><h3>{childRef}</h3></div><div className="airflow-child-actions"><span className={`status-text ${state === "healthy" ? "success" : state === "stale" ? "warning" : "muted"}`}>{state === "healthy" ? "● Healthy" : state === "stale" ? "● Stale" : "— Not reported"}</span>{endpoint && <a className="secondary-button airflow-link" href={endpoint} target="_blank" rel="noreferrer">Open Airflow UI</a>}</div></header>
-        <div className="airflow-facts"><div><span>Generic DAG</span><strong>raaga_generic{heartbeat?.generic_dag_version ? ` · v${heartbeat.generic_dag_version}` : ""}</strong></div><div><span>Airflow</span><strong>{heartbeat?.airflow_version ?? "Not reported"}</strong></div><div><span>Executor</span><strong>{heartbeat?.executor ?? "Not reported"}</strong></div><div><span>Triggerer</span><strong>{heartbeat?.triggerer_enabled == null ? "Not reported" : heartbeat.triggerer_enabled ? "Enabled" : "Disabled"}</strong></div></div>
+        <div className="airflow-facts"><div><span>Generic DAG</span><strong>artio_orchestra_generic{heartbeat?.generic_dag_version ? ` · v${heartbeat.generic_dag_version}` : ""}</strong></div><div><span>Airflow</span><strong>{heartbeat?.airflow_version ?? "Not reported"}</strong></div><div><span>Executor</span><strong>{heartbeat?.executor ?? "Not reported"}</strong></div><div><span>Triggerer</span><strong>{heartbeat?.triggerer_enabled == null ? "Not reported" : heartbeat.triggerer_enabled ? "Enabled" : "Disabled"}</strong></div></div>
         <dl><div><dt>Tenant</dt><dd>{Array.from(new Set(childSchedules.map((schedule) => schedule.tenant_id))).join(", ")}</dd></div><div><dt>Execution environment</dt><dd>{Array.from(new Set(childSchedules.map((schedule) => schedule.environment_name))).join(", ")}</dd></div><div><dt>Target environments</dt><dd>{childEnvironments.length ? childEnvironments.map((environment) => environment.name).join(", ") : "Not resolved"}</dd></div><div><dt>Serving agents</dt><dd>{agents.length ? agents.join(", ") : "Not resolved"}</dd></div><div><dt>Reporting agent</dt><dd>{heartbeat?.agent_id ?? "Not reported"}</dd></div><div><dt>Last heartbeat</dt><dd>{heartbeat?.reported_at ? new Date(heartbeat.reported_at).toLocaleString() : "Not reported"}</dd></div><div><dt>Runtimes</dt><dd>{runtimes.length ? runtimes.join(", ") : "No matching jobs"}</dd></div><div><dt>Triggers</dt><dd>{childSchedules.filter((schedule) => schedule.time_trigger).length} time · {childSchedules.filter((schedule) => schedule.event_trigger).length} event</dd></div></dl>
         <div className="airflow-jobs"><span className="eyebrow">Routed jobs</span>{childSchedules.map((schedule) => <div key={schedule.job_id}><strong>{jobsById.get(schedule.job_id)?.name ?? schedule.job_id}</strong><span>{scheduleLabel(schedule)}</span><small>{schedule.job_id}</small></div>)}</div>
       </article>;
@@ -373,7 +373,7 @@ function RunNow({ jobId, onRun }: { jobId: string; onRun: (jobId: string, parame
   const [error, setError] = useState<string>();
   // Run parameters, as name=value pairs: what makes one job run in a
   // different mode — a full reload, one day's file — without a second
-  // job definition. The job reads them as RAAGA_PARAM_<NAME>.
+  // job definition. The job reads them as ARTIO_ORCHESTRA_PARAM_<NAME>.
   const [params, setParams] = useState("");
   async function run() {
     setSubmitting(true);
@@ -541,7 +541,7 @@ function ScheduleForm({ jobs, predecessors, calendars, knownGroups, onCreate }: 
       <label>Execution environment<input name="environment_name" required defaultValue="production" /></label>
       <label>Trigger type<select value={triggerKind} onChange={(event) => setTriggerKind(event.target.value as "time" | "event")}><option value="time">Time / cron</option><option value="event">Event</option></select></label>
       {triggerKind === "time" && <><label>Time zone<input name="time_zone" required defaultValue="UTC" placeholder="America/New_York" /></label><label>Cron<input name="cron" required defaultValue="0 9 * * 1-5" /></label></>}
-      <label>Schedule group<input name="group_id" list="raaga-schedule-groups" placeholder="nightly-extracts" /></label>
+      <label>Schedule group<input name="group_id" list="artio-orchestra-schedule-groups" placeholder="nightly-extracts" /></label>
       {triggerKind === "time" && <><label>Business calendar<select name="business_calendar_id"><option value="">None</option>{calendars.map((calendar) => <option value={calendar.calendar_id} key={calendar.calendar_id}>{calendar.calendar_id}</option>)}</select></label><label>Nth business day<input name="nth_business_day" type="number" placeholder="-1 for last" /></label></>}
       <label>Misfire policy<select name="misfire_policy"><option>SKIP</option><option>RUN_ONCE</option><option>CATCH_UP</option></select></label>
       <label>Resource guard<input name="resource" placeholder="oracle-licenses" /></label>
@@ -556,7 +556,7 @@ function ScheduleForm({ jobs, predecessors, calendars, knownGroups, onCreate }: 
       {actionKind === "FORCE_DOWNSTREAM" && <label className="span-two">Downstream job<select name="downstream_job_id" required>{predecessors.filter((job) => job.job_id !== jobId).map((job) => <option value={job.job_id} key={job.job_id}>{job.name}</option>)}</select></label>}
       {actionKind === "NOTIFY" && <label className="span-two">Notification channel<input name="notification_channel" required placeholder="finance-ops" /></label>}
     </div>
-    <datalist id="raaga-schedule-groups">{knownGroups.map((group) => <option value={group} key={group} />)}</datalist>
+    <datalist id="artio-orchestra-schedule-groups">{knownGroups.map((group) => <option value={group} key={group} />)}</datalist>
     {triggerKind === "event" && <section className="repeat-list">
       <header>
         <div><span className="eyebrow">Events</span><p>Any one of these events releases the schedule.</p></div>
@@ -584,7 +584,7 @@ function ScheduleForm({ jobs, predecessors, calendars, knownGroups, onCreate }: 
           {row.kind === "JOB"
             ? <label>Upstream job<select value={row.job_id} onChange={(event) => updateDependency(index, { job_id: event.target.value })}>{available.map((job) => <option value={job.job_id} key={job.job_id}>{job.name}</option>)}</select></label>
             : row.kind === "GROUP"
-              ? <label>Group name<input value={row.group_id} onChange={(event) => updateDependency(index, { group_id: event.target.value })} list="raaga-schedule-groups" placeholder="nightly-extracts" /></label>
+              ? <label>Group name<input value={row.group_id} onChange={(event) => updateDependency(index, { group_id: event.target.value })} list="artio-orchestra-schedule-groups" placeholder="nightly-extracts" /></label>
               : <label>Signal token<input value={row.named_token} onChange={(event) => updateDependency(index, { named_token: event.target.value })} placeholder="finance.ledger.ready" /></label>}
           <label>Condition<select value={row.condition} disabled={row.kind === "SIGNAL"} onChange={(event) => updateDependency(index, { condition: event.target.value as DependencyRow["condition"] })}><option>SUCCESS</option><option>FAILURE</option><option>DONE</option><option>STARTED</option></select></label>
           <label>Exit codes<input value={row.exit_codes} disabled={row.kind === "SIGNAL"} onChange={(event) => updateDependency(index, { exit_codes: event.target.value })} placeholder="0, 2" /></label>
@@ -729,7 +729,7 @@ function JobForm({ environments, onCreate }: { environments: Environment[]; onCr
     <details className="disclosure">
       <summary>Extra attributes</summary>
       <div className="disclosure-body">
-        <p>Opaque to Raaga. Forwarded to the job runtime byte-for-byte and never interpreted by the platform — anything the platform must act on belongs in a standard field.</p>
+        <p>Opaque to Artio Orchestra. Forwarded to the job runtime byte-for-byte and never interpreted by the platform — anything the platform must act on belongs in a standard field.</p>
         <label>Extra attributes JSON<textarea name="extra_attributes" rows={6} spellCheck={false} placeholder={'{\n  "dataset": "ledger",\n  "region": "emea"\n}'} /></label>
       </div>
     </details>
@@ -900,7 +900,7 @@ function EnvironmentForm({ onCreate }: { onCreate: (value: EnvironmentInput) => 
   }
 
   return <form className="authoring-panel" onSubmit={submit}>
-    <header><div><span className="eyebrow">Registry</span><h3>Create target environment</h3></div><p>Identity references remain handles; credentials never enter Raaga.</p></header>
+    <header><div><span className="eyebrow">Registry</span><h3>Create target environment</h3></div><p>Identity references remain handles; credentials never enter Artio Orchestra.</p></header>
     <div className="form-grid">
       <label>Environment ID<input name="environment_id" required pattern="[a-z0-9](?:[a-z0-9._]|-)*" placeholder="finance-prod" /></label>
       <label>Display name<input name="name" required placeholder="Finance production" /></label>

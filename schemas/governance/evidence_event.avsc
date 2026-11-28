@@ -1,7 +1,7 @@
 {
   "type": "record",
   "name": "EvidenceEvent",
-  "namespace": "com.xogtatech.raaga.governance.v1",
+  "namespace": "com.xogtatech.artio.orchestra.governance.v1",
   "doc": "Append-only lifecycle evidence emitted by a governed component operation.",
   "fields": [
     {"name": "schema_version", "type": "string", "default": "1.0.0"},

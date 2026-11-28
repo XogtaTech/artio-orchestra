@@ -1,10 +1,10 @@
 {
   "type": "record",
   "name": "WorkDispatch",
-  "namespace": "com.xogtatech.raaga.v1",
+  "namespace": "com.xogtatech.artio.orchestra.v1",
   "doc": "Master-to-agent work request. Envelope is registered as a schema reference.",
   "fields": [
-    {"name": "envelope", "type": "com.xogtatech.raaga.v1.Envelope"},
+    {"name": "envelope", "type": "com.xogtatech.artio.orchestra.v1.Envelope"},
     {"name": "child_airflow_ref", "type": "string"},
     {"name": "environment", "type": "string"},
     {"name": "job_id", "type": "string"},

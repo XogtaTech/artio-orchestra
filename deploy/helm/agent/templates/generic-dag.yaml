@@ -1,9 +1,9 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: raaga-generic-dag
+  name: artio-orchestra-generic-dag
   labels:
-    {{- include "raaga-agent.labels" . | nindent 4 }}
+    {{- include "artio-orchestra-agent.labels" . | nindent 4 }}
 data:
-  raaga_generic.py: |
-{{ .Files.Get "files/dags/raaga_generic.py" | indent 4 }}
+  artio_orchestra_generic.py: |
+{{ .Files.Get "files/dags/artio_orchestra_generic.py" | indent 4 }}

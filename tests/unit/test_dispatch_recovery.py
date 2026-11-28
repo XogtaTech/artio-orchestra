@@ -1,4 +1,4 @@
-"""Raaga dispatch, driven through the states a restart can find it in.
+"""Artio Orchestra dispatch, driven through the states a restart can find it in.
 
 The outbox is the durable fact: PENDING, CLAIMED, SENT, with claimed_at as a
 fencing token so a worker whose lease expired cannot finish work another worker
@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from raaga_master.dispatch_outbox import (
+from artio_orchestra_master.dispatch_outbox import (
     DispatchPublisher,
     DispatchPublisherRun,
     DispatchRecord,
@@ -32,7 +32,7 @@ def dispatch(dispatch_id: str = "message-1", value: bytes = b"work") -> Dispatch
     return DispatchRecord(
         dispatch_id,
         "finance",
-        "raaga.xogta.finance.work.dispatch",
+        "artio-orchestra.xogta.finance.work.dispatch",
         "finance",
         value,
         NOW,

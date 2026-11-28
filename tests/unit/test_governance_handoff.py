@@ -5,16 +5,16 @@ from dataclasses import replace
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from raaga_agent import GenericDagInterpreter
-from raaga_agent import DriverResult, OutcomeReporter
-from raaga_agent.governance import (
+from artio_orchestra_agent import GenericDagInterpreter
+from artio_orchestra_agent import DriverResult, OutcomeReporter
+from artio_orchestra_agent.governance import (
     EVIDENCE_KEY,
     GovernanceEvidenceCollector,
     GovernanceHandoffManager,
 )
-from raaga_core import Ed25519BundleSigner, ExecutionMode
-from raaga_core import ContractCodec
-from raaga_kafka import InMemoryBus
+from artio_orchestra_core import Ed25519BundleSigner, ExecutionMode
+from artio_orchestra_core import ContractCodec
+from artio_orchestra_kafka import InMemoryBus
 
 from tests.unit.test_registry_and_driver import work_dispatch
 from pathlib import Path
@@ -37,7 +37,7 @@ def governed_plan(**overrides):
     return replace(
         plan,
         extra_attributes=json.dumps(
-            {"raaga_governance": governance}, separators=(",", ":")
+            {"artio_orchestra_governance": governance}, separators=(",", ":")
         ).encode("utf-8"),
     )
 
@@ -66,12 +66,12 @@ def test_local_handoff_materializes_private_canonical_context(tmp_path) -> None:
         "classification": "INTERNAL",
     }
     assert prepared.args[-4:] == (
-        "--raaga-context",
+        "--artio-orchestra-context",
         str(handoff.context_path),
         "--evidence-out",
         str(handoff.evidence_path),
     )
-    descriptor = json.loads(prepared.environment["RAAGA_GOVERNANCE_HANDOFF"])
+    descriptor = json.loads(prepared.environment["ARTIO_ORCHESTRA_GOVERNANCE_HANDOFF"])
     assert descriptor["transport"] == "FILE"
     assert descriptor["context"] == str(handoff.context_path)
 

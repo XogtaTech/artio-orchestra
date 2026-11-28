@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from raaga_agent import AzureFunctionManagedClient, RemoteStatus
+from artio_orchestra_agent import AzureFunctionManagedClient, RemoteStatus
 
 
 class FakeAzureFunctionsClient:
@@ -77,7 +77,7 @@ def test_azure_function_client_reports_http_error() -> None:
 
 
 def test_azure_function_result_survives_agent_restart_through_durable_store(tmp_path) -> None:
-    from raaga_agent.managed_results import SQLiteManagedResultStore
+    from artio_orchestra_agent.managed_results import SQLiteManagedResultStore
 
     database = tmp_path / "agent.db"
     service = FakeAzureFunctionsClient()
@@ -105,18 +105,18 @@ def test_azure_function_result_survives_agent_restart_through_durable_store(tmp_
     reopened.close()
 
 
-def test_azure_function_forwards_raaga_idempotency_key() -> None:
+def test_azure_function_forwards_artio_orchestra_idempotency_key() -> None:
     service = FakeAzureFunctionsClient()
 
     AzureFunctionManagedClient(service).submit(
         {"http_conn_id": "azure_functions", "endpoint": "api/job"},
         "azure-wi:function-runner",
         b"",
-        request_id="raaga-message-1",
+        request_id="artio-orchestra-message-1",
     )
 
     assert service.requests[0]["headers"] == {
-        "Idempotency-Key": "raaga-message-1"
+        "Idempotency-Key": "artio-orchestra-message-1"
     }
 
 

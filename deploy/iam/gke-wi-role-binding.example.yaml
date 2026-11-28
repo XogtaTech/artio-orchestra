@@ -1,12 +1,12 @@
 # Example GKE Workload Identity Federation binding.
-# Prerequisites, run by the platform owner (not by Raaga's charts):
+# Prerequisites, run by the platform owner (not by Artio Orchestra's charts):
 #   gcloud iam service-accounts create finance-runner --project=PROJECT_ID
 #   gcloud projects add-iam-policy-binding PROJECT_ID \
 #       --member="serviceAccount:finance-runner@PROJECT_ID.iam.gserviceaccount.com" \
 #       --role="roles/iam.workloadIdentityUser"
 #
 # The binding below lets the Kubernetes service account in NAMESPACE assume
-# the Google service account. Raaga-side reference: gke-wi:finance-runner@PROJECT_ID.iam.gserviceaccount.com
+# the Google service account. Artio Orchestra-side reference: gke-wi:finance-runner@PROJECT_ID.iam.gserviceaccount.com
 apiVersion: iam.cnrm.cloud.google.com/v1beta1
 kind: IAMPartialPolicy
 metadata:

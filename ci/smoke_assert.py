@@ -6,8 +6,8 @@ Target Environment, a job, and a schedule, requests a manual run, and waits for
 the terminal outcome to appear in the API projection the console reads.
 
 Every hop is real: the Master resolves and publishes to
-``raaga.<tenant>.<project>.work.dispatch`` over SCRAM/TLS, the Child agent
-consumes it, executes the plan, and publishes to ``raaga.<tenant>.outcomes``,
+``artio-orchestra.<tenant>.<project>.work.dispatch`` over SCRAM/TLS, the Child agent
+consumes it, executes the plan, and publishes to ``artio-orchestra.<tenant>.outcomes``,
 which the Master outcome consumer projects back into run state.
 """
 
@@ -24,7 +24,7 @@ import urllib.request
 from typing import Any, Dict, Optional, Tuple
 
 ENVIRONMENT_ID = "finance-k8s"
-JOB_ID = "raaga-smoke"
+JOB_ID = "artio-orchestra-smoke"
 AGENT_ID = "finance-agent-a"
 TERMINAL_STATUSES = {"SUCCESS", "FAILED", "SKIPPED", "CANCELLED"}
 
@@ -44,8 +44,8 @@ def request(
 ) -> Tuple[int, Any]:
     payload = None if body is None else json.dumps(body).encode("utf-8")
     call = urllib.request.Request(base_url.rstrip("/") + path, data=payload, method=method)
-    call.add_header("X-Raaga-Project-ID", project_id)
-    call.add_header("X-Raaga-Operator-ID", operator_id)
+    call.add_header("X-Artio-Orchestra-Project-ID", project_id)
+    call.add_header("X-Artio-Orchestra-Operator-ID", operator_id)
     if payload is not None:
         call.add_header("Content-Type", "application/json")
     try:
@@ -82,7 +82,7 @@ def author(base_url: str, project_id: str, operator_id: str) -> None:
         "region": "kind-local",
         # Must name a registered provider scheme; the reference IRSA provider
         # mints a handle without calling a cloud API.
-        "runtime_identity_ref": "irsa:raaga-smoke",
+        "runtime_identity_ref": "irsa:artio-orchestra-smoke",
         "serving_agents": [AGENT_ID],
         "endpoints": {},
     }
@@ -126,14 +126,14 @@ def author(base_url: str, project_id: str, operator_id: str) -> None:
         operator_id,
         {
             "job_id": JOB_ID,
-            "name": "Raaga smoke",
+            "name": "Artio Orchestra smoke",
             "job_type": "batch",
             "launch_spec": {
                 "runtime_type": "PYTHON",
                 "target_environment_ref": ENVIRONMENT_ID,
                 "execution_mode": "LOCAL_POD",
-                "image": "raaga-agent:smoke",
-                "command": ["python", "-c", "print('raaga smoke ok')"],
+                "image": "artio-orchestra-agent:smoke",
+                "command": ["python", "-c", "print('artio-orchestra smoke ok')"],
             },
             "dependencies": [],
             "priority": 0,
@@ -253,7 +253,7 @@ def await_child_health(base_url: str, project_id: str, operator_id: str, deadlin
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Assert the installed Raaga orchestration path")
+    parser = argparse.ArgumentParser(description="Assert the installed Artio Orchestra orchestration path")
     parser.add_argument("--base-url", default="http://127.0.0.1:18080")
     parser.add_argument("--project", default="finance")
     parser.add_argument("--operator", default="smoke@xogtatech.example")
@@ -276,7 +276,7 @@ def main() -> int:
         if arguments.message_id_file:
             with open(arguments.message_id_file, "w", encoding="utf-8") as handle:
                 handle.write(message_id)
-        hook = os.environ.get("RAAGA_SMOKE_KILL_HOOK", "").strip()
+        hook = os.environ.get("ARTIO_ORCHESTRA_SMOKE_KILL_HOOK", "").strip()
         if hook:
             # Failover drill: the shell-provided command kills one agent
             # replica the moment the dispatch is observed.

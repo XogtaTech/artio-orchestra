@@ -1,16 +1,16 @@
 # Governance Layer Needs
 
-**Status:** Raaga foundation implemented; no external component migration authorized yet
+**Status:** Artio Orchestra foundation implemented; no external component migration authorized yet
 
-**Owner:** Raaga control plane
+**Owner:** Artio Orchestra control plane
 
-**Applies to:** Raaga, xogtatech-platform, etl-engine, gomainframe, and optional Artio DR
+**Applies to:** Artio Orchestra, xogtatech-platform, etl-engine, gomainframe, and optional Artio DR
 
 **Domain profile:** Open Contracting Data Standard (OCDS)
 
 ## 1. Purpose
 
-Raaga is the connecting control plane for XogtaTech runtimes. The governance
+Artio Orchestra is the connecting control plane for XogtaTech runtimes. The governance
 layer must let those runtimes remain independently deployable while presenting
 one operational, audit, policy, lineage, and evidence model to operators.
 
@@ -24,7 +24,7 @@ a new data-processing service. Components continue to own their native work:
 | cloudcopy | Transfer across the on-premises/cloud trust boundary |
 | pushparq | Destination-side verification and raw Iceberg commits |
 | etl-engine | Spark transformations, business quality, CDC/SCD2, and curated targets |
-| Raaga | Scheduling, identity, placement, policy, approvals, correlation, and operations |
+| Artio Orchestra | Scheduling, identity, placement, policy, approvals, correlation, and operations |
 | Artio DR | Optional replication, recovery, and RPO/RTO evidence |
 
 The governance layer standardizes what these components report and how policy
@@ -32,16 +32,16 @@ acts on it. It must not absorb their data-plane algorithms.
 
 ## 2. Governing Principles
 
-1. **Raaga is the control-plane authority.** It owns global identity,
+1. **Artio Orchestra is the control-plane authority.** It owns global identity,
    authorization, scheduling, policy decisions, approvals, and the unified
    operational projection.
-2. **Native manifests remain authoritative evidence.** Raaga stores a compact,
+2. **Native manifests remain authoritative evidence.** Artio Orchestra stores a compact,
    typed summary and an immutable reference; it does not translate away the
    detail needed to independently verify a component run.
 3. **Trust zones remain separated.** Extraction, transfer, cloud ingestion, ETL,
    and DR run with different environment bindings and least-privilege identities.
-4. **Anything Raaga acts on is typed.** Governance fields cannot be hidden in
-   Raaga's opaque `extra_attributes` tail.
+4. **Anything Artio Orchestra acts on is typed.** Governance fields cannot be hidden in
+   Artio Orchestra's opaque `extra_attributes` tail.
 5. **Every mutation is attributable and replay-safe.** Definitions, approvals,
    dispatches, cancellations, policy overrides, artifact production, and
    replays carry actor, reason, time, and correlation identity.
@@ -76,20 +76,20 @@ flowchart LR
     PULL -->|sealed extraction artifact| COPY
     COPY -->|verified transfer artifact| PUSH
 
-    RAAGA[Raaga governance and orchestration] --> GM
-    RAAGA --> PULL
-    RAAGA --> COPY
-    RAAGA --> PUSH
-    RAAGA --> ETL
+    ARTIO_ORCHESTRA[Artio Orchestra governance and orchestration] --> GM
+    ARTIO_ORCHESTRA --> PULL
+    ARTIO_ORCHESTRA --> COPY
+    ARTIO_ORCHESTRA --> PUSH
+    ARTIO_ORCHESTRA --> ETL
 
-    GM -. evidence .-> RAAGA
-    PULL -. evidence .-> RAAGA
-    COPY -. evidence .-> RAAGA
-    PUSH -. evidence .-> RAAGA
-    ETL -. evidence .-> RAAGA
+    GM -. evidence .-> ARTIO_ORCHESTRA
+    PULL -. evidence .-> ARTIO_ORCHESTRA
+    COPY -. evidence .-> ARTIO_ORCHESTRA
+    PUSH -. evidence .-> ARTIO_ORCHESTRA
+    ETL -. evidence .-> ARTIO_ORCHESTRA
 ```
 
-Raaga passes immutable artifact references between jobs. It must not copy data
+Artio Orchestra passes immutable artifact references between jobs. It must not copy data
 through the Master, expose source credentials to cloud jobs, or give an
 on-premises extractor catalog mutation rights.
 
@@ -141,8 +141,8 @@ artifact reference.
 Canonical operation types are `DECODE`, `EXTRACT`, `TRANSFER`, `INGEST`,
 `TRANSFORM`, `VERIFY`, `REPLICATE`, `RESTORE`, and `PUBLISH`.
 
-A Raaga workflow run contains component runs. A component run retains its
-native ID but must also carry Raaga's tenant, project, workflow run,
+A Artio Orchestra workflow run contains component runs. A component run retains its
+native ID but must also carry Artio Orchestra's tenant, project, workflow run,
 correlation, causation, trace, environment, component, and definition-version
 identities.
 
@@ -151,7 +151,7 @@ identities.
 Every component emits compact lifecycle evidence using a shared envelope:
 
 - event ID, schema version, type, and UTC occurrence time;
-- tenant/project and Raaga correlation/causation IDs;
+- tenant/project and Artio Orchestra correlation/causation IDs;
 - component name/version and native run ID;
 - operation type, status, environment, and identity audit handle;
 - input and output artifact references;
@@ -187,7 +187,7 @@ The common model records:
 - source and destination dataset versions;
 - transformation definition and commit digest;
 - column origin, transformation, and indirect/filter influence;
-- operation and Raaga run that asserted the edge;
+- operation and Artio Orchestra run that asserted the edge;
 - native OpenLineage event reference where available.
 
 ### 4.8 Audit Record
@@ -284,7 +284,7 @@ The first design phase must select and pin profiles for:
 | --- | --- |
 | Time | RFC 3339 UTC on the wire; original source zone retained as metadata |
 | JSON | I-JSON-compatible UTF-8 for public and cross-language contracts |
-| Schema | Avro for Raaga Kafka messages; JSON Schema for stored/public documents |
+| Schema | Avro for Artio Orchestra Kafka messages; JSON Schema for stored/public documents |
 | Trace | W3C Trace Context propagated through every dispatch and outcome |
 | Events | CloudEvents-compatible event metadata or a documented equivalent mapping |
 | Lineage | OpenLineage-compatible run/job/dataset identifiers and facets |
@@ -365,8 +365,8 @@ sources with domain details the shared envelope intentionally does not copy.
 ### Phase 1: Shared contracts
 
 - Add versioned `DatasetRef`, `DatasetVersionRef`, `ArtifactRef`, `EvidenceRef`,
-  `PolicyResult`, `LineageRef`, and common error schemas to Raaga.
-- Extend Raaga outcomes with typed consumed/produced datasets and artifacts.
+  `PolicyResult`, `LineageRef`, and common error schemas to Artio Orchestra.
+- Extend Artio Orchestra outcomes with typed consumed/produced datasets and artifacts.
 - Add governance evidence and audit event families with compatibility gates.
 
 ### Phase 2: Adapters and evidence store
@@ -389,7 +389,7 @@ sources with domain details the shared envelope intentionally does not copy.
 - Implement mapping/codelist registries and OCDS package validation.
 - Generate immutable releases and reproducible records.
 - Publish JSON, bulk files, API access, and derived tabular forms.
-- Record publication and amendment evidence in Raaga.
+- Record publication and amendment evidence in Artio Orchestra.
 
 ### Phase 5: Consolidation
 
@@ -413,10 +413,10 @@ mainframe/DB2 source
 
 The test passes only when:
 
-- every step runs under a distinct, least-privilege Raaga environment identity;
-- all steps share one Raaga correlation and trace chain;
+- every step runs under a distinct, least-privilege Artio Orchestra environment identity;
+- all steps share one Artio Orchestra correlation and trace chain;
 - every artifact verifies its predecessor before use;
-- schema, quality, policy, lineage, and audit evidence are queryable in Raaga;
+- schema, quality, policy, lineage, and audit evidence are queryable in Artio Orchestra;
 - cancellation, retry, resume, and replay preserve idempotency;
 - the raw and curated snapshots link to exact component and definition versions;
 - an OCDS publication validates against its pinned schema and extensions, and
@@ -427,7 +427,7 @@ The test passes only when:
 ## 12. Explicit Non-Goals
 
 - Replacing component-native manifests with one lowest-common-denominator file.
-- Moving data through the Raaga Master or Kafka.
+- Moving data through the Artio Orchestra Master or Kafka.
 - Giving one service identity source-read, transfer, and catalog-write access.
 - Treating job dependencies as complete data lineage.
 - Making every dataset OCDS-shaped.
@@ -436,9 +436,9 @@ The test passes only when:
 - Removing code before contract adapters and shadow comparisons prove the
   replacement.
 
-## 13. Raaga Readiness Baseline
+## 13. Artio Orchestra Readiness Baseline
 
-The first Raaga-only implementation phase is complete. It provides:
+The first Artio Orchestra-only implementation phase is complete. It provides:
 
 - versioned Avro contracts and frozen Python models for datasets, dataset
   versions, artifact references, evidence events, and OCDS publication profiles;
@@ -453,9 +453,9 @@ The first Raaga-only implementation phase is complete. It provides:
 - shared Avro codec support and a tenant/project-scoped governance evidence
   Kafka topic name.
 
-This baseline makes Raaga ready to own governance contracts before other
+This baseline makes Artio Orchestra ready to own governance contracts before other
 components are changed. It does not yet make the complete governance plane
-production-ready. The following remain Raaga work and must precede broad
+production-ready. The following remain Artio Orchestra work and must precede broad
 component adoption:
 
 | Capability | State after baseline | Required next closure |
@@ -467,13 +467,13 @@ component adoption:
 | Retention | Dataset policy captured | Evidence/artifact retention worker, legal-hold enforcement, purge evidence |
 | OCDS | Versioned profile and mapping evidence enforced | Package validation, merge conformance, publication approval and evidence |
 | Operations | Read APIs available | Governance dashboards, evidence export, SLA and DR readiness views |
-| PostgreSQL | Schema and adapter wired | Execute integration suite against a dedicated database supplied through `RAAGA_TEST_POSTGRES_DSN` |
+| PostgreSQL | Schema and adapter wired | Execute integration suite against a dedicated database supplied through `ARTIO_ORCHESTRA_TEST_POSTGRES_DSN` |
 
-PostgreSQL integration tests consume `RAAGA_TEST_POSTGRES_DSN`. Local validation
+PostgreSQL integration tests consume `ARTIO_ORCHESTRA_TEST_POSTGRES_DSN`. Local validation
 uses a disposable PostgreSQL 17 Docker container on a dynamic localhost port;
 CI can supply its PostgreSQL service through the same DSN interface. The DSN
 must identify a dedicated disposable test database because integration fixtures
-run migrations and truncate Raaga-owned tables between tests. Credentials
+run migrations and truncate Artio Orchestra-owned tables between tests. Credentials
 belong in the environment's secret facility and must never be committed or
 logged.
 

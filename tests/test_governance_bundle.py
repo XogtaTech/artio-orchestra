@@ -1,6 +1,6 @@
 import pytest
 
-from raaga_master.governance_bundle import BundleError, parse_bundle
+from artio_orchestra_master.governance_bundle import BundleError, parse_bundle
 
 
 def _bundle(**overrides):

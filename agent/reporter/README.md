@@ -7,4 +7,4 @@ Reports execution state back to the Master over Kafka.
 - Produce `outcome.final` with status/outputs/downstream_signals on completion.
 - Map driver `fetch_result()` → the ④ schema; carry `correlation_id`.
 
-Depends on: libs/raaga_kafka, schemas/outcome.
+Depends on: libs/artio_orchestra_kafka, schemas/outcome.

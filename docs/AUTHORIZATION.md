@@ -35,7 +35,7 @@ touch them — the same test as an environment.
 
 ## Configuring it
 
-    RAAGA_ADMIN_ROLE=raaga-admins
+    ARTIO_ORCHESTRA_ADMIN_ROLE=artio-orchestra-admins
 
 Required. **Unset means nobody holds the role**, and every settings change
 refuses with a message naming the variable. The other reading — no role
@@ -49,18 +49,18 @@ for the wrong problem.
 
 ### Where the role comes from
 
-**`RAAGA_AUTH_MODE=jwt` or `jwks`** — from the token. The claims read are
+**`ARTIO_ORCHESTRA_AUTH_MODE=jwt` or `jwks`** — from the token. The claims read are
 `roles`, `role`, `groups` and `group`, in that order, and the first that
 carries anything wins. `groups` is included because an enterprise IdP usually
 emits membership under that name, and a deployment should not have to remap a
 claim to name its administrators. Matching is case-insensitive.
 
-**`RAAGA_AUTH_MODE=header`** (the default) — from
-`X-Raaga-Operator-Roles`, comma separated:
+**`ARTIO_ORCHESTRA_AUTH_MODE=header`** (the default) — from
+`X-Artio-Orchestra-Operator-Roles`, comma separated:
 
-    X-Raaga-Operator-ID: alice@corp.example
-    X-Raaga-Project-ID: finance
-    X-Raaga-Operator-Roles: raaga-admins
+    X-Artio-Orchestra-Operator-ID: alice@corp.example
+    X-Artio-Orchestra-Project-ID: finance
+    X-Artio-Orchestra-Operator-Roles: artio-orchestra-admins
 
 `operator` is always present, so the write role behaves exactly as it did
 before this header existed; the administrator role has to be named.
@@ -68,9 +68,9 @@ before this header existed; the administrator role has to be named.
 **And named twice.** The header confers the administrator role only where the
 deployment has also set:
 
-    RAAGA_HEADER_TRUST=true
+    ARTIO_ORCHESTRA_HEADER_TRUST=true
 
-meaning an ingress in front strips `X-Raaga-Operator-Roles` from the client
+meaning an ingress in front strips `X-Artio-Orchestra-Operator-Roles` from the client
 and sets it from an authenticated identity. Without it, header mode grants the
 write role as it always has and refuses every settings change, naming the
 variable.
@@ -86,7 +86,7 @@ settings authority to anyone who could reach the port and set one header.
 
 A deployment that wants roles it can verify uses `jwt` or `jwks`, where they
 arrive in a signed token — and where the administrator role additionally
-requires `RAAGA_OIDC_ISSUER` and `RAAGA_OIDC_AUDIENCE` to be set. Signature
+requires `ARTIO_ORCHESTRA_OIDC_ISSUER` and `ARTIO_ORCHESTRA_OIDC_AUDIENCE` to be set. Signature
 verification is sound either way; the question those two answer is *whose*
 signature, and without them any validly-signed token's `groups` claim decides
 who administers this installation.
@@ -104,8 +104,8 @@ Routes are classified in `SETTINGS_ROUTES` by path template and method, and
 matched by asking the router which route a request hits — middleware runs
 before routing, so the concrete path has to be resolved back to its template.
 
-Unlike snook-api, a route **not** in the table is not treated as a setting.
-The default differs because the situation does: Raaga already refuses every
+Unlike artio-ingest-api, a route **not** in the table is not treated as a setting.
+The default differs because the situation does: Artio Orchestra already refuses every
 mutation from a principal without the write role, so an unclassified route is
 guarded at the operator tier rather than unguarded. Defaulting it to
 administrator would mean a new endpoint silently stops working for everybody

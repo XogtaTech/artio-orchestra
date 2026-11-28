@@ -1,10 +1,10 @@
 {
   "type": "record",
   "name": "Outcome",
-  "namespace": "com.xogtatech.raaga.v1",
+  "namespace": "com.xogtatech.artio.orchestra.v1",
   "doc": "Agent-to-master final or progress outcome. Envelope is registered as a schema reference.",
   "fields": [
-    {"name": "envelope", "type": "com.xogtatech.raaga.v1.Envelope"},
+    {"name": "envelope", "type": "com.xogtatech.artio.orchestra.v1.Envelope"},
     {"name": "job_id", "type": "string"},
     {"name": "run_id", "type": "string"},
     {"name": "schedule_instance_id", "type": "string", "default": ""},

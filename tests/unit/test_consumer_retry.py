@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from raaga_kafka import (
+from artio_orchestra_kafka import (
     BusRecord,
     ConsumerRetryCoordinator,
     ConsumerRetrySettings,
@@ -9,8 +9,8 @@ from raaga_kafka import (
 
 
 NOW = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
-RECORD = BusRecord("raaga.xogta.outcomes", "finance", b"value", 7, partition=2)
-GROUP = "raaga-master-outcomes"
+RECORD = BusRecord("artio-orchestra.xogta.outcomes", "finance", b"value", 7, partition=2)
+GROUP = "artio-orchestra-master-outcomes"
 
 
 def test_retry_state_survives_restart_and_applies_exponential_backoff(tmp_path) -> None:

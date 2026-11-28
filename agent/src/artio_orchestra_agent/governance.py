@@ -1,0 +1,294 @@
+import json
+import os
+import re
+import shutil
+from base64 import b64encode
+from dataclasses import dataclass, replace
+from pathlib import Path
+from tempfile import mkdtemp
+from types import MappingProxyType
+from typing import Mapping, Optional, Tuple
+from urllib.parse import urlparse
+
+from artio_orchestra_core import ExecutionMode
+
+from artio_orchestra_agent.generic_dag import ExecutionPlan
+
+
+GOVERNANCE_KEY = "artio_orchestra_governance"
+EVIDENCE_KEY = "artio_orchestra_governance_evidence"
+HANDOFF_SCHEMA_VERSION = "1.0.0"
+BUNDLE_SCHEMA_VERSION = "1.1.0"
+
+
+@dataclass(frozen=True)
+class GovernanceHandoff:
+    context_path: Path
+    evidence_path: Path
+    evidence_uri: Optional[str] = None
+
+    def cleanup(self) -> None:
+        shutil.rmtree(self.context_path.parent, ignore_errors=True)
+
+
+class GovernanceHandoffManager:
+    def __init__(self, spool_root: Optional[Path] = None) -> None:
+        self._spool_root = spool_root
+
+    def prepare_local(
+        self, plan: ExecutionPlan
+    ) -> Tuple[ExecutionPlan, Optional[GovernanceHandoff]]:
+        specification = _governance_specification(plan.extra_attributes)
+        if specification is None:
+            return plan, None
+        if plan.execution_mode is not ExecutionMode.LOCAL_POD:
+            raise ValueError("filesystem governance handoff requires LOCAL_POD execution")
+
+        context = _context(plan, specification)
+        context_argument = specification.get("context_argument", "--artio-orchestra-context")
+        evidence_argument = specification.get("evidence_argument", "--evidence-out")
+        _require_argument_name("context_argument", context_argument)
+        _require_argument_name("evidence_argument", evidence_argument)
+        reserved = {context_argument, evidence_argument}
+        if any(argument in reserved for argument in plan.args):
+            raise ValueError("governance handoff arguments are reserved by Artio Orchestra")
+        directory = Path(
+            mkdtemp(
+                prefix="artio-orchestra-governance-{}-".format(plan.message_id),
+                dir=self._spool_root,
+            )
+        )
+        os.chmod(directory, 0o700)
+        context_path = directory / "context.json"
+        evidence_path = directory / "evidence.json"
+        descriptor = os.open(context_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(context, stream, separators=(",", ":"), sort_keys=True)
+            stream.write("\n")
+
+        environment = dict(plan.environment)
+        environment["ARTIO_ORCHESTRA_GOVERNANCE_HANDOFF"] = json.dumps(
+            {
+                "schema_version": HANDOFF_SCHEMA_VERSION,
+                "transport": "FILE",
+                "context": str(context_path),
+                "evidence": str(evidence_path),
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        prepared = replace(
+            plan,
+            args=(*plan.args, context_argument, str(context_path), evidence_argument, str(evidence_path)),
+            environment=MappingProxyType(environment),
+        )
+        evidence_uri = None
+        if specification.get("evidence_uri") is not None:
+            evidence_uri = _durable_uri(specification, "evidence_uri")
+        return prepared, GovernanceHandoff(context_path, evidence_path, evidence_uri)
+
+    def prepare_remote(self, plan: ExecutionPlan) -> bytes:
+        specification = _governance_specification(plan.extra_attributes)
+        if specification is None:
+            return plan.extra_attributes
+        if plan.execution_mode is not ExecutionMode.REMOTE:
+            raise ValueError("URI governance handoff requires REMOTE execution")
+        context_uri = _durable_uri(specification, "context_uri")
+        evidence_uri = _durable_uri(specification, "evidence_uri")
+        return json.dumps(
+            {
+                EVIDENCE_KEY: {
+                    "schema_version": HANDOFF_SCHEMA_VERSION,
+                    "transport": "URI",
+                    "attestation_required": {"algorithm": "Ed25519"},
+                    "context": _context(plan, specification),
+                    "context_uri": context_uri,
+                    "evidence_uri": evidence_uri,
+                }
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+
+
+class GovernanceEvidenceCollector:
+    def __init__(
+        self,
+        maximum_bytes: int = 512 * 1024,
+        uri_publisher=None,
+        signer=None,
+    ) -> None:
+        if maximum_bytes < 1:
+            raise ValueError("maximum evidence size must be positive")
+        self._maximum_bytes = maximum_bytes
+        self._uri_publisher = uri_publisher
+        self._signer = signer
+
+    def collect(self, handoff: Optional[GovernanceHandoff], producer_attributes: bytes) -> bytes:
+        if handoff is None:
+            return producer_attributes
+        try:
+            stat = handoff.evidence_path.stat()
+            with handoff.evidence_path.open(encoding="utf-8") as stream:
+                bundle = json.load(stream)
+            _validate_bundle(bundle)
+            if self._signer is None:
+                raise ValueError("governance evidence signer is not configured")
+            evidence = {
+                "schema_version": HANDOFF_SCHEMA_VERSION,
+                "attestation": self._signer.sign(bundle),
+            }
+            if stat.st_size <= self._maximum_bytes and handoff.evidence_uri is None:
+                evidence["bundle"] = bundle
+            else:
+                if handoff.evidence_uri is None or self._uri_publisher is None:
+                    raise ValueError(
+                        "Artio Orchestra evidence bundle requires a configured durable URI publisher"
+                    )
+                self._uri_publisher.publish_json(handoff.evidence_path, handoff.evidence_uri)
+                evidence.update(
+                    {"transport": "URI", "evidence_uri": handoff.evidence_uri}
+                )
+            payload = {EVIDENCE_KEY: evidence}
+            if producer_attributes:
+                payload["producer_extra_attributes_base64"] = b64encode(
+                    producer_attributes
+                ).decode("ascii")
+            return json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        except FileNotFoundError as error:
+            raise ValueError("governed execution did not produce its evidence bundle") from error
+        except json.JSONDecodeError as error:
+            raise ValueError("Artio Orchestra evidence bundle is not valid JSON") from error
+        finally:
+            handoff.cleanup()
+
+
+def _governance_specification(payload: bytes) -> Optional[Mapping[str, object]]:
+    if not payload:
+        return None
+    try:
+        document = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(document, dict) or GOVERNANCE_KEY not in document:
+        return None
+    specification = document[GOVERNANCE_KEY]
+    if not isinstance(specification, dict):
+        raise ValueError("artio_orchestra_governance must be a JSON object")
+    return specification
+
+
+def _context(plan: ExecutionPlan, specification: Mapping[str, object]) -> Mapping[str, str]:
+    required = (
+        "dataset_id",
+        "identity_audit_handle",
+        "component_version",
+        "container_image_digest",
+        "definition_version",
+    )
+    values = {}
+    for name in required:
+        value = specification.get(name)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("artio_orchestra_governance requires {}".format(name))
+        values[name] = value.strip()
+    if re.fullmatch(r"sha256:[0-9a-f]{64}", values["container_image_digest"]) is None:
+        raise ValueError(
+            "artio_orchestra_governance container_image_digest must be sha256:<64 lowercase hex>"
+        )
+    context = {
+        "tenant_id": plan.tenant_id,
+        "project_id": plan.project_id,
+        "dataset_id": values["dataset_id"],
+        "correlation_id": plan.message_id,
+        "causation_id": _optional_text(specification, "causation_id") or plan.message_id,
+        "environment_id": plan.target_environment_ref,
+        "identity_audit_handle": values["identity_audit_handle"],
+        "component_version": values["component_version"],
+        "container_image_digest": values["container_image_digest"],
+        "definition_version": values["definition_version"],
+        "schedule_instance_id": plan.schedule_instance_id,
+        "attempt_id": plan.attempt_id,
+        "attempt_number": plan.attempt_number,
+        "retention_class": _optional_text(specification, "retention_class") or "audit-7y",
+        "classification": _optional_text(specification, "classification") or "INTERNAL",
+    }
+    trace_id = _optional_text(specification, "trace_id")
+    if trace_id is not None:
+        context["trace_id"] = trace_id
+    if plan.parent_attempt_id is not None:
+        context["parent_attempt_id"] = plan.parent_attempt_id
+    return context
+
+
+def _optional_text(document: Mapping[str, object], name: str) -> Optional[str]:
+    value = document.get(name)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("artio_orchestra_governance {} must be a non-empty string".format(name))
+    return value.strip()
+
+
+def _require_argument_name(name: str, value: object) -> None:
+    if not isinstance(value, str) or not value.startswith("--") or len(value) < 3:
+        raise ValueError("artio_orchestra_governance {} must be a long option".format(name))
+
+
+def _durable_uri(document: Mapping[str, object], name: str) -> str:
+    value = _optional_text(document, name)
+    if value is None:
+        raise ValueError("artio_orchestra_governance requires {}".format(name))
+    parsed = urlparse(value)
+    if (
+        not parsed.scheme
+        or (not parsed.netloc and not parsed.path.startswith("/"))
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("artio_orchestra_governance {} must be a credential-free absolute URI".format(name))
+    return value
+
+
+def managed_handoff(payload: bytes):
+    if not payload:
+        return None
+    try:
+        document = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    descriptor = document.get(EVIDENCE_KEY)
+    if (
+        not isinstance(descriptor, dict)
+        or descriptor.get("schema_version") != HANDOFF_SCHEMA_VERSION
+        or descriptor.get("transport") != "URI"
+    ):
+        return None
+    _durable_uri(descriptor, "context_uri")
+    _durable_uri(descriptor, "evidence_uri")
+    return descriptor
+
+
+def _validate_bundle(bundle: object) -> None:
+    if not isinstance(bundle, dict):
+        raise ValueError("Artio Orchestra evidence bundle must be a JSON object")
+    if bundle.get("schema_version") != BUNDLE_SCHEMA_VERSION:
+        raise ValueError("unsupported Artio Orchestra evidence bundle schema_version")
+    for name in ("project_id", "dataset_id", "native_run_id"):
+        if not isinstance(bundle.get(name), str) or not bundle[name].strip():
+            raise ValueError("Artio Orchestra evidence bundle requires {}".format(name))
+    for name in ("artifacts", "dataset_versions", "evidence_events", "openlineage_events"):
+        value = bundle.get(name, [])
+        if not isinstance(value, list):
+            raise ValueError("Artio Orchestra evidence bundle {} must be an array".format(name))
+    for event in bundle.get("evidence_events", []):
+        if not isinstance(event, dict) or re.fullmatch(
+            r"sha256:[0-9a-f]{64}", event.get("container_image_digest", "")
+        ) is None:
+            raise ValueError(
+                "Artio Orchestra evidence event container_image_digest must be sha256:<64 lowercase hex>"
+            )

@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from raaga_master.metering import (
+from artio_orchestra_master.metering import (
     METER_NAME,
     SQLiteWorkloadMeter,
     WorkloadAllowanceExceeded,

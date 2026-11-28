@@ -14,19 +14,19 @@ master:
   registry:
     postgres:
       enabled: true
-      secretName: raaga-master-registry
+      secretName: artio-orchestra-master-registry
       secretKey: dsn
   scheduler:
     pollSeconds: 5
     leaderLeaseSeconds: 30
   notifications:
-    secretName: raaga-notification-webhooks
+    secretName: artio-orchestra-notification-webhooks
     secretKey: webhooks.json
     pollSeconds: 5
   backup:
     enabled: false
   image:
-    repository: raaga-master
+    repository: artio-orchestra-master
     tag: smoke
     pullPolicy: Never
   # Applied per container (api, scheduler, notification-delivery). Kept small so
@@ -40,8 +40,8 @@ master:
       memory: 768Mi
 
 kafka:
-  bootstrapServers: raaga-kafka-bootstrap.raaga-smoke.svc:9093
-  secretName: raaga-master-kafka
+  bootstrapServers: artio-orchestra-kafka-bootstrap.artio-orchestra-smoke.svc:9093
+  secretName: artio-orchestra-master-kafka
 
 airflow:
   enabled: false

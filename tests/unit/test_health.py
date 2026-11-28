@@ -4,8 +4,8 @@ from threading import Barrier
 
 import pytest
 
-import raaga_core.health as health
-from raaga_core.health import mark_ready, require_recent
+import artio_orchestra_core.health as health
+from artio_orchestra_core.health import mark_ready, require_recent
 
 
 def test_worker_readiness_requires_a_recent_heartbeat(tmp_path: Path) -> None:
@@ -27,7 +27,7 @@ def test_worker_readiness_requires_a_recent_heartbeat(tmp_path: Path) -> None:
 def test_colocated_workers_can_refresh_one_marker_concurrently(
     tmp_path: Path, monkeypatch
 ) -> None:
-    heartbeat = tmp_path / "raaga-ready"
+    heartbeat = tmp_path / "artio-orchestra-ready"
     barrier = Barrier(2)
     replace = health.os.replace
 

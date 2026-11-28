@@ -11,4 +11,4 @@ The result the Child produces back to the results topic, plus streamed progress.
 - `extra_attributes` — project-specific result data.
 - `message_type: outcome.progress` for real-time streaming updates.
 
-Refs: raaga-message-contract § ④, raaga-fundamentals-sketches ④.
+Refs: artio-orchestra-message-contract § ④, artio-orchestra-fundamentals-sketches ④.

@@ -4,12 +4,12 @@ agent:
   projectId: finance
   serviceAccount:
     create: true
-    name: raaga-agent
+    name: artio-orchestra-agent
     annotations:
       eks.amazonaws.com/role-arn: arn:aws:iam::REPLACE_AWS_ACCOUNT_ID:role/REPLACE_AGENT_IRSA_ROLE
   podLabels: {}
   image:
-    repository: REPLACE_AWS_ACCOUNT_ID.dkr.ecr.REPLACE_AWS_REGION.amazonaws.com/raaga-agent
+    repository: REPLACE_AWS_ACCOUNT_ID.dkr.ecr.REPLACE_AWS_REGION.amazonaws.com/artio-orchestra-agent
     tag: "0.1.0"
     pullPolicy: IfNotPresent
   targetEnvironments:
@@ -17,19 +17,19 @@ agent:
 
 kafka:
   bootstrapServers: REPLACE_MSK_BOOTSTRAP_BROKERS
-  secretName: raaga-agent-kafka
+  secretName: artio-orchestra-agent-kafka
 
 airflow:
   postgresql:
     enabled: false
   data:
-    metadataSecretName: raaga-agent-airflow-metadata
-    resultBackendSecretName: raaga-agent-airflow-metadata
+    metadataSecretName: artio-orchestra-agent-airflow-metadata
+    resultBackendSecretName: artio-orchestra-agent-airflow-metadata
     metadataConnection: null
   workers:
     kubernetes:
       serviceAccount:
         create: true
-        name: raaga-runtime
+        name: artio-orchestra-runtime
         annotations:
           eks.amazonaws.com/role-arn: arn:aws:iam::REPLACE_AWS_ACCOUNT_ID:role/REPLACE_RUNTIME_IRSA_ROLE

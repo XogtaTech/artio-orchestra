@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from raaga_master.recovery import backup_database, restore_database
+from artio_orchestra_master.recovery import backup_database, restore_database
 
 
 NOW = datetime(2026, 7, 30, 12, 0, tzinfo=timezone.utc)

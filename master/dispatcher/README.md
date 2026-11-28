@@ -6,6 +6,6 @@ Turns a scheduler "go" into a `work.dispatch` event.
 - Build the ③ payload (standard fields + forwarded `extra_attributes`).
 - Resolve `target_environment_ref` → topic; produce to the target Child's
   per-project/tenant work topic.
-- Attach the scoped runtime identity handle (via libs/raaga_identity).
+- Attach the scoped runtime identity handle (via libs/artio_orchestra_identity).
 
-Depends on: libs/raaga_kafka, libs/raaga_identity, registry.
+Depends on: libs/artio_orchestra_kafka, libs/artio_orchestra_identity, registry.

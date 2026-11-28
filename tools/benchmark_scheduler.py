@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure one Raaga scheduler cycle over 10,000 or more due jobs."""
+"""Measure one Artio Orchestra scheduler cycle over 10,000 or more due jobs."""
 
 import argparse
 import json
@@ -8,11 +8,11 @@ import platform
 import time
 from datetime import datetime, timezone
 
-from raaga_calendar import CalendarRegistry
-from raaga_core import ExecutionMode, LaunchSpec, RuntimeType
-from raaga_master.registry import JobDefinition
-from raaga_master.scheduler import MasterScheduler, ScheduledJob, SchedulerState, TimeTrigger
-from raaga_master.scheduler_loop import SchedulerLoop, SQLiteDispatchLedger
+from artio_orchestra_calendar import CalendarRegistry
+from artio_orchestra_core import ExecutionMode, LaunchSpec, RuntimeType
+from artio_orchestra_master.registry import JobDefinition
+from artio_orchestra_master.scheduler import MasterScheduler, ScheduledJob, SchedulerState, TimeTrigger
+from artio_orchestra_master.scheduler_loop import SchedulerLoop, SQLiteDispatchLedger
 
 
 class Schedules:

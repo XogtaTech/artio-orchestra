@@ -2,7 +2,7 @@ from typing import Optional
 
 import pytest
 
-from raaga_kafka import KafkaBus, KafkaClientConfig
+from artio_orchestra_kafka import KafkaBus, KafkaClientConfig
 
 
 class FakeMessage:
@@ -78,12 +78,12 @@ class FakeConsumer:
 
 def kafka_config() -> KafkaClientConfig:
     return KafkaClientConfig(
-        bootstrap_servers="kafka.raaga.internal:9094",
+        bootstrap_servers="kafka.artio-orchestra.internal:9094",
         sasl_username="finance-agent",
         sasl_password="secret-from-mounted-file",
-        ssl_ca_location="/var/run/raaga/ca.crt",
-        ssl_certificate_location="/var/run/raaga/tls.crt",
-        ssl_key_location="/var/run/raaga/tls.key",
+        ssl_ca_location="/var/run/artio-orchestra/ca.crt",
+        ssl_certificate_location="/var/run/artio-orchestra/tls.crt",
+        ssl_key_location="/var/run/artio-orchestra/tls.key",
         client_id="finance-agent-a",
     )
 
@@ -96,7 +96,7 @@ def test_secure_properties_require_mtls_sasl_and_manual_commits() -> None:
 
     assert producer["security.protocol"] == "SASL_SSL"
     assert producer["sasl.mechanism"] == "SCRAM-SHA-512"
-    assert producer["ssl.certificate.location"] == "/var/run/raaga/tls.crt"
+    assert producer["ssl.certificate.location"] == "/var/run/artio-orchestra/tls.crt"
     assert producer["enable.idempotence"] is True
     assert producer["acks"] == "all"
     assert consumer["enable.auto.commit"] is False
@@ -118,7 +118,7 @@ def test_plaintext_profile_omits_sasl_and_tls_properties() -> None:
 
 
 def test_kafka_bus_publishes_polls_and_commits_exact_record() -> None:
-    topic = "raaga.xogta.finance.work.dispatch"
+    topic = "artio-orchestra.xogta.finance.work.dispatch"
     native_message = FakeMessage(topic, b"finance", b"work")
     producer = FakeProducer()
     consumers = []
@@ -149,7 +149,7 @@ def test_kafka_bus_publishes_polls_and_commits_exact_record() -> None:
 def test_kafka_bus_rejects_acknowledgement_for_unknown_delivery() -> None:
     producer = FakeProducer()
     bus = KafkaBus(kafka_config(), producer, lambda properties: FakeConsumer(properties, None))
-    record = bus.publish("raaga.xogta.outcomes", "finance", b"result")
+    record = bus.publish("artio-orchestra.xogta.outcomes", "finance", b"result")
 
     with pytest.raises(ValueError, match="not awaiting"):
         bus.acknowledge(record, "master")
@@ -221,10 +221,10 @@ def test_an_evicted_consumer_keeps_polling_and_still_receives_the_next_record() 
     Any gap longer than `max.poll.interval.ms` between two polls gets the
     consumer dropped from its group — on a developer machine, usually because
     the host suspended — and librdkafka reports the eviction as an error on the
-    next poll. Ending the process there is what took `raaga-outcomes` down; the
+    next poll. Ending the process there is what took `artio-orchestra-outcomes` down; the
     consumer is fine and rejoins on the poll after it.
     """
-    topic = "raaga.xogta.outcomes"
+    topic = "artio-orchestra.xogta.outcomes"
     delivered = FakeMessage(topic, b"finance", b"result")
     bus, consumers = bus_over([
         FakeMessage(topic, b"", b"", error=FakeError("_MAX_POLL_EXCEEDED")),
@@ -243,14 +243,14 @@ def test_an_evicted_consumer_keeps_polling_and_still_receives_the_next_record() 
 
 
 def test_reaching_the_end_of_a_partition_is_not_a_failure() -> None:
-    topic = "raaga.xogta.outcomes"
+    topic = "artio-orchestra.xogta.outcomes"
     bus, _ = bus_over([FakeMessage(topic, b"", b"", error=FakeError("_PARTITION_EOF"))])
 
     assert bus.poll(topic, "master") is None
 
 
 def test_a_retriable_error_is_polled_through() -> None:
-    topic = "raaga.xogta.outcomes"
+    topic = "artio-orchestra.xogta.outcomes"
     bus, _ = bus_over([
         FakeMessage(topic, b"", b"", error=FakeError("_TRANSPORT", retriable=True)),
     ])
@@ -265,7 +265,7 @@ def test_an_unrecoverable_consume_error_still_ends_the_run() -> None:
     and hiding that behind a warning would trade one silent failure for
     another.
     """
-    topic = "raaga.xogta.outcomes"
+    topic = "artio-orchestra.xogta.outcomes"
     bus, _ = bus_over([
         FakeMessage(topic, b"", b"", error=FakeError("_AUTHENTICATION", fatal=True)),
     ])

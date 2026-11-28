@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from raaga_agent import (
+from artio_orchestra_agent import (
     AzureSynapseManagedClient,
     DatabricksManagedClient,
     DataprocManagedClient,
@@ -55,17 +55,17 @@ def test_databricks_client_runs_job_lifecycle() -> None:
     assert jobs.cancelled == [42]
 
 
-def test_databricks_uses_raaga_message_id_as_idempotency_token() -> None:
+def test_databricks_uses_artio_orchestra_message_id_as_idempotency_token() -> None:
     jobs = FakeDatabricksJobs()
 
     DatabricksManagedClient(jobs).submit(
         {"json": '{"spark_python_task":{"python_file":"dbfs:/ledger.py"},"idempotency_token":"user-value"}'},
         "azure-wi:ledger",
         b"",
-        request_id="raaga-message-1",
+        request_id="artio-orchestra-message-1",
     )
 
-    assert jobs.submitted[0]["idempotency_token"] == "raaga-message-1"
+    assert jobs.submitted[0]["idempotency_token"] == "artio-orchestra-message-1"
 
 
 def test_databricks_passes_managed_governance_descriptor() -> None:
@@ -80,10 +80,10 @@ def test_databricks_passes_managed_governance_descriptor() -> None:
     DatabricksManagedClient(jobs).submit(
         {"json": '{"spark_python_task":{"python_file":"dbfs:/ledger.py"}}'},
         "azure-wi:ledger",
-        json.dumps({"raaga_governance_evidence": descriptor}).encode("utf-8"),
+        json.dumps({"artio_orchestra_governance_evidence": descriptor}).encode("utf-8"),
     )
 
-    assert jobs.submitted[0]["parameters"][:1] == ["--raaga-governance-handoff"]
+    assert jobs.submitted[0]["parameters"][:1] == ["--artio-orchestra-governance-handoff"]
     assert json.loads(jobs.submitted[0]["parameters"][1]) == descriptor
 
 
@@ -165,7 +165,7 @@ def test_emr_client_reconciles_request_id_before_adding_steps() -> None:
 
     assert first == second
     assert len(service.added) == 1
-    assert service.added[0]["Steps"][0]["Name"].startswith("raaga-")
+    assert service.added[0]["Steps"][0]["Name"].startswith("artio-orchestra-")
 
 
 class FakeDataprocClient:
@@ -220,7 +220,7 @@ def test_dataproc_client_uses_environment_project() -> None:
     assert service.submitted[0]["project_id"] == "finance-prod"
 
 
-def test_dataproc_uses_raaga_message_id_as_request_id() -> None:
+def test_dataproc_uses_artio_orchestra_message_id_as_request_id() -> None:
     service = FakeDataprocClient()
 
     DataprocManagedClient(service).submit(
@@ -284,7 +284,7 @@ def test_synapse_client_injects_request_id_into_opt_in_payload_field() -> None:
         {
             "spark_pool": "ledger",
             "payload": '{"configuration":{"date":"2026-07-29"}}',
-            "request_id_field": "configuration.raaga_request_id",
+            "request_id_field": "configuration.artio_orchestra_request_id",
         },
         "azure-wi:ledger",
         b"",
@@ -297,7 +297,7 @@ def test_synapse_client_injects_request_id_into_opt_in_payload_field() -> None:
             {
                 "configuration": {
                     "date": "2026-07-29",
-                    "raaga_request_id": "message-1",
+                    "artio_orchestra_request_id": "message-1",
                 }
             },
         )

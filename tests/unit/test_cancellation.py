@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from raaga_agent import (
+from artio_orchestra_agent import (
     CancellationConsumer,
     DriverRegistry,
     DriverResult,
@@ -11,10 +11,10 @@ from raaga_agent import (
     RemoteStatus,
     WorkConsumer,
 )
-from raaga_agent.drivers import LocalCommandDriver
-from raaga_agent.execution_store import SQLiteExecutionStore
-from raaga_core import CancelExecution, ContractCodec, OutcomeStatus, RuntimeType
-from raaga_kafka import (
+from artio_orchestra_agent.drivers import LocalCommandDriver
+from artio_orchestra_agent.execution_store import SQLiteExecutionStore
+from artio_orchestra_core import CancelExecution, ContractCodec, OutcomeStatus, RuntimeType
+from artio_orchestra_kafka import (
     ConsumerRetryCoordinator,
     ConsumerRetrySettings,
     InMemoryBus,
@@ -191,6 +191,6 @@ def test_cancellation_consumer_quarantines_after_retry_exhaustion() -> None:
     dead_letter = codec.decode_dead_letter(dead_letter_record.value)
     assert dead_letter.error_type == "ConsumerRetriesExhausted"
     assert retry_store.get(
-        source, "raaga-agent-finance-agent-a-control"
+        source, "artio-orchestra-agent-finance-agent-a-control"
     ).status == "EXHAUSTED"
-    assert bus.poll(source.topic, "raaga-agent-finance-agent-a-control") is None
+    assert bus.poll(source.topic, "artio-orchestra-agent-finance-agent-a-control") is None

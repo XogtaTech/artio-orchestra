@@ -4,13 +4,13 @@ agent:
   projectId: finance
   serviceAccount:
     create: true
-    name: raaga-agent
+    name: artio-orchestra-agent
     annotations:
       azure.workload.identity/client-id: REPLACE_AGENT_MANAGED_IDENTITY_CLIENT_ID
   podLabels:
     azure.workload.identity/use: "true"
   image:
-    repository: REPLACE_ACR_NAME.azurecr.io/raaga-agent
+    repository: REPLACE_ACR_NAME.azurecr.io/artio-orchestra-agent
     tag: "0.1.0"
     pullPolicy: IfNotPresent
   targetEnvironments:
@@ -18,14 +18,14 @@ agent:
 
 kafka:
   bootstrapServers: REPLACE_KAFKA_PRIVATE_ENDPOINT:9094
-  secretName: raaga-agent-kafka
+  secretName: artio-orchestra-agent-kafka
 
 airflow:
   postgresql:
     enabled: false
   data:
-    metadataSecretName: raaga-agent-airflow-metadata
-    resultBackendSecretName: raaga-agent-airflow-metadata
+    metadataSecretName: artio-orchestra-agent-airflow-metadata
+    resultBackendSecretName: artio-orchestra-agent-airflow-metadata
     metadataConnection: null
   workers:
     labels:
@@ -33,6 +33,6 @@ airflow:
     kubernetes:
       serviceAccount:
         create: true
-        name: raaga-runtime
+        name: artio-orchestra-runtime
         annotations:
           azure.workload.identity/client-id: REPLACE_RUNTIME_MANAGED_IDENTITY_CLIENT_ID

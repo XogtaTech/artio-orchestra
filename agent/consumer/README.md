@@ -4,7 +4,7 @@ Entry point for work arriving from the Master.
 
 ## What to build here
 - Outbound-initiated Kafka consumer on this agent's work topic(s).
-- Deserialize ③ (libs/raaga_core), hand to the generic DAG factory.
+- Deserialize ③ (libs/artio_orchestra_core), hand to the generic DAG factory.
 - Backpressure and at-least-once handling with durable deduplication by
 	`message_id`. The Agent execution journal preserves stable run IDs, completed
 	messages, and managed-runtime handles on a retained volume. A restarted Agent
@@ -17,7 +17,7 @@ consumer publishes the original bytes and redacted error metadata to the tenant
 dead-letter topic before acknowledging the source record. Driver, credential,
 storage, and reporting failures remain unacknowledged and retryable.
 
-Depends on: libs/raaga_kafka, agent/generic_dag.
+Depends on: libs/artio_orchestra_kafka, agent/generic_dag.
 
 The Agent also consumes its project control topic. Typed cancellation commands
 are accepted only for the local tenant, project, and Agent identity. For an
@@ -31,7 +31,7 @@ driver calls are not yet interruptible while they own the consumer thread.
 `WorkConsumer` accepts an optional `RuntimeCredentialSessionFactory`. A
 `VaultFileCredentialSessionFactory` unwraps `vault-wrap:` handles only after
 local conditions pass and resources are acquired. It writes credentials to a
-private mode-`0600` JSON file, adds `RAAGA_VAULT_CREDENTIALS_FILE` to the copied
+private mode-`0600` JSON file, adds `ARTIO_ORCHESTRA_VAULT_CREDENTIALS_FILE` to the copied
 execution environment, and retains the same session across resumable polls.
 Terminal completion and driver exceptions close the session, revoke the Vault
 lease, delete the private directory, and release local resources.

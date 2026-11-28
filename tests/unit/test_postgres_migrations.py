@@ -1,8 +1,8 @@
 import pytest
 
-from raaga_master import PostgresMigrationError, migrate_postgres
-from raaga_master.postgres_migrations import migrate_postgres_component
-from raaga_master.postgres_migrations import COMPONENT_ORDER, COMPONENT_SCHEMAS, COMPONENT_VERSIONS
+from artio_orchestra_master import PostgresMigrationError, migrate_postgres
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
+from artio_orchestra_master.postgres_migrations import COMPONENT_ORDER, COMPONENT_SCHEMAS, COMPONENT_VERSIONS
 
 
 class FakeCursor:
@@ -26,13 +26,13 @@ class FakeConnection:
 
     def execute(self, statement, parameters=()):
         self.statements.append((statement, parameters))
-        if "SELECT version FROM raaga_schema_versions" in statement:
+        if "SELECT version FROM artio_orchestra_schema_versions" in statement:
             return FakeCursor(
                 (self.versions[parameters[0]],)
                 if parameters[0] in self.versions
                 else None
             )
-        if "INSERT INTO raaga_schema_versions" in statement:
+        if "INSERT INTO artio_orchestra_schema_versions" in statement:
             self.versions[parameters[0]] = parameters[1]
         return FakeCursor(None)
 
@@ -40,7 +40,7 @@ class FakeConnection:
 def test_postgres_migrations_are_ordered_and_idempotent() -> None:
     connection = FakeConnection()
     migrated = migrate_postgres(
-        "postgresql://example/raaga",
+        "postgresql://example/artio-orchestra",
         connection_factory=lambda dsn: connection,
     )
 
@@ -53,13 +53,13 @@ def test_postgres_migrations_are_ordered_and_idempotent() -> None:
 
     first_statement_count = len(connection.statements)
     migrate_postgres(
-        "postgresql://example/raaga",
+        "postgresql://example/artio-orchestra",
         connection_factory=lambda dsn: connection,
     )
     repeated = connection.statements[first_statement_count:]
     assert repeated
     assert all(
-        "raaga_schema_versions" in statement
+        "artio_orchestra_schema_versions" in statement
         for statement, _ in repeated
     )
     assert tuple(connection.versions) == COMPONENT_ORDER
@@ -70,7 +70,7 @@ def test_postgres_migrations_reject_newer_schema() -> None:
 
     with pytest.raises(PostgresMigrationError, match="schedules schema version 2"):
         migrate_postgres(
-            "postgresql://example/raaga",
+            "postgresql://example/artio-orchestra",
             connection_factory=lambda dsn: connection,
         )
 
@@ -79,14 +79,14 @@ def test_current_component_migration_does_not_reissue_ddl() -> None:
     connection = FakeConnection({"schedules": 1})
 
     migrate_postgres_component(
-        "postgresql://example/raaga",
+        "postgresql://example/artio-orchestra",
         "schedules",
         connection_factory=lambda dsn: connection,
     )
 
     assert connection.statements
     assert all(
-        "raaga_schema_versions" in statement
+        "artio_orchestra_schema_versions" in statement
         for statement, _ in connection.statements
     )
 

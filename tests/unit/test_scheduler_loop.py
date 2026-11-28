@@ -3,11 +3,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from raaga_calendar import CalendarRegistry
-from raaga_core import ExecutionMode, LaunchSpec, MisfirePolicy, RuntimeType
-from raaga_core import DependencyCondition, JobDependency, OutcomeStatus
-from raaga_master.registry import JobDefinition
-from raaga_master.scheduler import (
+from artio_orchestra_calendar import CalendarRegistry
+from artio_orchestra_core import ExecutionMode, LaunchSpec, MisfirePolicy, RuntimeType
+from artio_orchestra_core import DependencyCondition, JobDependency, OutcomeStatus
+from artio_orchestra_master.registry import JobDefinition
+from artio_orchestra_master.scheduler import (
     EventTrigger,
     MasterScheduler,
     ResourceRequirement,
@@ -15,14 +15,14 @@ from raaga_master.scheduler import (
     SchedulerState,
     TimeTrigger,
 )
-from raaga_master.run_requests import RunRequest, SQLiteRunRequestStore
-from raaga_master.scheduler_loop import (
+from artio_orchestra_master.run_requests import RunRequest, SQLiteRunRequestStore
+from artio_orchestra_master.scheduler_loop import (
     ManualRunProcessor,
     SchedulerLoop,
     SQLiteDispatchLedger,
     SQLiteSchedulerLeaderLease,
 )
-from raaga_master.state_store import SQLiteSchedulerStateStore
+from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
 
 
 class Schedules:
@@ -156,8 +156,8 @@ def test_higher_priority_jobs_evaluate_first_within_a_tick(tmp_path) -> None:
 
 
 def test_sla_deadline_breach_raises_one_notification_per_deadline(tmp_path) -> None:
-    from raaga_master.notifications import SQLiteNotificationOutbox
-    from raaga_master.scheduler_loop import NotificationSlaEscalation
+    from artio_orchestra_master.notifications import SQLiteNotificationOutbox
+    from artio_orchestra_master.scheduler_loop import NotificationSlaEscalation
 
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
     outbox = SQLiteNotificationOutbox()

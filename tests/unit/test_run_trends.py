@@ -1,8 +1,8 @@
 from datetime import date, datetime, timezone
 from uuid import uuid4
 
-from raaga_core import Envelope, MessageType, Outcome, OutcomeStatus
-from raaga_master.run_trends import SQLiteRunTrendStore
+from artio_orchestra_core import Envelope, MessageType, Outcome, OutcomeStatus
+from artio_orchestra_master.run_trends import SQLiteRunTrendStore
 
 
 def outcome(

@@ -1,6 +1,6 @@
 # Self-service job onboarding
 
-Raaga job definitions are API-managed data. Onboarding does not require a DAG or a Raaga deployment.
+Artio Orchestra job definitions are API-managed data. Onboarding does not require a DAG or a Artio Orchestra deployment.
 
 ## Prerequisites
 
@@ -13,7 +13,7 @@ The versioned example at `tests/fixtures/job-definition-v1.json` is a complete b
 ```bash
 curl -X POST http://localhost:8000/projects/finance/jobs \
   -H 'Content-Type: application/json' \
-  -H 'X-Raaga-Project-ID: finance' \
+  -H 'X-Artio-Orchestra-Project-ID: finance' \
   --data @tests/fixtures/job-definition-v1.json
 ```
 
@@ -22,7 +22,7 @@ The response includes `version: 1`. Updates use optimistic concurrency:
 ```bash
 curl -X PUT 'http://localhost:8000/projects/finance/jobs/daily-ledger?expected_version=1' \
   -H 'Content-Type: application/json' \
-  -H 'X-Raaga-Project-ID: finance' \
+  -H 'X-Artio-Orchestra-Project-ID: finance' \
   --data @tests/fixtures/job-definition-v1.json
 ```
 

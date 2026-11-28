@@ -1,6 +1,6 @@
 # SQLite to PostgreSQL transfer
 
-Use the installed `raaga` command to transfer every Master-owned data table from
+Use the installed `artio-orchestra` command to transfer every Master-owned data table from
 one SQLite state database into PostgreSQL. The tool applies the PostgreSQL schema
 catalog, validates every source and destination column, copies rows in dependency
 order, and verifies per-table row counts before committing.
@@ -9,7 +9,7 @@ order, and verifies per-table row counts before committing.
 
 1. Stop the Master API, scheduler, outcome consumer, notification worker, and any
    other process that writes the source database or destination PostgreSQL schema.
-2. Back up `RAAGA_STATE_DATABASE` and retain the backup until the PostgreSQL
+2. Back up `ARTIO_ORCHESTRA_STATE_DATABASE` and retain the backup until the PostgreSQL
    deployment has been verified.
 3. Use a dedicated empty PostgreSQL database or schema. The schema-version table
    created by `migrate_postgres` does not count as application data.
@@ -19,9 +19,9 @@ order, and verifies per-table row counts before committing.
 Set the existing Master PostgreSQL DSN environment variable and run:
 
 ```bash
-export RAAGA_REGISTRY_POSTGRES_DSN='postgresql://raaga@postgres.internal/raaga'
-raaga storage transfer-sqlite \
-  --source /var/lib/raaga/master.db \
+export ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN='postgresql://artio-orchestra@postgres.internal/artio-orchestra'
+artio-orchestra storage transfer-sqlite \
+  --source /var/lib/artio-orchestra/master.db \
   --json
 ```
 
@@ -36,8 +36,8 @@ still fail and roll back the transaction. Use this option only after independent
 proving that the source and destination key spaces do not overlap.
 
 After a successful count report, configure
-`RAAGA_MASTER_STORAGE_BACKEND=postgres` with the same
-`RAAGA_REGISTRY_POSTGRES_DSN`, restart the Master processes, and verify their
+`ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND=postgres` with the same
+`ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN`, restart the Master processes, and verify their
 health before retiring the SQLite volume.
 
 ## Scope

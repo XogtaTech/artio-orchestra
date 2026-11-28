@@ -14,6 +14,6 @@ publishes multi-architecture Master and Agent images plus all four OCI Helm
 charts to GHCR. BuildKit emits SBOM and provenance attestations, and cosign
 applies keyless signatures to immutable image and chart digests.
 The workflow also provisions a single-node Kafka service and sets
-`RAAGA_TEST_KAFKA_BOOTSTRAP` so broker-backed quarantine and retry-exhaustion
+`ARTIO_ORCHESTRA_TEST_KAFKA_BOOTSTRAP` so broker-backed quarantine and retry-exhaustion
 tests exercise the real `KafkaBus` transport; local runs skip those tests when
 the variable is absent.

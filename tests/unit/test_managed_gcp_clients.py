@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from raaga_agent import CloudFunctionManagedClient, DataflowManagedClient, RemoteStatus
+from artio_orchestra_agent import CloudFunctionManagedClient, DataflowManagedClient, RemoteStatus
 
 
 class FakeCloudFunctionsClient:
@@ -88,10 +88,10 @@ def test_cloud_function_passes_managed_governance_descriptor() -> None:
             "function_id": "daily-ledger",
         },
         "gke-wi:function-runner",
-        json.dumps({"raaga_governance_evidence": descriptor}).encode("utf-8"),
+        json.dumps({"artio_orchestra_governance_evidence": descriptor}).encode("utf-8"),
     )
 
-    assert json.loads(service.requests[0]["data"])["raaga_governance_handoff"] == descriptor
+    assert json.loads(service.requests[0]["data"])["artio_orchestra_governance_handoff"] == descriptor
 
 
 def test_cloud_function_client_injects_request_id_into_opt_in_input_field() -> None:
@@ -102,7 +102,7 @@ def test_cloud_function_client_injects_request_id_into_opt_in_input_field() -> N
             "location": "us-central1",
             "function_id": "daily-ledger",
             "input_data": '{"job":{"date":"2026-07-29"}}',
-            "request_id_field": "job.raaga_request_id",
+            "request_id_field": "job.artio_orchestra_request_id",
         },
         "gke-wi:function-runner",
         b"",
@@ -110,7 +110,7 @@ def test_cloud_function_client_injects_request_id_into_opt_in_input_field() -> N
     )
 
     assert json.loads(service.requests[0]["data"]) == {
-        "job": {"date": "2026-07-29", "raaga_request_id": "message-1"}
+        "job": {"date": "2026-07-29", "artio_orchestra_request_id": "message-1"}
     }
 
 
@@ -280,7 +280,7 @@ def test_dataflow_client_reconciles_request_id_before_launching_another_job() ->
     target = target_ref()
 
     first = client.submit(target, "gke-wi:dataflow", b"", request_id="message-1")
-    jobs.jobs.append(SimpleNamespace(name="raaga-", id="df-1"))
+    jobs.jobs.append(SimpleNamespace(name="artio-orchestra-", id="df-1"))
 
     job_name = flex.requests[0]["launch_parameter"]["job_name"]
     jobs.jobs[0].name = job_name
@@ -288,7 +288,7 @@ def test_dataflow_client_reconciles_request_id_before_launching_another_job() ->
 
     assert first == second
     assert len(flex.requests) == 1
-    assert job_name.startswith("raaga-")
+    assert job_name.startswith("artio-orchestra-")
 
 
 @pytest.mark.parametrize(

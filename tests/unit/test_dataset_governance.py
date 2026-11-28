@@ -4,11 +4,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from raaga_core import Dataset, DatasetLifecycleState, DatasetVersion
-from raaga_master.api import create_api
-from raaga_master.audit import SQLiteAuditStore
-from raaga_master.dataset_registry import SQLiteDatasetRegistry
-from raaga_master.evidence_store import SQLiteEvidenceStore
+from artio_orchestra_core import Dataset, DatasetLifecycleState, DatasetVersion
+from artio_orchestra_master.api import create_api
+from artio_orchestra_master.audit import SQLiteAuditStore
+from artio_orchestra_master.dataset_registry import SQLiteDatasetRegistry
+from artio_orchestra_master.evidence_store import SQLiteEvidenceStore
 
 
 NOW = datetime(2026, 7, 31, 12, 0, tzinfo=timezone.utc)
@@ -44,9 +44,9 @@ def version() -> DatasetVersion:
 
 def headers(project_id: str = "finance"):
     return {
-        "X-Raaga-Project-ID": project_id,
-        "X-Raaga-Operator-ID": "rajesh",
-        "X-Raaga-Operator-Roles": "raaga-admins",
+        "X-Artio-Orchestra-Project-ID": project_id,
+        "X-Artio-Orchestra-Operator-ID": "rajesh",
+        "X-Artio-Orchestra-Operator-Roles": "artio-orchestra-admins",
     }
 
 

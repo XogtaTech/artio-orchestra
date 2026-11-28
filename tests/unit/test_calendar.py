@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from raaga_calendar import BusinessCalendar, CalendarRegistry
+from artio_orchestra_calendar import BusinessCalendar, CalendarRegistry
 
 
 def calendar() -> BusinessCalendar:

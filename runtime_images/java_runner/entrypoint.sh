@@ -1,11 +1,11 @@
 #!/bin/sh
 set -eu
 
-artifact_ref=${RAAGA_ARTIFACT_REF:-}
-artifact_path=${RAAGA_ARTIFACT_PATH:-/work/app.jar}
+artifact_ref=${ARTIO_ORCHESTRA_ARTIFACT_REF:-}
+artifact_path=${ARTIO_ORCHESTRA_ARTIFACT_PATH:-/work/app.jar}
 
 if [ -z "$artifact_ref" ]; then
-  echo "RAAGA_ARTIFACT_REF is required" >&2
+  echo "ARTIO_ORCHESTRA_ARTIFACT_REF is required" >&2
   exit 64
 fi
 
@@ -22,13 +22,13 @@ case "$artifact_ref" in
     fi
     ;;
   *)
-    echo "unsupported RAAGA_ARTIFACT_REF: $artifact_ref" >&2
+    echo "unsupported ARTIO_ORCHESTRA_ARTIFACT_REF: $artifact_ref" >&2
     exit 64
     ;;
 esac
 
-if [ -n "${RAAGA_JAVA_MAIN_CLASS:-}" ]; then
-  exec java -cp "${RAAGA_JAVA_CLASSPATH:-$artifact_path}" "$RAAGA_JAVA_MAIN_CLASS" "$@"
+if [ -n "${ARTIO_ORCHESTRA_JAVA_MAIN_CLASS:-}" ]; then
+  exec java -cp "${ARTIO_ORCHESTRA_JAVA_CLASSPATH:-$artifact_path}" "$ARTIO_ORCHESTRA_JAVA_MAIN_CLASS" "$@"
 fi
 
 exec java -jar "$artifact_path" "$@"

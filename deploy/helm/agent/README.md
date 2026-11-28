@@ -7,19 +7,19 @@ Child Airflow (+ triggerer). Parametrized by which Target Environment(s) it serv
 
 The chart pins the official Apache Airflow chart `1.22.0` (Airflow `3.2.2`), uses
 KubernetesExecutor, enables the triggerer, disables bundled Postgres, and mounts
-the single `raaga_generic` DAG. The separate Raaga consumer deployment is
+the single `artio_orchestra_generic` DAG. The separate Artio Orchestra consumer deployment is
 non-root, drops Linux capabilities, uses a read-only root filesystem, and reads
 Kafka credentials only from a referenced Secret.
 
 The Agent execution journal is stored on a `ReadWriteOnce` PVC mounted at
-`/var/lib/raaga`. It preserves run IDs, completed-message deduplication, and
+`/var/lib/artio-orchestra`. It preserves run IDs, completed-message deduplication, and
 managed-runtime handles across pod restarts. Set `agent.state.existingClaim` to
 reuse a retained claim or configure its storage class and size. The SQLite
 journal intentionally fixes the Agent to one replica until a shared relational
 backend and execution ownership leases are implemented.
 
-The Secret must expose `RAAGA_KAFKA_SASL_USERNAME` and
-`RAAGA_KAFKA_SASL_PASSWORD` for `envFrom`, plus `ca.crt`, `tls.crt`, and `tls.key`
+The Secret must expose `ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME` and
+`ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD` for `envFrom`, plus `ca.crt`, `tls.crt`, and `tls.key`
 for the read-only TLS volume. The image must include the `schemas/` tree at
 `/app/schemas` so the runtime codec loads the authoritative contracts.
 
@@ -36,16 +36,16 @@ as typed heartbeat metadata.
 
 `agent.managedRuntimes` enables managed-service execution alongside local runs.
 The chart accepts only `lambda`, `glue`, and `emr` — the runtimes constructible
-from a bare AWS SDK client — and renders `RAAGA_MANAGED_RUNTIMES` only when the
+from a bare AWS SDK client — and renders `ARTIO_ORCHESTRA_MANAGED_RUNTIMES` only when the
 list is non-empty. The agent image must include the AWS SDK extra
-(`pip install 'raaga[aws]'`); Databricks, Dataproc, and Azure Synapse require
+(`pip install 'artio-orchestra[aws]'`); Databricks, Dataproc, and Azure Synapse require
 provider-specific session wiring in the image entrypoint and are deliberately
 not enabled through values alone. Invocation results persist next to the
 execution journal on the state PVC, so an agent restart between submit and
 finalize still delivers the terminal outcome.
 
 `agent.logs.enabled` streams per-run stdout/stderr to files under
-`agent.logs.path` (default `/var/lib/raaga/logs`) on the existing state claim,
+`agent.logs.path` (default `/var/lib/artio-orchestra/logs`) on the existing state claim,
 where output reaches disk while the job is still running and memory capture
 stays bounded at 1 MiB per stream. Log files follow the state-claim lifecycle;
 size the claim for expected log retention.
@@ -60,14 +60,14 @@ workload identity, or leave `create: true` for the chart to create the annotated
 ServiceAccount. `agent.podLabels` supports identity-webhook selectors. Runtime
 pod identity remains separately configurable through the Airflow Kubernetes
 worker service account. Service-account token automount remains disabled on the
-Raaga consumer, and no cloud credentials belong in chart values.
+Artio Orchestra consumer, and no cloud credentials belong in chart values.
 
 The consumer mounts a `Memory`-backed `emptyDir` at
-`/var/run/raaga/runtime-credentials` for per-run Vault credential files. Configure
+`/var/run/artio-orchestra/runtime-credentials` for per-run Vault credential files. Configure
 the Agent composition root with an authenticated Vault client and inject
 `VaultFileCredentialSessionFactory(VaultCredentialResolver(client),
-root=Path("/var/run/raaga/runtime-credentials"))`. The factory writes mode-`0600`
-JSON, exposes only `RAAGA_VAULT_CREDENTIALS_FILE` to the local runtime, and
+root=Path("/var/run/artio-orchestra/runtime-credentials"))`. The factory writes mode-`0600`
+JSON, exposes only `ARTIO_ORCHESTRA_VAULT_CREDENTIALS_FILE` to the local runtime, and
 revokes and deletes the lease at terminal completion or driver failure. Do not
 replace this mount with persistent storage.
 
@@ -75,7 +75,7 @@ replace this mount with persistent storage.
 
 `agent.networkPolicy.ingressEnabled` defaults to true and denies all inbound
 traffic to the Agent, which exposes no service. This policy selects only the
-Raaga Agent pod and does not alter the bundled Airflow workloads.
+Artio Orchestra Agent pod and does not alter the bundled Airflow workloads.
 
 Egress enforcement is opt-in because standard Kubernetes NetworkPolicy cannot
 match Kafka, object-store, secret-provider, or managed-runtime DNS names. Supply

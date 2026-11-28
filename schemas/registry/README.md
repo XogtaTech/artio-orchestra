@@ -10,4 +10,4 @@ Config and governance for the running schema registry (Confluent / Apicurio).
   a typed standard field via a compatible change (updates schema + generic DAG +
   UI in lockstep).
 
-Refs: raaga-message-contract § Schema management.
+Refs: artio-orchestra-message-contract § Schema management.

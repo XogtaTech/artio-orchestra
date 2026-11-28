@@ -3,8 +3,8 @@ from uuid import uuid4
 
 import pytest
 
-from raaga_core import Envelope, MessageType, Outcome, OutcomeStatus
-from raaga_master.state_store import SQLiteSchedulerStateStore
+from artio_orchestra_core import Envelope, MessageType, Outcome, OutcomeStatus
+from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
 
 
 def outcome(

@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from raaga_master.run_requests import RunRequest, SQLiteRunRequestStore
+from artio_orchestra_master.run_requests import RunRequest, SQLiteRunRequestStore
 
 
 def test_run_request_claim_survives_reopen_and_can_retry(tmp_path) -> None:

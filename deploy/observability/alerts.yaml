@@ -1,39 +1,39 @@
 groups:
-  - name: raaga-platform
+  - name: artio-orchestra-platform
     rules:
-      - alert: RaagaWorkerStalled
-        expr: time() - raaga_worker_last_success_timestamp_seconds{worker=~"scheduler|outcome-consumer|notification-delivery"} > 120
+      - alert: ArtioOrchestraWorkerStalled
+        expr: time() - artio_orchestra_worker_last_success_timestamp_seconds{worker=~"scheduler|outcome-consumer|notification-delivery"} > 120
         for: 5m
         labels:
           severity: critical
-          service: raaga
+          service: artio-orchestra
         annotations:
-          summary: Raaga worker is stalled
-          description: A Raaga worker has not completed a successful cycle for more than two minutes.
-      - alert: RaagaWorkerFailures
-        expr: increase(raaga_worker_failures_total[10m]) > 0
+          summary: Artio Orchestra worker is stalled
+          description: A Artio Orchestra worker has not completed a successful cycle for more than two minutes.
+      - alert: ArtioOrchestraWorkerFailures
+        expr: increase(artio_orchestra_worker_failures_total[10m]) > 0
         for: 5m
         labels:
           severity: warning
-          service: raaga
+          service: artio-orchestra
         annotations:
-          summary: Raaga worker failures detected
-          description: One or more Raaga worker loops have failed recently.
-      - alert: RaagaRetentionFailures
-        expr: increase(raaga_retention_failures_total[24h]) > 0
+          summary: Artio Orchestra worker failures detected
+          description: One or more Artio Orchestra worker loops have failed recently.
+      - alert: ArtioOrchestraRetentionFailures
+        expr: increase(artio_orchestra_retention_failures_total[24h]) > 0
         for: 10m
         labels:
           severity: warning
-          service: raaga
+          service: artio-orchestra
         annotations:
-          summary: Raaga retention cleanup failed
+          summary: Artio Orchestra retention cleanup failed
           description: Retention cleanup requires operator investigation.
-      - alert: RaagaApiUnavailable
-        expr: up{job=~".*raaga.*"} == 0
+      - alert: ArtioOrchestraApiUnavailable
+        expr: up{job=~".*artio-orchestra.*"} == 0
         for: 5m
         labels:
           severity: critical
-          service: raaga
+          service: artio-orchestra
         annotations:
-          summary: Raaga API is unavailable
-          description: Prometheus cannot scrape the Raaga API metrics endpoint.
+          summary: Artio Orchestra API is unavailable
+          description: Prometheus cannot scrape the Artio Orchestra API metrics endpoint.

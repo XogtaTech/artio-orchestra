@@ -1,6 +1,6 @@
 # Spot-first execution and preemption recovery
 
-Raaga dispatches eligible workloads to a preferred spot pool and falls back to
+Artio Orchestra dispatches eligible workloads to a preferred spot pool and falls back to
 a distinct on-demand pool when spot capacity is unavailable or an active spot
 execution is preempted. The policy is explicit in `RuntimeResources`:
 
@@ -21,7 +21,7 @@ execution.
 
 ## Driver contract
 
-Drivers report interruption with a typed `PreemptionNotice`; Raaga does not
+Drivers report interruption with a typed `PreemptionNotice`; Artio Orchestra does not
 classify free-form stderr. A notice contains a non-empty provider reason and may
 carry a checkpoint reference. When checkpointing is enabled and the notice has
 no reference, a driver implementing `CheckpointingRuntimeDriver` is asked to
@@ -33,7 +33,7 @@ checkpoint-capable driver.
 
 ## Delivery and recovery
 
-Raaga does not publish a terminal outcome or acknowledge the work record when
+Artio Orchestra does not publish a terminal outcome or acknowledge the work record when
 spot is preempted. It durably records the reason, checkpoint, fallback pool,
 selected pool, and preemption count while retaining the original run identity.
 The in-process consumer advances the pending fallback even though a live Kafka

@@ -1,8 +1,8 @@
 {
   "type": "record",
   "name": "Envelope",
-  "namespace": "com.xogtatech.raaga.v1",
-  "doc": "Common header carried by every Raaga Kafka message.",
+  "namespace": "com.xogtatech.artio.orchestra.v1",
+  "doc": "Common header carried by every Artio Orchestra Kafka message.",
   "fields": [
     {"name": "message_id", "type": "string"},
     {"name": "correlation_id", "type": "string"},

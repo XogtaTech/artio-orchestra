@@ -2,16 +2,16 @@
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: {{ include "raaga-master.name" . }}-api
+  name: {{ include "artio-orchestra-master.name" . }}-api
   labels:
-    {{- include "raaga-master.labels" . | nindent 4 }}
+    {{- include "artio-orchestra-master.labels" . | nindent 4 }}
     {{- with .Values.master.observability.serviceMonitor.labels }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
   selector:
     matchLabels:
-      app.kubernetes.io/name: {{ include "raaga-master.name" . }}
+      app.kubernetes.io/name: {{ include "artio-orchestra-master.name" . }}
       app.kubernetes.io/instance: {{ .Release.Name }}
       app.kubernetes.io/component: control
   endpoints:

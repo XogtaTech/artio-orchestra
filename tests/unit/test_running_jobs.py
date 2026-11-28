@@ -1,8 +1,8 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from raaga_core import Envelope, MessageType, Outcome, OutcomeStatus
-from raaga_master.state_store import SQLiteSchedulerStateStore
+from artio_orchestra_core import Envelope, MessageType, Outcome, OutcomeStatus
+from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
 
 
 def _outcome(message_id, correlation_id, status, job="feed"):

@@ -31,13 +31,13 @@ def test_missing_required_local_key_is_rejected() -> None:
         document
         for document in documents
         if document.get("kind") == "ExternalSecret"
-        and document["metadata"]["name"] == "raaga-notification-webhooks"
+        and document["metadata"]["name"] == "artio-orchestra-notification-webhooks"
     )
     notification["spec"]["data"] = []
 
     errors = VALIDATOR.validate_documents("eks", documents, definition["secrets"])
 
     assert errors == [
-        "eks: raaga-notification-webhooks keys differ "
+        "eks: artio-orchestra-notification-webhooks keys differ "
         "(expected=['webhooks.json'], actual=[])"
     ]

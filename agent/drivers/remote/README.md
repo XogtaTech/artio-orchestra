@@ -26,7 +26,7 @@ Provider Airflow target contracts use string-valued `target_ref` fields:
 | `AZURE_FUNCTIONS` | `http_conn_id`, relative `endpoint`; optional `payload` (JSON object) | `HttpOperator` |
 
 Databricks, EMR, and Dataproc use deferrable Airflow operators. The current
-Synapse Spark operator is synchronous and cancellation-aware; Raaga does not
+Synapse Spark operator is synchronous and cancellation-aware; Artio Orchestra does not
 mark it deferrable.
 
 For direct agent execution, `DatabricksManagedClient`, `EmrManagedClient`,
@@ -45,12 +45,12 @@ function result can be reported in the final outcome. It keeps the response body
 in process memory under the AWS request ID; asynchronous `Event` invocation is
 rejected because Lambda provides no result-polling handle for it. The Airflow
 adapter applies the same restriction. When a request ID is present, Lambda also
-receives it in the AWS `ClientContext.custom.raaga_request_id` field; the function
+receives it in the AWS `ClientContext.custom.artio_orchestra_request_id` field; the function
 must enforce that value if duplicate invocation prevention is required.
 `GlueManagedClient` maps Glue job-run
 states and cancellation directly onto the shared remote lifecycle.
 
-`GlueManagedClient` adds a reserved `--raaga-request-id` job argument and uses
+`GlueManagedClient` adds a reserved `--artio-orchestra-request-id` job argument and uses
 Glue's `get_job_runs` lookup before submission when a request ID is available.
 This closes the acceptance-to-handle-persistence duplicate window when the
 tagged run remains in the provider's returned job-run page. The reserved
@@ -99,7 +99,7 @@ inside the JSON `payload`. The field path must address a new object property;
 the Synapse service does not provide a native idempotency token, so the Spark
 application must enforce it.
 
-Refs: raaga-runtime-launch § remote mode.
+Refs: artio-orchestra-runtime-launch § remote mode.
 
 ## Implemented lifecycle
 
@@ -108,18 +108,18 @@ for Databricks, Lambda, Dataflow, Cloud Functions, EMR, Dataproc, Glue, Azure
 Synapse, and Azure Functions.
 Provider integrations implement the small `ManagedServiceClient` protocol and
 remain outside orchestration logic. Managed Spark provider integrations are
-implemented in `raaga_agent.managed_spark_clients`; AWS Lambda and Glue are in
-`raaga_agent.managed_aws_clients`; Google Dataflow and synchronous Google Cloud
-Functions are in `raaga_agent.managed_gcp_clients`; synchronous HTTP-triggered
-Azure Functions are in `raaga_agent.managed_azure_clients`.
+implemented in `artio_orchestra_agent.managed_spark_clients`; AWS Lambda and Glue are in
+`artio_orchestra_agent.managed_aws_clients`; Google Dataflow and synchronous Google Cloud
+Functions are in `artio_orchestra_agent.managed_gcp_clients`; synchronous HTTP-triggered
+Azure Functions are in `artio_orchestra_agent.managed_azure_clients`.
 
-Every submission receives the immutable Raaga work `message_id` as its
+Every submission receives the immutable Artio Orchestra work `message_id` as its
 `request_id`. Databricks binds it to `idempotency_token`, and Dataproc binds it
 to the native `request_id`; repeating submission after provider acceptance but
 before local handle persistence therefore resolves to the same provider
 execution. Azure Functions receives the value as an `Idempotency-Key` HTTP
 header, but the function or gateway must enforce that key for the same
-guarantee. Glue tags and reconciles runs through `--raaga-request-id` and
+guarantee. Glue tags and reconciles runs through `--artio-orchestra-request-id` and
 `get_job_runs` when the provider retains that argument in its returned page.
 Dataflow uses a deterministic provider job name and regional job lookup.
 EMR uses deterministic step markers and cluster step lookup. Lambda carries the
@@ -129,7 +129,7 @@ the identity or expose a deterministic lookup in these adapters, so the narrow
 acceptance-to-persistence crash window remains until the invoked workload or a
 provider-side reconciler enforces the contract.
 
-The agent retains the provider handle, Raaga run ID, start time, and local
+The agent retains the provider handle, Artio Orchestra run ID, start time, and local
 resource lease while a job is pending. Kafka work remains unacknowledged and is
 polled again without resubmission. Progress is emitted once; terminal status
 fetches the result, publishes `outcome.final`, releases resources, and acknowledges

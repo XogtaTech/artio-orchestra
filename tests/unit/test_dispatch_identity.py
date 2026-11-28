@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from raaga_core import (
+from artio_orchestra_core import (
     ContractCodec,
     Envelope,
     ExecutionMode,
@@ -15,16 +15,16 @@ from raaga_core import (
     TriggerType,
     WorkDispatch,
 )
-from raaga_kafka import InMemoryBus, TopicNames
-from raaga_identity import workload_identity_broker
-from raaga_master import (
+from artio_orchestra_kafka import InMemoryBus, TopicNames
+from artio_orchestra_identity import workload_identity_broker
+from artio_orchestra_master import (
     Dispatcher,
     EnvironmentKind,
     EnvironmentRegistry,
     TargetEnvironment,
 )
-from raaga_master.dispatch_outbox import SQLiteDispatchOutbox
-from raaga_master.metering import SQLiteWorkloadMeter, WorkloadAllowanceExceeded
+from artio_orchestra_master.dispatch_outbox import SQLiteDispatchOutbox
+from artio_orchestra_master.metering import SQLiteWorkloadMeter, WorkloadAllowanceExceeded
 
 
 REPOSITORY_ROOT = Path(__file__).parents[2]

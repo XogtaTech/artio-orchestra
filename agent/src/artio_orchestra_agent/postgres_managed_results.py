@@ -1,0 +1,121 @@
+"""PostgreSQL managed-invocation results shared by all replicas of an agent.
+
+Mirrors ``SQLiteManagedResultStore`` on the shared bus database so synchronous
+invocation outcomes (Lambda ``RequestResponse``, Azure Functions HTTP) survive
+pod rescheduling, not just process restarts.
+"""
+
+from datetime import datetime, timezone
+from typing import Optional
+
+import psycopg
+
+from artio_orchestra_agent.drivers import DriverResult
+from artio_orchestra_agent.managed_results import decode_result, encode_result
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_managed_results (
+    handle TEXT PRIMARY KEY,
+    result TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL
+)
+"""
+
+
+class PostgresManagedResultStore:
+    def __init__(self, dsn: str, connect=None) -> None:
+        if not dsn.strip():
+            raise ValueError("PostgreSQL DSN is required")
+        self._dsn = dsn
+        self._connect = connect or psycopg.connect
+        if connect is not None:
+            self._connection = None
+            self._ensure_schema()
+        else:
+            self._connection = self._open()
+            self._ensure_schema()
+
+    def _open(self):
+        return self._connect(self._dsn, autocommit=True)
+
+    def _connection_or_reconnect(self):
+        if self._connection is None or self._connection.closed:
+            self._connection = self._open()
+        return self._connection
+
+    def _ensure_schema(self) -> None:
+        connection = self._connection_or_reconnect()
+        with connection.cursor() as cursor:
+            cursor.execute(_SCHEMA)
+
+    def put(self, handle: str, result: DriverResult) -> None:
+        if not handle.strip():
+            raise ValueError("managed result handle is required")
+        connection = self._connection_or_reconnect()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO agent_managed_results (handle, result, created_at)
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT (handle) DO UPDATE SET
+                        result = EXCLUDED.result,
+                        created_at = EXCLUDED.created_at
+                    """,
+                    (handle, encode_result(result), datetime.now(timezone.utc)),
+                )
+        except Exception:
+            if not connection.closed:
+                connection.rollback()
+            raise
+
+    def peek(self, handle: str) -> Optional[DriverResult]:
+        connection = self._connection_or_reconnect()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT result FROM agent_managed_results WHERE handle = %s",
+                (handle,),
+            )
+            row = cursor.fetchone()
+        return decode_result(row[0]) if row is not None else None
+
+    def pop(self, handle: str) -> Optional[DriverResult]:
+        result = self.peek(handle)
+        if result is not None:
+            connection = self._connection_or_reconnect()
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "DELETE FROM agent_managed_results WHERE handle = %s",
+                    (handle,),
+                )
+        return result
+
+    def purge_completed(self, before: datetime, limit: int = 1000) -> int:
+        if before.tzinfo is None:
+            raise ValueError("retention cutoff must be timezone-aware")
+        if limit < 1:
+            raise ValueError("retention purge limit must be positive")
+        connection = self._connection_or_reconnect()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    DELETE FROM agent_managed_results
+                    WHERE ctid IN (
+                        SELECT ctid FROM agent_managed_results
+                        WHERE created_at < %s
+                        ORDER BY created_at ASC
+                        LIMIT %s
+                    )
+                    """,
+                    (before.astimezone(timezone.utc), limit),
+                )
+                return cursor.rowcount
+        except Exception:
+            if not connection.closed:
+                connection.rollback()
+            raise
+
+    def close(self) -> None:
+        if self._connection is not None and not self._connection.closed:
+            self._connection.close()

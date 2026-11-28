@@ -23,12 +23,12 @@ def run_entrypoint(
 ) -> subprocess.CompletedProcess[str]:
     environment = {
         **os.environ,
-        "RAAGA_SPARK_APPLICATION": application,
-        "RAAGA_SPARK_IMAGE": "registry.example/spark-ledger:latest",
-        "RAAGA_SPARK_RUNNER_PATH": str(RUNNER_ROOT / "runner.py"),
-        "RAAGA_SPARK_SUBMIT_BIN": str(mock_spark_submit(tmp_path)),
-        "RAAGA_RUNTIME_IDENTITY_REF": "irsa:finance-spark",
-        "RAAGA_EXTRA_ATTRIBUTES_BASE64": "eyJkYXRlIjoiMjAyNi0wNy0yOSJ9",
+        "ARTIO_ORCHESTRA_SPARK_APPLICATION": application,
+        "ARTIO_ORCHESTRA_SPARK_IMAGE": "registry.example/spark-ledger:latest",
+        "ARTIO_ORCHESTRA_SPARK_RUNNER_PATH": str(RUNNER_ROOT / "runner.py"),
+        "ARTIO_ORCHESTRA_SPARK_SUBMIT_BIN": str(mock_spark_submit(tmp_path)),
+        "ARTIO_ORCHESTRA_RUNTIME_IDENTITY_REF": "irsa:finance-spark",
+        "ARTIO_ORCHESTRA_EXTRA_ATTRIBUTES_BASE64": "eyJkYXRlIjoiMjAyNi0wNy0yOSJ9",
         **extra_environment,
     }
     return subprocess.run(
@@ -46,9 +46,9 @@ def test_python_application_builds_protected_cluster_command(tmp_path: Path) -> 
         "s3a://artifacts/jobs/ledger.py",
         "--date",
         "2026-07-29",
-        RAAGA_SPARK_NAMESPACE="finance",
-        RAAGA_SPARK_SERVICE_ACCOUNT="finance-spark",
-        RAAGA_SPARK_CONF_JSON=json.dumps(
+        ARTIO_ORCHESTRA_SPARK_NAMESPACE="finance",
+        ARTIO_ORCHESTRA_SPARK_SERVICE_ACCOUNT="finance-spark",
+        ARTIO_ORCHESTRA_SPARK_CONF_JSON=json.dumps(
             {"spark.executor.instances": 4, "spark.dynamicAllocation.enabled": False}
         ),
     )
@@ -61,13 +61,13 @@ def test_python_application_builds_protected_cluster_command(tmp_path: Path) -> 
         "--deploy-mode",
         "cluster",
         "--name",
-        "raaga-spark-job",
+        "artio-orchestra-spark-job",
     ]
     assert "spark.kubernetes.namespace=finance" in arguments
     assert "spark.kubernetes.authenticate.driver.serviceAccountName=finance-spark" in arguments
     assert "spark.executor.instances=4" in arguments
     assert "spark.dynamicAllocation.enabled=false" in arguments
-    assert "spark.kubernetes.driverEnv.RAAGA_RUNTIME_IDENTITY_REF=irsa:finance-spark" in arguments
+    assert "spark.kubernetes.driverEnv.ARTIO_ORCHESTRA_RUNTIME_IDENTITY_REF=irsa:finance-spark" in arguments
     assert arguments[-3:] == ["s3a://artifacts/jobs/ledger.py", "--date", "2026-07-29"]
 
 
@@ -76,11 +76,11 @@ def test_jar_application_requires_and_passes_main_class(tmp_path: Path) -> None:
     completed = run_entrypoint(
         tmp_path,
         "local:///opt/jobs/ledger.jar",
-        RAAGA_SPARK_MAIN_CLASS="com.xogta.Ledger",
+        ARTIO_ORCHESTRA_SPARK_MAIN_CLASS="com.xogta.Ledger",
     )
 
     assert missing.returncode == 64
-    assert "RAAGA_SPARK_MAIN_CLASS is required" in missing.stderr
+    assert "ARTIO_ORCHESTRA_SPARK_MAIN_CLASS is required" in missing.stderr
     assert completed.returncode == 0
     assert completed.stdout.splitlines()[-3:] == [
         "--class",
@@ -107,12 +107,12 @@ def test_runner_rejects_unsupported_resources_and_protected_overrides(tmp_path: 
     override = run_entrypoint(
         tmp_path,
         "gs://artifacts/ledger.py",
-        RAAGA_SPARK_CONF_JSON='{"spark.master":"local[*]"}',
+        ARTIO_ORCHESTRA_SPARK_CONF_JSON='{"spark.master":"local[*]"}',
     )
     static_key = run_entrypoint(
         tmp_path,
         "s3a://artifacts/ledger.py",
-        RAAGA_SPARK_CONF_JSON='{"spark.hadoop.fs.s3a.secret.key":"private"}',
+        ARTIO_ORCHESTRA_SPARK_CONF_JSON='{"spark.hadoop.fs.s3a.secret.key":"private"}',
     )
 
     assert mounted.returncode == 64
@@ -131,4 +131,4 @@ def test_spark_image_uses_official_multiarch_base_and_non_root_user() -> None:
 
     assert "FROM apache/spark:3.5.6-scala2.12-java17-python3-ubuntu" in dockerfile
     assert "USER 185:185" in dockerfile
-    assert 'ENTRYPOINT ["/opt/raaga/spark-runner"]' in dockerfile
+    assert 'ENTRYPOINT ["/opt/artio-orchestra/spark-runner"]' in dockerfile

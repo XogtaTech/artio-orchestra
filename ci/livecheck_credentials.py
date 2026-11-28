@@ -7,7 +7,7 @@ environment; a requested check that cannot run is a failure, never a skip.
 
 Vault runs the full mint -> unwrap -> renew -> revoke cycle through the real
 API. The cloud ambient checks (IRSA, GKE-WI, Azure-WI) prove the pod's trust
-wiring resolves to a credential with an expiry, which is the part Raaga's
+wiring resolves to a credential with an expiry, which is the part Artio Orchestra's
 reference providers deliberately delegate to the platform.
 """
 
@@ -34,7 +34,7 @@ class LiveCheckFailure(RuntimeError):
 
 
 class UrllibVaultClient:
-    """Minimal Vault HTTP client matching raaga_identity's client contract."""
+    """Minimal Vault HTTP client matching artio_orchestra_identity's client contract."""
 
     def __init__(self, address: str, token: str) -> None:
         if not address.startswith(("http://", "https://")):
@@ -86,20 +86,20 @@ class UrllibVaultClient:
             return self._outer._call("PUT", "/v1/sys/revoke/" + lease_id)
 
     @property
-    def sys(self):  # noqa: D401 - matches the raaga_identity client contract
+    def sys(self):  # noqa: D401 - matches the artio_orchestra_identity client contract
         return UrllibVaultClient._Sys(self)
 
 
 def check_vault() -> str:
-    from raaga_identity import IdentityRequest, VaultCredentialResolver, workload_identity_broker
+    from artio_orchestra_identity import IdentityRequest, VaultCredentialResolver, workload_identity_broker
 
-    address = os.environ.get("RAAGA_LIVECHECK_VAULT_ADDR", "").strip()
-    token = os.environ.get("RAAGA_LIVECHECK_VAULT_TOKEN", "").strip()
-    path = os.environ.get("RAAGA_LIVECHECK_VAULT_PATH", "").strip()
+    address = os.environ.get("ARTIO_ORCHESTRA_LIVECHECK_VAULT_ADDR", "").strip()
+    token = os.environ.get("ARTIO_ORCHESTRA_LIVECHECK_VAULT_TOKEN", "").strip()
+    path = os.environ.get("ARTIO_ORCHESTRA_LIVECHECK_VAULT_PATH", "").strip()
     if not address or not token or not path:
         raise LiveCheckFailure(
-            "vault check requires RAAGA_LIVECHECK_VAULT_ADDR, "
-            "RAAGA_LIVECHECK_VAULT_TOKEN, and RAAGA_LIVECHECK_VAULT_PATH"
+            "vault check requires ARTIO_ORCHESTRA_LIVECHECK_VAULT_ADDR, "
+            "ARTIO_ORCHESTRA_LIVECHECK_VAULT_TOKEN, and ARTIO_ORCHESTRA_LIVECHECK_VAULT_PATH"
         )
     client = UrllibVaultClient(address, token)
     broker = workload_identity_broker(vault_client=client)
@@ -198,9 +198,9 @@ def check_gke_wi() -> str:
 
 
 def check_azure_wi() -> str:
-    tenant_id = _require_env("RAAGA_LIVECHECK_AZURE_TENANT_ID")
-    client_id = _require_env("RAAGA_LIVECHECK_AZURE_CLIENT_ID")
-    scope = os.environ.get("RAAGA_LIVECHECK_AZURE_SCOPE", "https://management.azure.com/.default")
+    tenant_id = _require_env("ARTIO_ORCHESTRA_LIVECHECK_AZURE_TENANT_ID")
+    client_id = _require_env("ARTIO_ORCHESTRA_LIVECHECK_AZURE_CLIENT_ID")
+    scope = os.environ.get("ARTIO_ORCHESTRA_LIVECHECK_AZURE_SCOPE", "https://management.azure.com/.default")
     body = urllib.parse.urlencode({
         "grant_type": "client_credentials",
         "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
@@ -239,7 +239,7 @@ def main(argv=None) -> int:
     selected = arguments.only or [
         name
         for name in CHECKS
-        if any(variable.startswith("RAAGA_LIVECHECK_" + name.upper().replace("-", "_")) for variable in os.environ)
+        if any(variable.startswith("ARTIO_ORCHESTRA_LIVECHECK_" + name.upper().replace("-", "_")) for variable in os.environ)
     ] or (["irsa"] if os.environ.get("AWS_ROLE_ARN") else [])
     if not selected:
         print("no livecheck configured; nothing to do (see deploy/iam/README.md)")

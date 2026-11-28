@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 
-from raaga_agent import (
+from artio_orchestra_agent import (
     DriverRegistry,
     DriverResult,
     GenericDagInterpreter,
@@ -16,7 +16,7 @@ from raaga_agent import (
     VaultFileCredentialSessionFactory,
     WorkConsumer,
 )
-from raaga_core import (
+from artio_orchestra_core import (
     ContractCodec,
     Envelope,
     ExecutionMode,
@@ -27,8 +27,8 @@ from raaga_core import (
     TriggerType,
     WorkDispatch,
 )
-from raaga_identity import VaultCredentials
-from raaga_kafka import InMemoryBus, TopicNames
+from artio_orchestra_identity import VaultCredentials
+from artio_orchestra_kafka import InMemoryBus, TopicNames
 
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
@@ -97,11 +97,11 @@ def test_vault_file_session_uses_private_file_and_revokes(tmp_path) -> None:
     session = factory.open(execution_plan())
 
     assert session is not None
-    credential_file = Path(session.plan.environment["RAAGA_VAULT_CREDENTIALS_FILE"])
+    credential_file = Path(session.plan.environment["ARTIO_ORCHESTRA_VAULT_CREDENTIALS_FILE"])
     assert json.loads(credential_file.read_text()) == resolver.data
     assert stat.S_IMODE(credential_file.stat().st_mode) == 0o600
     assert stat.S_IMODE(credential_file.parent.stat().st_mode) == 0o700
-    assert "RAAGA_VAULT_CREDENTIALS_FILE" not in execution_plan().environment
+    assert "ARTIO_ORCHESTRA_VAULT_CREDENTIALS_FILE" not in execution_plan().environment
     session.close()
     session.close()
     assert not credential_file.exists()
@@ -145,7 +145,7 @@ def test_consumer_revokes_and_deletes_vault_credentials(
     resolver = FakeResolver()
 
     def run_job(command, environment, timeout, extra_attributes):
-        credential_file = Path(environment["RAAGA_VAULT_CREDENTIALS_FILE"])
+        credential_file = Path(environment["ARTIO_ORCHESTRA_VAULT_CREDENTIALS_FILE"])
         assert json.loads(credential_file.read_text()) == resolver.data
         if driver_fails:
             raise RuntimeError("job failed")
@@ -182,7 +182,7 @@ def test_consumer_retains_vault_session_across_resumable_polls(tmp_path) -> None
 
         def advance(self, plan):
             credential_file = Path(
-                plan.environment["RAAGA_VAULT_CREDENTIALS_FILE"]
+                plan.environment["ARTIO_ORCHESTRA_VAULT_CREDENTIALS_FILE"]
             )
             assert credential_file.exists()
             self.credential_files.append(credential_file)

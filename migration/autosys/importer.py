@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import time
 from typing import Dict, List, Mapping, Optional, Tuple
 
-from raaga_core import (
+from artio_orchestra_core import (
     ActionEvent,
     ActionType,
     DependencyCondition,
@@ -14,8 +14,8 @@ from raaga_core import (
     LaunchSpec,
     RuntimeType,
 )
-from raaga_master.registry import JobDefinition
-from raaga_master.scheduler import ScheduledJob, TimeTrigger
+from artio_orchestra_master.registry import JobDefinition
+from artio_orchestra_master.scheduler import ScheduledJob, TimeTrigger
 
 
 _HEADER = re.compile(r"^insert_job:\s*(\S+)\s*(?:job_type:\s*(\S+))?\s*$", re.IGNORECASE)
@@ -308,7 +308,7 @@ def _dependency(name: str, match: re.Match) -> JobDependency:
     notrunning_job = match.group("notrunning_job")
     if notrunning_job:
         # `notrunning(x)` gates execution on x being idle — a negative gate
-        # with no exact Raaga equivalent (Raaga dependencies are positive
+        # with no exact Artio Orchestra equivalent (Artio Orchestra dependencies are positive
         # outcome edges). Rejected explicitly rather than approximated,
         # because dropping or inverting it silently would change when work
         # is allowed to run.

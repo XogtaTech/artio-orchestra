@@ -6,7 +6,7 @@ Date: 2026-08-24
 
 ADR 0001 fixed the invariant that Kafka is the only Master↔Child
 communication bus. That boundary remains correct for Kafka-operating
-workspaces, but it made Raaga undeployable for a class of prospects the
+workspaces, but it made Artio Orchestra undeployable for a class of prospects the
 product explicitly targets: enterprises with mature PostgreSQL operations
 and no Kafka platform. It also pinned each agent to one replica, because
 the execution journal was a process-local SQLite file on a `ReadWriteOnce`
@@ -16,7 +16,7 @@ claim that could not be shared or failed over.
 
 Two opt-in capabilities are added without changing the default topology:
 
-1. **`RAAGA_TRANSPORT=postgres`.** Both Master and Agent can run the same
+1. **`ARTIO_ORCHESTRA_TRANSPORT=postgres`.** Both Master and Agent can run the same
    `MessageBus` contract (`publish` / `poll` / `acknowledge`) over
    PostgreSQL tables instead of Kafka topics (`PostgresBus`). Kafka remains
    the default and the reference transport; the database bus is an explicit

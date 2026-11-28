@@ -1,8 +1,8 @@
 """Shared fixtures.
 
-Raaga's settings — the environments jobs run in, the delegation grants that
+Artio Orchestra's settings — the environments jobs run in, the delegation grants that
 decide which identity an environment assumes, the resource pools, the business
-calendars — now require the administrator role, and RAAGA_ADMIN_ROLE names it.
+calendars — now require the administrator role, and ARTIO_ORCHESTRA_ADMIN_ROLE names it.
 Unset means nobody holds it.
 
 Most tests here are about what an endpoint does rather than who may reach it,
@@ -14,14 +14,14 @@ its own headers and does not rely on this.
 import pytest
 
 
-ADMIN_ROLE = "raaga-admins"
+ADMIN_ROLE = "artio-orchestra-admins"
 
 
 @pytest.fixture(autouse=True)
 def _name_an_admin_role(monkeypatch):
-    monkeypatch.setenv("RAAGA_ADMIN_ROLE", ADMIN_ROLE)
+    monkeypatch.setenv("ARTIO_ORCHESTRA_ADMIN_ROLE", ADMIN_ROLE)
     # Header mode confers the administrator role only where somebody has said
     # the header is trustworthy — an ingress that strips it from the client.
     # The suite runs in header mode, so it declares one; the tests that are
     # about that declaration delete it and assert the refusal.
-    monkeypatch.setenv("RAAGA_HEADER_TRUST", "true")
+    monkeypatch.setenv("ARTIO_ORCHESTRA_HEADER_TRUST", "true")

@@ -1,4 +1,4 @@
-# runtime_images — Raaga-provided local runtime images
+# runtime_images — Artio Orchestra-provided local runtime images
 
 Base images the `agent/drivers/local` drivers launch for artifact-pull / generic
 runs. Project-owned images (`runtime_type: container`) don't need these.

@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from raaga_agent import (
+from artio_orchestra_agent import (
     DriverRegistry,
     DriverResult,
     LocalCommandDriver,
@@ -11,8 +11,8 @@ from raaga_agent import (
     RemoteStatus,
     WorkConsumer,
 )
-from raaga_agent.execution_store import SQLiteExecutionStore
-from raaga_core import (
+from artio_orchestra_agent.execution_store import SQLiteExecutionStore
+from artio_orchestra_core import (
     ContractCodec,
     Envelope,
     ExecutionMode,
@@ -24,8 +24,8 @@ from raaga_core import (
     TriggerType,
     WorkDispatch,
 )
-from raaga_kafka import InMemoryBus, TopicNames
-from raaga_master import OutcomeConsumer
+from artio_orchestra_kafka import InMemoryBus, TopicNames
+from artio_orchestra_master import OutcomeConsumer
 
 
 REPOSITORY_ROOT = Path(__file__).parents[2]

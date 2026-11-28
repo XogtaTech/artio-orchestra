@@ -4,8 +4,8 @@ from copy import deepcopy
 
 import pytest
 
-import raaga_master.postgres_transfer as postgres_transfer
-from raaga_master.postgres_transfer import (
+import artio_orchestra_master.postgres_transfer as postgres_transfer
+from artio_orchestra_master.postgres_transfer import (
     MASTER_TABLE_CATALOG,
     PostgresTransferError,
     transfer_sqlite_to_postgres,
@@ -126,12 +126,12 @@ def test_transfer_preserves_values_and_verifies_all_table_counts(tmp_path) -> No
 
     report = transfer_sqlite_to_postgres(
         source,
-        "postgresql://example/raaga",
+        "postgresql://example/artio-orchestra",
         connection_factory=lambda dsn: destination,
         migrate=lambda dsn: migrated.append(dsn),
     )
 
-    assert migrated == ["postgresql://example/raaga"]
+    assert migrated == ["postgresql://example/artio-orchestra"]
     assert destination.rows["dispatch_outbox"] == [dispatch]
     assert report["rows_transferred"] == 1
     assert report["tables"] == {
@@ -156,7 +156,7 @@ def test_transfer_opens_sqlite_source_read_only(tmp_path, monkeypatch) -> None:
 
     transfer_sqlite_to_postgres(
         source,
-        "postgresql://example/raaga",
+        "postgresql://example/artio-orchestra",
         connection_factory=lambda dsn: FakePostgresConnection(),
         migrate=lambda dsn: None,
     )
@@ -174,7 +174,7 @@ def test_transfer_refuses_non_empty_destination_without_mutation(tmp_path) -> No
     with pytest.raises(PostgresTransferError, match="destination is not empty"):
         transfer_sqlite_to_postgres(
             source,
-            "postgresql://example/raaga",
+            "postgresql://example/artio-orchestra",
             connection_factory=lambda dsn: destination,
             migrate=lambda dsn: None,
         )
@@ -197,7 +197,7 @@ def test_transfer_rolls_back_every_insert_on_error(tmp_path) -> None:
     with pytest.raises(RuntimeError, match="injected insert failure"):
         transfer_sqlite_to_postgres(
             source,
-            "postgresql://example/raaga",
+            "postgresql://example/artio-orchestra",
             connection_factory=lambda dsn: destination,
             migrate=lambda dsn: None,
         )
@@ -219,7 +219,7 @@ def test_transfer_rejects_source_schema_before_migrating_destination(tmp_path) -
     with pytest.raises(PostgresTransferError, match="SQLite source table schedules columns mismatch"):
         transfer_sqlite_to_postgres(
             source,
-            "postgresql://example/raaga",
+            "postgresql://example/artio-orchestra",
             connection_factory=lambda dsn: FakePostgresConnection(),
             migrate=lambda dsn: migrated.append(dsn),
         )
@@ -239,7 +239,7 @@ def test_transfer_rejects_destination_column_drift(tmp_path) -> None:
     ):
         transfer_sqlite_to_postgres(
             source,
-            "postgresql://example/raaga",
+            "postgresql://example/artio-orchestra",
             connection_factory=lambda dsn: FakePostgresConnection(columns=columns),
             migrate=lambda dsn: None,
         )
@@ -256,7 +256,7 @@ def test_transfer_accepts_migration_appended_destination_column(tmp_path) -> Non
 
     report = transfer_sqlite_to_postgres(
         source,
-        "postgresql://example/raaga",
+        "postgresql://example/artio-orchestra",
         connection_factory=lambda dsn: FakePostgresConnection(columns=columns),
         migrate=lambda dsn: None,
     )

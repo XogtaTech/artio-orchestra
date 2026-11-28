@@ -1,0 +1,398 @@
+import subprocess
+import threading
+from base64 import b64encode
+from dataclasses import dataclass, field, replace
+from os import environ
+from os import killpg
+from pathlib import Path
+from signal import SIGKILL, SIGTERM
+from time import monotonic
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Protocol,
+    Sequence,
+    runtime_checkable,
+)
+
+from artio_orchestra_core import ExecutionMode, RuntimeType
+
+from artio_orchestra_agent.generic_dag import ExecutionPlan
+from artio_orchestra_agent.governance import GovernanceHandoff, GovernanceHandoffManager
+
+
+@dataclass(frozen=True)
+class PreemptionNotice:
+    reason: str
+    checkpoint_ref: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if not self.reason.strip():
+            raise ValueError("preemption reason is required")
+
+
+@dataclass(frozen=True)
+class DriverResult:
+    exit_code: int
+    extra_attributes: bytes = b""
+    outputs: Dict[str, str] = field(default_factory=dict)
+    artifact_refs: List[str] = field(default_factory=list)
+    produced_datasets: List[str] = field(default_factory=list)
+    downstream_signals: List[str] = field(default_factory=list)
+    metrics: Dict[str, float] = field(default_factory=dict)
+    error: Optional[str] = None
+    governance_handoff: Optional[GovernanceHandoff] = None
+    preemption: Optional[PreemptionNotice] = None
+
+
+class RuntimeDriver(Protocol):
+    def execute(self, plan: ExecutionPlan) -> DriverResult:
+        ...
+
+
+@runtime_checkable
+class ResumableRuntimeDriver(Protocol):
+    def advance(self, plan: ExecutionPlan) -> Optional[DriverResult]:
+        ...
+
+    def cancel(self, message_id: str) -> None:
+        ...
+
+
+@runtime_checkable
+class CheckpointingRuntimeDriver(Protocol):
+    def checkpoint(self, plan: ExecutionPlan) -> Optional[str]:
+        ...
+
+    def resume(self, plan: ExecutionPlan, checkpoint_ref: str) -> Optional[DriverResult]:
+        ...
+
+
+class DriverRegistry:
+    def __init__(self) -> None:
+        self._drivers: Dict[RuntimeType, object] = {}
+
+    def register(self, runtime_types: Iterable[RuntimeType], driver: object) -> None:
+        for runtime_type in runtime_types:
+            if runtime_type in self._drivers:
+                raise ValueError("driver already registered for {}".format(runtime_type.value))
+            self._drivers[runtime_type] = driver
+
+    def resolve(self, runtime_type: RuntimeType) -> object:
+        try:
+            return self._drivers[runtime_type]
+        except KeyError as error:
+            raise ValueError("no driver registered for {}".format(runtime_type.value)) from error
+
+    @classmethod
+    def with_local_driver(cls, driver: RuntimeDriver) -> "DriverRegistry":
+        registry = cls()
+        registry.register(LocalCommandDriver.SUPPORTED_RUNTIMES, driver)
+        return registry
+
+
+CommandRunner = Callable[
+    [Sequence[str], Mapping[str, str], Optional[int], bytes], DriverResult
+]
+
+MAX_CAPTURE_BYTES = 1_048_576
+_TRUNCATION_NOTICE = "\n...[artio-orchestra: output truncated at {} bytes]"
+
+
+class _BoundedCapture:
+    """Drain a pipe in the background, keeping at most ``limit`` bytes.
+
+    Everything beyond the cap is discarded so chatty jobs cannot exhaust
+    agent memory while the process is still running.
+    """
+
+    def __init__(self, stream, limit: int = MAX_CAPTURE_BYTES) -> None:
+        self._stream = stream
+        self._limit = limit
+        self._buffer = bytearray()
+        self._received = 0
+        self._log_file = None
+
+    def tee_to(self, log_file) -> None:
+        """Mirror every drained chunk to an append-mode binary file."""
+        self._log_file = log_file
+
+    def run(self) -> None:
+        # read1 returns whatever is available instead of waiting for a full
+        # buffer, so streamed output reaches the log while the job runs.
+        read_chunk = getattr(self._stream, "read1", self._stream.read)
+        try:
+            while True:
+                chunk = read_chunk(65536)
+                if not chunk:
+                    break
+                self._received += len(chunk)
+                if len(self._buffer) < self._limit:
+                    self._buffer.extend(chunk[: self._limit - len(self._buffer)])
+                if self._log_file is not None:
+                    self._log_file.write(chunk)
+                    self._log_file.flush()
+        finally:
+            self._stream.close()
+
+    def value(self) -> str:
+        text = self._buffer.decode("utf-8", errors="replace")
+        if self._received > len(self._buffer):
+            text += _TRUNCATION_NOTICE.format(self._limit)
+        return text
+
+
+def _drain(
+    process: subprocess.Popen,
+    log_file=None,
+) -> "tuple[tuple[_BoundedCapture, _BoundedCapture], list[threading.Thread]]":
+    captures = (
+        _BoundedCapture(process.stdout),
+        _BoundedCapture(process.stderr),
+    )
+    if log_file is not None:
+        for capture in captures:
+            capture.tee_to(log_file)
+    threads = [threading.Thread(target=capture.run) for capture in captures]
+    for thread in threads:
+        thread.start()
+    return captures, threads
+
+
+class LocalCommandDriver:
+    SUPPORTED_RUNTIMES = {
+        RuntimeType.PYTHON,
+        RuntimeType.JAR,
+        RuntimeType.SHELL,
+        RuntimeType.SPARK,
+        RuntimeType.SQL,
+        RuntimeType.CONTAINER,
+    }
+
+    def __init__(
+        self,
+        runner: Optional[CommandRunner] = None,
+        governance: Optional[GovernanceHandoffManager] = None,
+        log_directory: Optional[Path] = None,
+    ) -> None:
+        if log_directory is not None and not str(log_directory).strip():
+            raise ValueError("log directory must not be empty")
+        self._runner = runner or self._subprocess_runner
+        self._governance = governance or GovernanceHandoffManager()
+        self._log_directory = Path(log_directory) if log_directory else None
+
+    def _with_job_log(
+        self, plan: ExecutionPlan, environment: Mapping[str, str]
+    ) -> Dict[str, str]:
+        """Attach the per-run log file path to the job environment.
+
+        The runner tees captured output there, and the workload itself can
+        append structured lines through ``ARTIO_ORCHESTRA_JOB_LOG_FILE`` while running.
+        """
+        if self._log_directory is None:
+            return dict(environment)
+        self._log_directory.mkdir(parents=True, exist_ok=True)
+        return {
+            **environment,
+            "ARTIO_ORCHESTRA_JOB_LOG_FILE": str(self._log_directory / "{}.log".format(plan.message_id)),
+        }
+
+    def execute(self, plan: ExecutionPlan) -> DriverResult:
+        if plan.execution_mode is not ExecutionMode.LOCAL_POD:
+            raise ValueError("local driver only accepts LOCAL_POD work")
+        if plan.runtime_type not in self.SUPPORTED_RUNTIMES:
+            raise ValueError("unsupported local runtime: {}".format(plan.runtime_type.value))
+        prepared, handoff = self._governance.prepare_local(plan)
+        command = self._command(prepared)
+        try:
+            result = self._runner(
+                command,
+                self._with_job_log(prepared, prepared.environment),
+                prepared.timeout_seconds,
+                prepared.extra_attributes,
+            )
+        except Exception:
+            if handoff is not None:
+                handoff.cleanup()
+            raise
+        return replace(result, governance_handoff=handoff)
+
+    @staticmethod
+    def _command(plan: ExecutionPlan) -> List[str]:
+        if plan.runtime_type is RuntimeType.CONTAINER and not plan.command:
+            raise ValueError(
+                "container runtime requires an explicit command; Artio Orchestra does "
+                "not implicitly execute declared images on the host"
+            )
+        if plan.command:
+            return [*plan.command, *plan.args]
+        if plan.runtime_type is RuntimeType.PYTHON and plan.entrypoint:
+            return ["python", plan.entrypoint, *plan.args]
+        if plan.runtime_type is RuntimeType.JAR and plan.artifact_ref:
+            return ["java", "-jar", plan.artifact_ref, *plan.args]
+        if not plan.entrypoint:
+            raise ValueError("local runtime requires command or entrypoint")
+        return [plan.entrypoint, *plan.args]
+
+    @staticmethod
+    def _subprocess_runner(
+        command: Sequence[str],
+        environment: Mapping[str, str],
+        timeout_seconds: Optional[int],
+        extra_attributes: bytes,
+    ) -> DriverResult:
+        job_environment = {**environ, **environment}
+        job_environment["ARTIO_ORCHESTRA_EXTRA_ATTRIBUTES_BASE64"] = b64encode(extra_attributes).decode("ascii")
+        log_file = None
+        raw_log_file = str(job_environment.get("ARTIO_ORCHESTRA_JOB_LOG_FILE", "")).strip()
+        if raw_log_file:
+            log_file = open(raw_log_file, "ab")
+        try:
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=job_environment,
+                start_new_session=True,
+            )
+            captures, readers = _drain(process, log_file=log_file)
+            timed_out = False
+            try:
+                process.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                killpg(process.pid, SIGKILL)
+                process.wait()
+            for reader in readers:
+                reader.join()
+        finally:
+            if log_file is not None:
+                log_file.close()
+        stdout, stderr = (capture.value() for capture in captures)
+        if timed_out:
+            raise subprocess.TimeoutExpired(command, timeout_seconds, output=stdout)
+        return DriverResult(
+            exit_code=process.returncode,
+            outputs={"stdout": stdout},
+            error=stderr or None,
+        )
+
+
+@dataclass
+class _LocalProcess:
+    process: subprocess.Popen
+    started_at: float
+    timeout_seconds: Optional[int]
+    governance_handoff: Optional[GovernanceHandoff]
+    captures: Optional[tuple] = None
+    readers: Optional[list] = None
+    log_file: Optional[Any] = None
+
+    def collect(self) -> tuple:
+        for reader in self.readers or []:
+            reader.join()
+        if self.log_file is not None:
+            self.log_file.close()
+            self.log_file = None
+        stdout, stderr = (capture.value() for capture in self.captures or (None, None))
+        return stdout, stderr
+
+
+class InterruptibleLocalCommandDriver(LocalCommandDriver):
+    def __init__(
+        self,
+        governance: Optional[GovernanceHandoffManager] = None,
+        log_directory: Optional[Path] = None,
+    ) -> None:
+        super().__init__(governance=governance, log_directory=log_directory)
+        self._processes: Dict[str, _LocalProcess] = {}
+        self._cancelled = set()
+
+    def advance(self, plan: ExecutionPlan) -> Optional[DriverResult]:
+        if plan.execution_mode is not ExecutionMode.LOCAL_POD:
+            raise ValueError("local driver only accepts LOCAL_POD work")
+        if plan.runtime_type not in self.SUPPORTED_RUNTIMES:
+            raise ValueError("unsupported local runtime: {}".format(plan.runtime_type.value))
+        if plan.message_id in self._cancelled:
+            return DriverResult(exit_code=1, error="local execution cancelled")
+        execution = self._processes.get(plan.message_id)
+        if execution is None:
+            execution = self._launch(plan)
+            self._processes[plan.message_id] = execution
+        if execution.process.poll() is None:
+            if (
+                execution.timeout_seconds is not None
+                and monotonic() - execution.started_at >= execution.timeout_seconds
+            ):
+                self.cancel(plan.message_id)
+                return DriverResult(exit_code=1, error="local execution timed out")
+            return None
+        return self._finish(plan.message_id, execution)
+
+    def _launch(self, plan: ExecutionPlan) -> _LocalProcess:
+        prepared, handoff = self._governance.prepare_local(plan)
+        environment = {**environ, **prepared.environment}
+        environment["ARTIO_ORCHESTRA_EXTRA_ATTRIBUTES_BASE64"] = b64encode(
+            prepared.extra_attributes
+        ).decode("ascii")
+        log_file = None
+        if self._log_directory is not None:
+            environment = self._with_job_log(plan, environment)
+            log_file = open(environment["ARTIO_ORCHESTRA_JOB_LOG_FILE"], "ab")
+        try:
+            process = subprocess.Popen(
+                self._command(prepared),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=environment,
+                start_new_session=True,
+            )
+        except Exception:
+            if handoff is not None:
+                handoff.cleanup()
+            if log_file is not None:
+                log_file.close()
+            raise
+        captures, readers = _drain(process, log_file=log_file)
+        return _LocalProcess(
+            process=process,
+            started_at=monotonic(),
+            timeout_seconds=prepared.timeout_seconds,
+            governance_handoff=handoff,
+            captures=captures,
+            readers=readers,
+            log_file=log_file,
+        )
+
+    def cancel(self, message_id: str) -> None:
+        self._cancelled.add(message_id)
+        execution = self._processes.pop(message_id, None)
+        if execution is None:
+            return
+        if execution.governance_handoff is not None:
+            execution.governance_handoff.cleanup()
+        try:
+            if execution.process.poll() is None:
+                killpg(execution.process.pid, SIGTERM)
+                try:
+                    execution.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    killpg(execution.process.pid, SIGKILL)
+                    execution.process.wait()
+        finally:
+            execution.collect()
+
+    def _finish(self, message_id: str, execution: _LocalProcess) -> DriverResult:
+        stdout, stderr = execution.collect()
+        self._processes.pop(message_id, None)
+        return DriverResult(
+            exit_code=execution.process.returncode,
+            outputs={"stdout": stdout},
+            error=stderr or None,
+            governance_handoff=execution.governance_handoff,
+        )

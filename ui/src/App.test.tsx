@@ -7,7 +7,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Raaga dashboard", () => {
+describe("Artio Orchestra dashboard", () => {
   it("loads project registry and persisted run data", async () => {
     const responses = [
       [],
@@ -28,15 +28,15 @@ describe("Raaga dashboard", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Jobs" }));
     await waitFor(() => expect(screen.getByText("Daily ledger")).toBeInTheDocument());
-    expect(document.title).toBe("Jobs · Raaga Orchestration");
-    fireEvent.click(screen.getByRole("link", { name: "Raaga home" }));
-    expect(document.title).toBe("Overview · Raaga Orchestration");
+    expect(document.title).toBe("Jobs · Artio Orchestra Orchestration");
+    fireEvent.click(screen.getByRole("link", { name: "Artio Orchestra home" }));
+    expect(document.title).toBe("Overview · Artio Orchestra Orchestration");
     expect(screen.getByText("✓ Success")).toBeInTheDocument();
     expect(screen.getByText("1 enabled")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Airflow" }));
-    expect(document.title).toBe("Airflow · Raaga Orchestration");
+    expect(document.title).toBe("Airflow · Artio Orchestra Orchestration");
     expect(screen.getByRole("heading", { name: "finance-child" })).toBeInTheDocument();
-    expect(screen.getByText("raaga_generic · v1.0.0")).toBeInTheDocument();
+    expect(screen.getByText("artio_orchestra_generic · v1.0.0")).toBeInTheDocument();
     expect(screen.getByText("agent-a")).toBeInTheDocument();
     expect(screen.getByText("heartbeat-agent")).toBeInTheDocument();
     expect(screen.getByText("● Healthy")).toBeInTheDocument();

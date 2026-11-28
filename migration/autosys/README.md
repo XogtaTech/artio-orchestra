@@ -6,7 +6,7 @@ target environment, runtime identity, and time zone are supplied once through
 `AutoSysImportContext`.
 
 ```python
-from raaga_migration.autosys import AutoSysImportContext, import_jil
+from artio_orchestra_migration.autosys import AutoSysImportContext, import_jil
 
 results = import_jil(jil_document, AutoSysImportContext(...))
 ```
@@ -29,4 +29,4 @@ authoring. Unsupported job types, mixed nested dependency logic, implicit
 dependency operators, non-equality exit-code comparisons, incomplete calendar
 schedules, termination alarms, and runtime-duration alarms fail explicitly.
 
-Refs: raaga-scheduler-mapping section Autosys.
+Refs: artio-orchestra-scheduler-mapping section Autosys.

@@ -2,8 +2,8 @@ from dataclasses import replace
 
 import pytest
 
-from raaga_core import ExecutionMode, LaunchSpec, RuntimeType
-from raaga_master import (
+from artio_orchestra_core import ExecutionMode, LaunchSpec, RuntimeType
+from artio_orchestra_master import (
     EnvironmentKind,
     EnvironmentRegistry,
     JobDefinition,

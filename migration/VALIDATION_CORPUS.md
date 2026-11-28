@@ -10,7 +10,7 @@ requiring licensed scheduler installations or customer exports. Each case runs:
 5. rehydrated `JobDefinition` and `ScheduledJob` objects against the imported
    objects for exact equality.
 
-This is a canonical Raaga round trip, not a claim that Raaga can regenerate a
+This is a canonical Artio Orchestra round trip, not a claim that Artio Orchestra can regenerate a
 vendor-native export. No source-format exporter exists. Unsupported constructs
 fail closed in the source-specific unit suites instead of being silently lost.
 

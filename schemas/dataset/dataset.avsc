@@ -1,7 +1,7 @@
 {
   "type": "record",
   "name": "Dataset",
-  "namespace": "com.xogtatech.raaga.governance.v1",
+  "namespace": "com.xogtatech.artio.orchestra.governance.v1",
   "doc": "Project-scoped governed dataset registration.",
   "fields": [
     {"name": "schema_version", "type": "string", "default": "1.0.0"},

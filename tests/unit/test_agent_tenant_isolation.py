@@ -1,6 +1,6 @@
 """An agent runs its own tenant's work, and reports to its own tenant.
 
-Tenant is the outermost isolation boundary in Raaga: every topic name begins
+Tenant is the outermost isolation boundary in Artio Orchestra: every topic name begins
 with it, and two customers on one bus are kept apart by nothing else. The
 ``Principal`` carries no tenant at all — identity is (subject, projects, roles)
 — so a tenant id is never authenticated anywhere in the system. It travels as
@@ -26,9 +26,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from raaga_agent import DriverRegistry, DriverResult, OutcomeReporter, WorkConsumer
-from raaga_agent.drivers import LocalCommandDriver
-from raaga_core import (
+from artio_orchestra_agent import DriverRegistry, DriverResult, OutcomeReporter, WorkConsumer
+from artio_orchestra_agent.drivers import LocalCommandDriver
+from artio_orchestra_core import (
     ContractCodec,
     Envelope,
     ExecutionMode,
@@ -39,7 +39,7 @@ from raaga_core import (
     TriggerType,
     WorkDispatch,
 )
-from raaga_kafka import InMemoryBus, TopicNames
+from artio_orchestra_kafka import InMemoryBus, TopicNames
 
 
 ROOT = Path(__file__).parents[2]

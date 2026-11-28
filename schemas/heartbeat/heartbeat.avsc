@@ -1,10 +1,10 @@
 {
   "type": "record",
   "name": "ChildHeartbeat",
-  "namespace": "com.xogtatech.raaga.v1",
+  "namespace": "com.xogtatech.artio.orchestra.v1",
   "doc": "Child Airflow liveness and deployment metadata reported to Master over Kafka.",
   "fields": [
-    {"name": "envelope", "type": "com.xogtatech.raaga.v1.Envelope"},
+    {"name": "envelope", "type": "com.xogtatech.artio.orchestra.v1.Envelope"},
     {"name": "child_airflow_ref", "type": "string"},
     {"name": "airflow_version", "type": "string"},
     {"name": "executor", "type": "string"},

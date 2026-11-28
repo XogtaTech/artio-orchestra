@@ -10,10 +10,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from raaga_master.api import create_api
-from raaga_master.registry import EnvironmentRegistry
-from raaga_master.schedule_store import SQLiteScheduleStore
-from raaga_core import (
+from artio_orchestra_master.api import create_api
+from artio_orchestra_master.registry import EnvironmentRegistry
+from artio_orchestra_master.schedule_store import SQLiteScheduleStore
+from artio_orchestra_core import (
     DependencyCondition,
     ExecutionMode,
     JobDependency,
@@ -22,7 +22,7 @@ from raaga_core import (
     RuntimeType,
     TriggerType,
 )
-from raaga_master import (
+from artio_orchestra_master import (
     EventTrigger,
     JobDefinition,
     MasterScheduler,
@@ -30,9 +30,9 @@ from raaga_master import (
     SchedulerState,
     TimeTrigger,
 )
-from raaga_master.scheduler import scheduled_trigger_type
-from raaga_master.scheduler_loop import _group_members
-from raaga_calendar import CalendarRegistry
+from artio_orchestra_master.scheduler import scheduled_trigger_type
+from artio_orchestra_master.scheduler_loop import _group_members
+from artio_orchestra_calendar import CalendarRegistry
 
 
 NOW = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
@@ -256,8 +256,8 @@ def api_job(client, job_id: str) -> None:
 
 # Registering an environment is a settings change, so this operator holds the
 # administrator role as well as the write one.
-HEADERS = {"X-Raaga-Project-ID": "finance", "X-Raaga-Operator-ID": "rajesh",
-           "X-Raaga-Operator-Roles": "raaga-admins"}
+HEADERS = {"X-Artio-Orchestra-Project-ID": "finance", "X-Artio-Orchestra-Operator-ID": "rajesh",
+           "X-Artio-Orchestra-Operator-Roles": "artio-orchestra-admins"}
 BASE_SCHEDULE = {
     "tenant_id": "xogta",
     "child_airflow_ref": "finance-child",

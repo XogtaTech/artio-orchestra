@@ -3,13 +3,13 @@ jobs that depend on it run for the same day without being told."""
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from raaga_core import (
+from artio_orchestra_core import (
     DependencyCondition, Envelope, ExecutionMode, JobDependency, LaunchSpec,
     MessageType, Outcome, OutcomeStatus, RuntimeType,
 )
-from raaga_master.registry import JobDefinition
-from raaga_master.scheduler import MasterScheduler, ScheduledJob, SchedulerState
-from raaga_master.state_store import SQLiteSchedulerStateStore
+from artio_orchestra_master.registry import JobDefinition
+from artio_orchestra_master.scheduler import MasterScheduler, ScheduledJob, SchedulerState
+from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
 
 
 def _outcome(job_id, outputs, project="retail"):
@@ -71,9 +71,9 @@ def test_the_control_file_outranks_inherited_parameters(tmp_path):
     """A watch job downstream of an estate job inherits the estate job's
     parameters — which came from yesterday's runs — and the control file that
     releases it today must win."""
-    from raaga_agent.consumer import _parameter_environment
-    from raaga_agent.local_triggers import LocalConditionEvaluator
-    from raaga_core import TriggerContext, TriggerType
+    from artio_orchestra_agent.consumer import _parameter_environment
+    from artio_orchestra_agent.local_triggers import LocalConditionEvaluator
+    from artio_orchestra_core import TriggerContext, TriggerType
 
     class _Plan:
         def __init__(self, details):
@@ -88,10 +88,10 @@ def test_the_control_file_outranks_inherited_parameters(tmp_path):
     ev = LocalConditionEvaluator()
     assert ev.ready(plan, datetime.now(timezone.utc)) is True
     env = {**_parameter_environment(plan, prefix="inherited.param."), **ev.environment_for(plan), **_parameter_environment(plan)}
-    assert env["RAAGA_PARAM_BUSINESS_DATE"] == "2026-09-03"   # the control file's day, not yesterday's
-    assert env["RAAGA_PARAM_NOTE"] == "day-2 close"            # inherited where nothing newer says otherwise
+    assert env["ARTIO_ORCHESTRA_PARAM_BUSINESS_DATE"] == "2026-09-03"   # the control file's day, not yesterday's
+    assert env["ARTIO_ORCHESTRA_PARAM_NOTE"] == "day-2 close"            # inherited where nothing newer says otherwise
     # An explicit request parameter outranks both.
     plan2 = _Plan({**details, "param.business_date": "2026-09-09"})
     ev2 = LocalConditionEvaluator(); assert ev2.ready(plan2, datetime.now(timezone.utc)) is True
     env2 = {**_parameter_environment(plan2, prefix="inherited.param."), **ev2.environment_for(plan2), **_parameter_environment(plan2)}
-    assert env2["RAAGA_PARAM_BUSINESS_DATE"] == "2026-09-09"
+    assert env2["ARTIO_ORCHESTRA_PARAM_BUSINESS_DATE"] == "2026-09-09"

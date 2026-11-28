@@ -1,7 +1,7 @@
 master:
   serviceAccount:
     create: true
-    name: raaga-master
+    name: artio-orchestra-master
     annotations:
       eks.amazonaws.com/role-arn: arn:aws:iam::REPLACE_AWS_ACCOUNT_ID:role/REPLACE_MASTER_IRSA_ROLE
   podLabels: {}
@@ -10,21 +10,21 @@ master:
     storageClassName: gp3
     size: 20Gi
   image:
-    repository: REPLACE_AWS_ACCOUNT_ID.dkr.ecr.REPLACE_AWS_REGION.amazonaws.com/raaga-master
+    repository: REPLACE_AWS_ACCOUNT_ID.dkr.ecr.REPLACE_AWS_REGION.amazonaws.com/artio-orchestra-master
     tag: "0.1.0"
     pullPolicy: IfNotPresent
   notifications:
-    secretName: raaga-notification-webhooks
+    secretName: artio-orchestra-notification-webhooks
     secretKey: webhooks.json
 
 kafka:
   bootstrapServers: REPLACE_MSK_BOOTSTRAP_BROKERS
-  secretName: raaga-master-kafka
+  secretName: artio-orchestra-master-kafka
 
 airflow:
   postgresql:
     enabled: false
   data:
-    metadataSecretName: raaga-master-airflow-metadata
-    resultBackendSecretName: raaga-master-airflow-metadata
+    metadataSecretName: artio-orchestra-master-airflow-metadata
+    resultBackendSecretName: artio-orchestra-master-airflow-metadata
     metadataConnection: null

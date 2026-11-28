@@ -21,17 +21,17 @@ cannot safely accept traffic. Neither endpoint requires project headers.
 `GET /projects/{project_id}/child-airflows/health` joins distinct Child routing
 references from persisted schedules with the latest Kafka heartbeat projection.
 It returns authoritative Healthy, Stale, and Unreported counts plus per-Child
-deployment facts. `RAAGA_HEARTBEAT_STALE_SECONDS` configures freshness at Master
+deployment facts. `ARTIO_ORCHESTRA_HEARTBEAT_STALE_SECONDS` configures freshness at Master
 startup; clients do not recompute status from wall-clock time.
 
 The raw `/child-airflows/heartbeats` collection remains available for diagnostic
 consumers and does not include routed Children that have never reported.
 
-Depends on: registry, libs/raaga_core. Serves: ui.
+Depends on: registry, libs/artio_orchestra_core. Serves: ui.
 
 ## Implemented
 
-`raaga_master.api` provides project-scoped Target Environment create, list,
+`artio_orchestra_master.api` provides project-scoped Target Environment create, list,
 read, and optimistic-versioned update endpoints. It also provides Job Definition
 create, list, read, and optimistic-versioned update endpoints backed by registry
 dependency and cycle validation, plus delegation grant/revoke endpoints. Opaque
@@ -83,7 +83,7 @@ before serving the API. Every mutating HTTP request is recorded with request ID,
 project scope, method, path, response status, and UTC time. Bodies are never
 audited, preventing credentials or opaque extension data from entering the audit
 log. Rejected mutations are retained, and audit reads are project-scoped.
-`RAAGA_AUTH_MODE=header` remains an explicit local-development adapter for the
+`ARTIO_ORCHESTRA_AUTH_MODE=header` remains an explicit local-development adapter for the
 existing UI and tests; it must not be used for a production Service. JWT mode
 uses a configured HMAC verification secret and is intended to sit behind an OIDC
 issuer or token broker until asymmetric JWKS and mTLS principal verification are
@@ -94,6 +94,6 @@ Project run lists, job-specific run history, and run detail APIs expose standard
 status, timing, exit code, metrics, outputs, artifacts, datasets, and downstream
 signals without interpreting opaque extension data.
 
-The ASGI application is available as `raaga_master.api:app`. Production chart
+The ASGI application is available as `artio_orchestra_master.api:app`. Production chart
 exposure is intentionally gated on the Postgres registry backend so multiple
 API replicas cannot diverge across local SQLite databases.

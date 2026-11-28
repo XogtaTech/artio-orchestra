@@ -4,7 +4,7 @@ Evaluates the conditions that can only be judged centrally, then decides *when*
 to dispatch.
 
 ## Evaluates
-- **T1** time/calendar (via libs/raaga_calendar)
+- **T1** time/calendar (via libs/artio_orchestra_calendar)
 - **T3** cross-project job dependencies
 - **T4** bus/variable events
 - **T5** global resource pools
@@ -15,11 +15,11 @@ to dispatch.
 - Local conditions (file-watch, local resources) are NOT here — they run on the
   agent (`agent/local_triggers`).
 
-Refs: raaga-scheduling-model § Master vs Child evaluation.
+Refs: artio-orchestra-scheduling-model § Master vs Child evaluation.
 
 ## Implemented evaluator
 
-`raaga_master.scheduler.MasterScheduler` deterministically evaluates:
+`artio_orchestra_master.scheduler.MasterScheduler` deterministically evaluates:
 
 - Cron/run-time schedules in IANA time zones plus named business calendars.
 - Cross-project job outcomes, named signals, exit-code predicates, and lookbacks.
@@ -30,7 +30,7 @@ When ready, it builds the typed `WorkDispatch` and hands it to the existing
 dispatcher. File-watch details are copied into `TriggerContext` but never checked
 by the Master.
 
-`raaga_master.scheduler_loop` provides durable, lease-recovered slot claims
+`artio_orchestra_master.scheduler_loop` provides durable, lease-recovered slot claims
 around that evaluator. Scheduled message and correlation IDs are deterministic.
 The production scheduler resolves each dispatch into an idempotent SQLite outbox,
 then a leased publisher records synchronous Kafka broker delivery. A crash after

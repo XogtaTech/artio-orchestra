@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from raaga_master.notifications import Notification, NotificationDeliveryRun, NotificationDeliveryWorker, SQLiteNotificationOutbox, WebhookNotificationTransport
+from artio_orchestra_master.notifications import Notification, NotificationDeliveryRun, NotificationDeliveryWorker, SQLiteNotificationOutbox, WebhookNotificationTransport
 
 
 def test_notification_outbox_is_idempotent_and_project_scoped(tmp_path) -> None:
@@ -162,12 +162,12 @@ def test_notification_schema_v1_upgrades_without_losing_records(tmp_path) -> Non
             created_at TEXT NOT NULL,
             status TEXT NOT NULL CHECK (status IN ('PENDING', 'SENT'))
         );
-        CREATE TABLE raaga_schema_versions (
+        CREATE TABLE artio_orchestra_schema_versions (
             component TEXT PRIMARY KEY,
             version INTEGER NOT NULL,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
-        INSERT INTO raaga_schema_versions (component, version) VALUES ('notifications', 1);
+        INSERT INTO artio_orchestra_schema_versions (component, version) VALUES ('notifications', 1);
         INSERT INTO notification_outbox VALUES (
             'notification-1', 'finance', 'ops', 'A', 'A',
             '2026-07-31T13:00:00+00:00', 'PENDING'
@@ -195,7 +195,7 @@ def test_webhook_transport_resolves_configured_channel_and_posts_json() -> None:
         return Response()
 
     transport = WebhookNotificationTransport(
-        {"ops": "https://hooks.example.test/raaga"},
+        {"ops": "https://hooks.example.test/artio-orchestra"},
         timeout_seconds=3,
         opener=open_request,
     )
@@ -203,7 +203,7 @@ def test_webhook_transport_resolves_configured_channel_and_posts_json() -> None:
     transport.send(Notification("notification-1", "finance", "ops", "A", "B", at))
 
     request, timeout = requests[0]
-    assert request.full_url == "https://hooks.example.test/raaga"
+    assert request.full_url == "https://hooks.example.test/artio-orchestra"
     assert request.get_method() == "POST"
     assert request.get_header("Content-type") == "application/json"
     assert json.loads(request.data)["notification_id"] == "notification-1"

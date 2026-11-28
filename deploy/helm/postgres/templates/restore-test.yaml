@@ -2,9 +2,9 @@
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: {{ include "raaga-postgres.fullname" . }}-restore-test
+  name: {{ include "artio-orchestra-postgres.fullname" . }}-restore-test
   labels:
-    {{- include "raaga-postgres.labels" . | nindent 4 }}
+    {{- include "artio-orchestra-postgres.labels" . | nindent 4 }}
 spec:
   schedule: {{ .Values.postgres.restoreTest.schedule | quote }}
   concurrencyPolicy: Forbid
@@ -13,7 +13,7 @@ spec:
       template:
         metadata:
           labels:
-            {{- include "raaga-postgres.selectorLabels" . | nindent 12 }}
+            {{- include "artio-orchestra-postgres.selectorLabels" . | nindent 12 }}
             app.kubernetes.io/component: restore-test
         spec:
           restartPolicy: OnFailure
@@ -36,10 +36,10 @@ spec:
                   export PGSSLROOTCERT="/etc/postgres-tls/{{ .Values.postgres.tls.caKey }}"
                   {{- end }}
                   restore_db="{{ .Values.postgres.database }}_restore_test"
-                  dropdb --if-exists --host="{{ include "raaga-postgres.fullname" . }}-rw" --port="{{ .Values.postgres.service.port }}" --username="${POSTGRES_USER}" "${restore_db}"
-                  createdb --host="{{ include "raaga-postgres.fullname" . }}-rw" --port="{{ .Values.postgres.service.port }}" --username="${POSTGRES_USER}" "${restore_db}"
-                  pg_restore --exit-on-error --host="{{ include "raaga-postgres.fullname" . }}-rw" --port="{{ .Values.postgres.service.port }}" --username="${POSTGRES_USER}" --dbname="${restore_db}" "${latest}"
-                  dropdb --host="{{ include "raaga-postgres.fullname" . }}-rw" --port="{{ .Values.postgres.service.port }}" --username="${POSTGRES_USER}" "${restore_db}"
+                  dropdb --if-exists --host="{{ include "artio-orchestra-postgres.fullname" . }}-rw" --port="{{ .Values.postgres.service.port }}" --username="${POSTGRES_USER}" "${restore_db}"
+                  createdb --host="{{ include "artio-orchestra-postgres.fullname" . }}-rw" --port="{{ .Values.postgres.service.port }}" --username="${POSTGRES_USER}" "${restore_db}"
+                  pg_restore --exit-on-error --host="{{ include "artio-orchestra-postgres.fullname" . }}-rw" --port="{{ .Values.postgres.service.port }}" --username="${POSTGRES_USER}" --dbname="${restore_db}" "${latest}"
+                  dropdb --host="{{ include "artio-orchestra-postgres.fullname" . }}-rw" --port="{{ .Values.postgres.service.port }}" --username="${POSTGRES_USER}" "${restore_db}"
               env:
                 - name: POSTGRES_DB
                   value: {{ .Values.postgres.database | quote }}
@@ -48,7 +48,7 @@ spec:
                 - name: POSTGRES_PASSWORD
                   valueFrom:
                     secretKeyRef:
-                      name: {{ include "raaga-postgres.authSecret" . }}
+                      name: {{ include "artio-orchestra-postgres.authSecret" . }}
                       key: {{ .Values.postgres.auth.passwordKey }}
               volumeMounts:
                 - name: backups
@@ -65,6 +65,6 @@ spec:
             {{- if .Values.postgres.tls.enabled }}
             - name: postgres-tls
               secret:
-                secretName: {{ include "raaga-postgres.tlsSecret" . }}
+                secretName: {{ include "artio-orchestra-postgres.tlsSecret" . }}
             {{- end }}
 {{- end }}

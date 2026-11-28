@@ -6,9 +6,9 @@ kind: KafkaTopic
 metadata:
   name: {{ printf "%s-%s-work-dispatch" $tenant.id $project.id | trunc 63 | trimSuffix "-" }}
   labels:
-    strimzi.io/cluster: {{ include "raaga-kafka.name" $ }}
+    strimzi.io/cluster: {{ include "artio-orchestra-kafka.name" $ }}
 spec:
-  topicName: raaga.{{ $tenant.id }}.{{ $project.id }}.work.dispatch
+  topicName: artio-orchestra.{{ $tenant.id }}.{{ $project.id }}.work.dispatch
   partitions: {{ $.Values.topics.work.partitions }}
   replicas: {{ $.Values.topics.replicationFactor }}
   config:
@@ -20,9 +20,9 @@ kind: KafkaTopic
 metadata:
   name: {{ printf "%s-%s-control" $tenant.id $project.id | trunc 63 | trimSuffix "-" }}
   labels:
-    strimzi.io/cluster: {{ include "raaga-kafka.name" $ }}
+    strimzi.io/cluster: {{ include "artio-orchestra-kafka.name" $ }}
 spec:
-  topicName: raaga.{{ $tenant.id }}.{{ $project.id }}.control
+  topicName: artio-orchestra.{{ $tenant.id }}.{{ $project.id }}.control
   partitions: {{ $.Values.topics.control.partitions }}
   replicas: {{ $.Values.topics.replicationFactor }}
   config:
@@ -35,9 +35,9 @@ kind: KafkaTopic
 metadata:
   name: {{ printf "%s-outcomes" $tenant.id | trunc 63 | trimSuffix "-" }}
   labels:
-    strimzi.io/cluster: {{ include "raaga-kafka.name" $ }}
+    strimzi.io/cluster: {{ include "artio-orchestra-kafka.name" $ }}
 spec:
-  topicName: raaga.{{ $tenant.id }}.outcomes
+  topicName: artio-orchestra.{{ $tenant.id }}.outcomes
   partitions: {{ $.Values.topics.outcomes.partitions }}
   replicas: {{ $.Values.topics.replicationFactor }}
   config:
@@ -49,9 +49,9 @@ kind: KafkaTopic
 metadata:
   name: {{ printf "%s-child-heartbeats" $tenant.id | trunc 63 | trimSuffix "-" }}
   labels:
-    strimzi.io/cluster: {{ include "raaga-kafka.name" $ }}
+    strimzi.io/cluster: {{ include "artio-orchestra-kafka.name" $ }}
 spec:
-  topicName: raaga.{{ $tenant.id }}.child-heartbeats
+  topicName: artio-orchestra.{{ $tenant.id }}.child-heartbeats
   partitions: {{ $.Values.topics.heartbeats.partitions }}
   replicas: {{ $.Values.topics.replicationFactor }}
   config:
@@ -63,9 +63,9 @@ kind: KafkaTopic
 metadata:
   name: {{ printf "%s-dead-letter" $tenant.id | trunc 63 | trimSuffix "-" }}
   labels:
-    strimzi.io/cluster: {{ include "raaga-kafka.name" $ }}
+    strimzi.io/cluster: {{ include "artio-orchestra-kafka.name" $ }}
 spec:
-  topicName: raaga.{{ $tenant.id }}.dead-letter
+  topicName: artio-orchestra.{{ $tenant.id }}.dead-letter
   partitions: {{ $.Values.topics.deadLetters.partitions }}
   replicas: {{ $.Values.topics.replicationFactor }}
   config:

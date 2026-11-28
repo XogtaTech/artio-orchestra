@@ -190,7 +190,7 @@ describe("system theme only", () => {
     ["dark", false, "light"],
     ["not-a-theme", false, "light"],
   ] as const)("ignores saved %s without reading or writing storage", async (saved, matches, expected) => {
-    localStorage.setItem("raaga.theme", saved);
+    localStorage.setItem("artio-orchestra.theme", saved);
     const read = vi.spyOn(localStorage, "getItem");
     const write = vi.spyOn(localStorage, "setItem");
     const remove = vi.spyOn(localStorage, "removeItem");
@@ -349,7 +349,7 @@ describe("attention and filters", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel request" }));
     expect(cancel).not.toHaveBeenCalled();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm cancel" })); });
-    expect(cancel).toHaveBeenCalledWith("finance", "raaga-ui", "pending-1");
+    expect(cancel).toHaveBeenCalledWith("finance", "artio-orchestra-ui", "pending-1");
     // A read may still report pending; the control must not stay busy forever.
     expect(screen.getByRole("button", { name: "Cancel request" })).toBeEnabled();
     const enable = vi.spyOn(api, "setJobEnabled").mockResolvedValue({ ...fixture().jobs[0], enabled: false });

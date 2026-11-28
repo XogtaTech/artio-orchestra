@@ -1,11 +1,11 @@
-{{- $selector := dict "app.kubernetes.io/name" (include "raaga-agent.name" .) "app.kubernetes.io/instance" .Release.Name -}}
+{{- $selector := dict "app.kubernetes.io/name" (include "artio-orchestra-agent.name" .) "app.kubernetes.io/instance" .Release.Name -}}
 {{- if .Values.agent.networkPolicy.ingressEnabled }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "raaga-agent.name" . }}-deny-ingress
+  name: {{ include "artio-orchestra-agent.name" . }}-deny-ingress
   labels:
-    {{- include "raaga-agent.labels" . | nindent 4 }}
+    {{- include "artio-orchestra-agent.labels" . | nindent 4 }}
 spec:
   podSelector:
     matchLabels:
@@ -18,9 +18,9 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "raaga-agent.name" . }}-restricted-egress
+  name: {{ include "artio-orchestra-agent.name" . }}-restricted-egress
   labels:
-    {{- include "raaga-agent.labels" . | nindent 4 }}
+    {{- include "artio-orchestra-agent.labels" . | nindent 4 }}
 spec:
   podSelector:
     matchLabels:

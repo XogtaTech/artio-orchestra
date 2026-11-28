@@ -2,26 +2,26 @@ import type { ActiveEvent, AuditRecord, BusinessCalendar, BusinessCalendarInput,
 
 const API_BASE = resolveApiBase();
 
-interface RaagaRuntimeConfig {
+interface ArtioOrchestraRuntimeConfig {
   apiBase?: string;
   busLabel?: string;
   authMode?: string;
 }
 
-function runtimeConfig(): RaagaRuntimeConfig {
-  return ((globalThis as Record<string, unknown>).__RAAGA_CONFIG__ as RaagaRuntimeConfig) ?? {};
+function runtimeConfig(): ArtioOrchestraRuntimeConfig {
+  return ((globalThis as Record<string, unknown>).__ARTIO_ORCHESTRA_CONFIG__ as ArtioOrchestraRuntimeConfig) ?? {};
 }
 
 function resolveApiBase(): string {
-  const injected = (globalThis as Record<string, unknown>)["__RAAGA_API_URL__"];
+  const injected = (globalThis as Record<string, unknown>)["__ARTIO_ORCHESTRA_API_URL__"];
   if (typeof injected === "string" && injected.trim()) return injected.trim();
   const configured = runtimeConfig().apiBase;
   if (configured && configured.trim()) return configured.trim();
-  return import.meta.env.VITE_RAAGA_API_URL ?? "/api";
+  return import.meta.env.VITE_ARTIO_ORCHESTRA_API_URL ?? "/api";
 }
 
 export function transportLabel(): string {
-  return runtimeConfig().busLabel || import.meta.env.VITE_RAAGA_BUS_LABEL || "Kafka";
+  return runtimeConfig().busLabel || import.meta.env.VITE_ARTIO_ORCHESTRA_BUS_LABEL || "Kafka";
 }
 
 // Production Masters default to JWKS/OIDC authentication (compatibility
@@ -30,9 +30,9 @@ export function transportLabel(): string {
 // as a bearer credential. Without one the console only works against
 // explicitly configured header-auth deployments.
 function bearerToken(): string | undefined {
-  const injected = (globalThis as Record<string, unknown>)["__RAAGA_API_TOKEN__"];
+  const injected = (globalThis as Record<string, unknown>)["__ARTIO_ORCHESTRA_API_TOKEN__"];
   if (typeof injected === "string" && injected.trim()) return injected.trim();
-  const fromEnv = import.meta.env.VITE_RAAGA_API_TOKEN;
+  const fromEnv = import.meta.env.VITE_ARTIO_ORCHESTRA_API_TOKEN;
   if (typeof fromEnv === "string" && fromEnv.trim()) return fromEnv.trim();
   return undefined;
 }
@@ -89,8 +89,8 @@ async function mutation<T>(
 
 function headers(projectId: string, operatorId: string): Record<string, string> {
   const result: Record<string, string> = {
-    "X-Raaga-Project-ID": projectId,
-    "X-Raaga-Operator-ID": operatorId,
+    "X-Artio-Orchestra-Project-ID": projectId,
+    "X-Artio-Orchestra-Operator-ID": operatorId,
   };
   const token = bearerToken();
   if (token) result["Authorization"] = `Bearer ${token}`;
@@ -235,7 +235,7 @@ export function cancelRun(
   projectId: string,
   operatorId: string,
   runId: string,
-  reason = "operator request from Raaga console",
+  reason = "operator request from Artio Orchestra console",
 ): Promise<unknown> {
   return mutation(
     `/projects/${encodeURIComponent(projectId)}/runs/${encodeURIComponent(runId)}/cancel`,

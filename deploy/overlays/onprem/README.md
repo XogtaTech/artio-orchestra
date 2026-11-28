@@ -15,7 +15,7 @@ execution planes.
 	the `ExternalSecret` resources needed in each namespace.
 
 External Secrets covers long-lived platform configuration only. Per-run dynamic
-credentials use `raaga_identity.VaultIdentityProvider` response wrapping instead:
+credentials use `artio_orchestra_identity.VaultIdentityProvider` response wrapping instead:
 the Master-side composition root authenticates an injected Vault client, and
 the Agent or runtime boundary uses `VaultCredentialResolver` to unwrap the
 single-use handle. Do not put the Master Vault token or unwrapped credentials in
@@ -28,16 +28,16 @@ Vault secrets are maps whose properties become Secret keys, including TLS files
 and SASL settings required by the chart contract.
 
 Configure the Vault Kubernetes auth mount and bind each Vault role to the exact
-namespace/name of its Kubernetes service account. The `raaga-vault-secrets` role
+namespace/name of its Kubernetes service account. The `artio-orchestra-vault-secrets` role
 needs read access only to the five paths referenced by `vault-secrets.yaml`;
 Master, Agent, and runtime roles should receive separate least-privilege
 policies. Configure private-registry pull authentication on cluster nodes or the
 service accounts without storing registry credentials in these values.
 
 Grant the Master identity `read` only on approved dynamic credential endpoints
-such as `database/creds/<role>`. Bind each `vault:<path>` reference through Raaga's
+such as `database/creds/<role>`. Bind each `vault:<path>` reference through Artio Orchestra's
 environment identity grants. Configure wrapper TTLs at or below the requested
-Raaga lease TTL. Runtime policy must permit response unwrap and the resulting
+Artio Orchestra lease TTL. Runtime policy must permit response unwrap and the resulting
 lease's renew/revoke operations; revocation belongs in the execution cleanup
 path. Kafka TLS and per-project/per-agent ACLs are mandatory because a wrapping
 handle is a short-lived bearer value until it is consumed.
@@ -51,6 +51,6 @@ StorageClass before deploying.
 Install with the shared charts after applying the Vault resources:
 
 ```bash
-helm upgrade --install raaga-master deploy/helm/master -f deploy/overlays/onprem/master-values.yaml
-helm upgrade --install raaga-agent deploy/helm/agent -f deploy/overlays/onprem/agent-values.yaml
+helm upgrade --install artio-orchestra-master deploy/helm/master -f deploy/overlays/onprem/master-values.yaml
+helm upgrade --install artio-orchestra-agent deploy/helm/agent -f deploy/overlays/onprem/agent-values.yaml
 ```

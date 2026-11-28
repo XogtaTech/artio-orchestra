@@ -3,7 +3,7 @@ import { cancelRun, cancelRunRequest, createCalendar, createEnvironment, createJ
 
 afterEach(() => vi.restoreAllMocks());
 
-describe("Raaga API client", () => {
+describe("Artio Orchestra API client", () => {
   it("sends audited project-scoped environment mutations", async () => {
     vi.spyOn(crypto, "randomUUID").mockReturnValue("00000000-0000-4000-8000-000000000001");
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
@@ -27,8 +27,8 @@ describe("Raaga API client", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/projects/finance/environments", expect.objectContaining({
       method: "POST",
       headers: expect.objectContaining({
-        "X-Raaga-Project-ID": "finance",
-        "X-Raaga-Operator-ID": "operator@example.com",
+        "X-Artio-Orchestra-Project-ID": "finance",
+        "X-Artio-Orchestra-Operator-ID": "operator@example.com",
         "X-Request-ID": "00000000-0000-4000-8000-000000000001",
       }),
       body: JSON.stringify(value),
@@ -57,7 +57,7 @@ describe("Raaga API client", () => {
       method: "POST",
       body: JSON.stringify(value),
       headers: expect.objectContaining({
-        "X-Raaga-Operator-ID": "operator@example.com",
+        "X-Artio-Orchestra-Operator-ID": "operator@example.com",
         "X-Request-ID": "00000000-0000-4000-8000-000000000004",
       }),
     }));
@@ -80,7 +80,7 @@ describe("Raaga API client", () => {
         method: "PUT",
         body: JSON.stringify({ capacity: 4 }),
         headers: expect.objectContaining({
-          "X-Raaga-Operator-ID": "operator@example.com",
+          "X-Artio-Orchestra-Operator-ID": "operator@example.com",
           "X-Request-ID": "00000000-0000-4000-8000-000000000005",
         }),
       }),
@@ -104,7 +104,7 @@ describe("Raaga API client", () => {
         method: "POST",
         body: JSON.stringify({ occurrence_id: "ledger-1" }),
         headers: expect.objectContaining({
-          "X-Raaga-Operator-ID": "operator@example.com",
+          "X-Artio-Orchestra-Operator-ID": "operator@example.com",
           "X-Request-ID": "00000000-0000-4000-8000-000000000006",
         }),
       }),
@@ -144,7 +144,7 @@ describe("Raaga API client", () => {
       method: "POST",
       body: JSON.stringify(value),
       headers: expect.objectContaining({
-        "X-Raaga-Operator-ID": "operator@example.com",
+        "X-Artio-Orchestra-Operator-ID": "operator@example.com",
         "X-Request-ID": "00000000-0000-4000-8000-000000000002",
       }),
     }));
@@ -199,7 +199,7 @@ describe("Raaga API client", () => {
         method: "POST",
         body: JSON.stringify(value),
         headers: expect.objectContaining({
-          "X-Raaga-Operator-ID": "operator@example.com",
+          "X-Artio-Orchestra-Operator-ID": "operator@example.com",
           "X-Request-ID": "00000000-0000-4000-8000-000000000003",
         }),
       }),
@@ -218,7 +218,7 @@ describe("Raaga API client", () => {
         method: "DELETE",
         body: undefined,
         headers: expect.objectContaining({
-          "X-Raaga-Operator-ID": "operator@example.com",
+          "X-Artio-Orchestra-Operator-ID": "operator@example.com",
           "X-Request-ID": "00000000-0000-4000-8000-000000000007",
         }),
       }),
@@ -239,7 +239,7 @@ describe("Raaga API client", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/projects/finance/jobs/daily-ledger?expected_version=4", expect.objectContaining({
       method: "PUT",
       body: JSON.stringify({ ...job, project_id: undefined, version: undefined, enabled: false }),
-      headers: expect.objectContaining({ "X-Raaga-Operator-ID": "operator@example.com" }),
+      headers: expect.objectContaining({ "X-Artio-Orchestra-Operator-ID": "operator@example.com" }),
     }));
   });
 
@@ -253,7 +253,7 @@ describe("Raaga API client", () => {
       method: "POST",
       body: undefined,
       headers: expect.objectContaining({
-        "X-Raaga-Operator-ID": "operator@example.com",
+        "X-Artio-Orchestra-Operator-ID": "operator@example.com",
         "X-Request-ID": "00000000-0000-4000-8000-000000000009",
       }),
     }));
@@ -269,7 +269,7 @@ describe("Raaga API client", () => {
       method: "DELETE",
       body: undefined,
       headers: expect.objectContaining({
-        "X-Raaga-Operator-ID": "operator@example.com",
+        "X-Artio-Orchestra-Operator-ID": "operator@example.com",
         "X-Request-ID": "00000000-0000-4000-8000-000000000010",
       }),
     }));
@@ -285,7 +285,7 @@ describe("Raaga API client", () => {
       method: "POST",
       body: JSON.stringify({ reason: "cost threshold exceeded" }),
       headers: expect.objectContaining({
-        "X-Raaga-Operator-ID": "operator@example.com",
+        "X-Artio-Orchestra-Operator-ID": "operator@example.com",
         "X-Request-ID": "00000000-0000-4000-8000-000000000011",
       }),
     }));
@@ -296,18 +296,18 @@ describe("production authentication", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } }),
     );
-    (globalThis as unknown as Record<string, unknown>).__RAAGA_API_TOKEN__ = "live-operator-token";
+    (globalThis as unknown as Record<string, unknown>).__ARTIO_ORCHESTRA_API_TOKEN__ = "live-operator-token";
     try {
       await loadDashboard("finance", "operator@example.com");
     } finally {
-      delete (globalThis as unknown as Record<string, unknown>).__RAAGA_API_TOKEN__;
+      delete (globalThis as unknown as Record<string, unknown>).__ARTIO_ORCHESTRA_API_TOKEN__;
     }
 
     const [path, options] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect((options.headers as Record<string, string>)["Authorization"]).toBe(
       "Bearer live-operator-token",
     );
-    expect((options.headers as Record<string, string>)["X-Raaga-Project-ID"]).toBe("finance");
+    expect((options.headers as Record<string, string>)["X-Artio-Orchestra-Project-ID"]).toBe("finance");
     expect(path).toContain("/projects/finance/calendars");
   });
 

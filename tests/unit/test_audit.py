@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from raaga_master.audit import SQLiteAuditStore
+from artio_orchestra_master.audit import SQLiteAuditStore
 
 
 def test_audit_records_survive_reopen_and_are_project_scoped(tmp_path) -> None:

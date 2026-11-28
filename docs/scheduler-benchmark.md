@@ -6,7 +6,7 @@ This is a reproducible local scheduler baseline, not a claim about end-to-end Ka
 
 ## Result
 
-A single Raaga scheduler cycle evaluated and dispatched 10,000 due jobs:
+A single Artio Orchestra scheduler cycle evaluated and dispatched 10,000 due jobs:
 
 | Measure | Result |
 |---|---:|
@@ -26,8 +26,8 @@ Environment: macOS 26.5.2 arm64, Python 3.9.6. The benchmark uses the production
 ## Reproduce
 
 ```bash
-cd raaga
-PYTHONPATH=libs/raaga_core/src:libs/raaga_calendar/src:master/src \
+cd artio-orchestra
+PYTHONPATH=libs/artio_orchestra_core/src:libs/artio_orchestra_calendar/src:master/src \
   python tools/benchmark_scheduler.py --jobs 10000
 ```
 

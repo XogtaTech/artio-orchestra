@@ -16,13 +16,13 @@ jobs:
       postgres:
         image: postgres:17-alpine
         env:
-          POSTGRES_DB: raaga_test
-          POSTGRES_USER: raaga
-          POSTGRES_PASSWORD: raaga-test
+          POSTGRES_DB: artio_orchestra_test
+          POSTGRES_USER: artio-orchestra
+          POSTGRES_PASSWORD: artio-orchestra-test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U raaga -d raaga_test"
+          --health-cmd "pg_isready -U artio-orchestra -d artio_orchestra_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -49,8 +49,8 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
-      RAAGA_TEST_POSTGRES_DSN: postgresql://raaga:raaga-test@127.0.0.1:5432/raaga_test
-      RAAGA_TEST_KAFKA_BOOTSTRAP: 127.0.0.1:9092
+      ARTIO_ORCHESTRA_TEST_POSTGRES_DSN: postgresql://artio-orchestra:artio-orchestra-test@127.0.0.1:5432/artio_orchestra_test
+      ARTIO_ORCHESTRA_TEST_KAFKA_BOOTSTRAP: 127.0.0.1:9092
     steps:
       - uses: actions/checkout@v4
         with:

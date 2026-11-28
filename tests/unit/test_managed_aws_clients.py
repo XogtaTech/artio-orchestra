@@ -4,7 +4,7 @@ from base64 import b64decode
 
 import pytest
 
-from raaga_agent import (
+from artio_orchestra_agent import (
     GlueManagedClient,
     LambdaManagedClient,
     RemoteStatus,
@@ -82,7 +82,7 @@ def test_lambda_client_retries_throttled_invocations() -> None:
     client = LambdaManagedClient(
         service,
         retry=lambda op: __import__(
-            "raaga_agent.provider_retry", fromlist=["call_with_retries"]
+            "artio_orchestra_agent.provider_retry", fromlist=["call_with_retries"]
         ).call_with_retries(op, sleeper=sleeps.append, jitter=lambda: 0.0),
     )
 
@@ -98,12 +98,12 @@ def test_glue_reconciliation_scans_paginated_run_history() -> None:
             self.pages = [
                 {
                     "JobRuns": [
-                        {"Id": "run-old", "Arguments": {"--raaga-request-id": "other"}}
+                        {"Id": "run-old", "Arguments": {"--artio-orchestra-request-id": "other"}}
                     ]
                 },
                 {
                     "JobRuns": [
-                        {"Id": "run-new", "Arguments": {"--raaga-request-id": "req-1"}}
+                        {"Id": "run-new", "Arguments": {"--artio-orchestra-request-id": "req-1"}}
                     ]
                 },
             ]
@@ -126,7 +126,7 @@ def test_glue_reconciliation_scans_paginated_run_history() -> None:
 
 
 def test_lambda_result_survives_agent_restart_through_durable_store(tmp_path) -> None:
-    from raaga_agent.managed_results import SQLiteManagedResultStore
+    from artio_orchestra_agent.managed_results import SQLiteManagedResultStore
 
     database = tmp_path / "agent.db"
     service = FakeLambdaClient()
@@ -147,7 +147,7 @@ def test_lambda_result_survives_agent_restart_through_durable_store(tmp_path) ->
     reopened.close()
 
 
-def test_lambda_client_forwards_raaga_request_id_in_client_context() -> None:
+def test_lambda_client_forwards_artio_orchestra_request_id_in_client_context() -> None:
     service = FakeLambdaClient()
     LambdaManagedClient(service).submit(
         {"function_name": "ledger"},
@@ -157,7 +157,7 @@ def test_lambda_client_forwards_raaga_request_id_in_client_context() -> None:
     )
 
     assert json.loads(b64decode(service.invocations[0]["ClientContext"])) == {
-        "custom": {"raaga_request_id": "message-1"}
+        "custom": {"artio_orchestra_request_id": "message-1"}
     }
 
 
@@ -244,10 +244,10 @@ def test_glue_client_passes_managed_governance_descriptor() -> None:
     GlueManagedClient(service).submit(
         {"job_name": "ledger"},
         "irsa:glue-runner",
-        json.dumps({"raaga_governance_evidence": descriptor}).encode("utf-8"),
+        json.dumps({"artio_orchestra_governance_evidence": descriptor}).encode("utf-8"),
     )
 
-    encoded = service.started[0]["Arguments"]["--raaga-governance-handoff"]
+    encoded = service.started[0]["Arguments"]["--artio-orchestra-governance-handoff"]
     assert json.loads(encoded) == descriptor
 
 
@@ -261,7 +261,7 @@ def test_glue_client_reconciles_request_id_before_starting_another_run() -> None
 
     assert first == second
     assert len(service.started) == 1
-    assert service.started[0]["Arguments"]["--raaga-request-id"] == "message-1"
+    assert service.started[0]["Arguments"]["--artio-orchestra-request-id"] == "message-1"
 
 
 def test_glue_client_reserves_request_id_argument() -> None:
@@ -269,7 +269,7 @@ def test_glue_client_reserves_request_id_argument() -> None:
 
     with pytest.raises(ValueError, match="reserves"):
         client.submit(
-            {"job_name": "ledger", "arguments": '{"--raaga-request-id":"spoof"}'},
+            {"job_name": "ledger", "arguments": '{"--artio-orchestra-request-id":"spoof"}'},
             "irsa:glue-runner",
             b"opaque",
             request_id="message-1",

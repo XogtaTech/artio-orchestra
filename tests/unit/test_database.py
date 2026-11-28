@@ -2,22 +2,22 @@ import sqlite3
 
 import pytest
 
-from raaga_master.database import (
+from artio_orchestra_master.database import (
     SQLiteMigration,
     SQLiteSchemaError,
     configure_sqlite,
     migrate_sqlite,
     require_columns,
 )
-from raaga_master.audit import SQLiteAuditStore
-from raaga_master.actions import SQLiteActionExecutionStore
-from raaga_master.calendar_store import SQLiteCalendarStore
-from raaga_master.registry import EnvironmentRegistry
-from raaga_master.notifications import SQLiteNotificationOutbox
-from raaga_master.run_requests import SQLiteRunRequestStore
-from raaga_master.schedule_store import SQLiteScheduleStore
-from raaga_master.scheduler_loop import SQLiteDispatchLedger
-from raaga_master.state_store import SQLiteSchedulerStateStore
+from artio_orchestra_master.audit import SQLiteAuditStore
+from artio_orchestra_master.actions import SQLiteActionExecutionStore
+from artio_orchestra_master.calendar_store import SQLiteCalendarStore
+from artio_orchestra_master.registry import EnvironmentRegistry
+from artio_orchestra_master.notifications import SQLiteNotificationOutbox
+from artio_orchestra_master.run_requests import SQLiteRunRequestStore
+from artio_orchestra_master.schedule_store import SQLiteScheduleStore
+from artio_orchestra_master.scheduler_loop import SQLiteDispatchLedger
+from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
 
 
 def test_component_migrations_are_ordered_atomic_and_idempotent() -> None:
@@ -32,7 +32,7 @@ def test_component_migrations_are_ordered_atomic_and_idempotent() -> None:
     columns = connection.execute("PRAGMA table_info(jobs)").fetchall()
     assert [row[1] for row in columns] == ["job_id", "enabled"]
     assert connection.execute(
-        "SELECT version FROM raaga_schema_versions WHERE component = 'registry'"
+        "SELECT version FROM artio_orchestra_schema_versions WHERE component = 'registry'"
     ).fetchone()[0] == 2
 
 
@@ -47,13 +47,13 @@ def test_schema_validation_rolls_back_version_record() -> None:
             (SQLiteMigration(1, require_columns({"jobs": ("job_id", "enabled")})),),
         )
 
-    assert connection.execute("SELECT * FROM raaga_schema_versions").fetchall() == []
+    assert connection.execute("SELECT * FROM artio_orchestra_schema_versions").fetchall() == []
 
 
 def test_newer_database_and_invalid_migration_sequences_are_rejected() -> None:
     connection = sqlite3.connect(":memory:")
     migrate_sqlite(connection, "registry", (SQLiteMigration(1, lambda _: None),))
-    connection.execute("UPDATE raaga_schema_versions SET version = 2")
+    connection.execute("UPDATE artio_orchestra_schema_versions SET version = 2")
     connection.commit()
 
     with pytest.raises(SQLiteSchemaError, match="newer"):
@@ -76,7 +76,7 @@ def test_all_master_stores_register_versions_in_shared_database(tmp_path) -> Non
 
     connection = sqlite3.connect(str(database))
     versions = dict(connection.execute(
-        "SELECT component, version FROM raaga_schema_versions ORDER BY component"
+        "SELECT component, version FROM artio_orchestra_schema_versions ORDER BY component"
     ).fetchall())
     assert versions == {
         "audit": 1,

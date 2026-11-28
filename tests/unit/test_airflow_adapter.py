@@ -4,8 +4,8 @@ from uuid import uuid4
 
 import pytest
 
-from raaga_agent import AirflowTaskAdapter, GenericDagInterpreter
-from raaga_core import (
+from artio_orchestra_agent import AirflowTaskAdapter, GenericDagInterpreter
+from artio_orchestra_core import (
     DependencyCondition,
     Envelope,
     ExecutionMode,
@@ -98,8 +98,8 @@ def test_local_plan_maps_to_kubernetes_pod_operator_spec() -> None:
     assert task.operator_kwargs["cmds"] == ["python", "-m", "ledger"]
     assert task.operator_kwargs["arguments"] == ["--date", "2026-07-28"]
     assert task.operator_kwargs["env_vars"]["MODE"] == "prod"
-    assert task.operator_kwargs["env_vars"]["RAAGA_EXTRA_ATTRIBUTES_BASE64"] == "AP97ImRhdGUiOiIyMDI2LTA3LTI4In0="
-    assert task.operator_kwargs["env_vars"]["RAAGA_RUNTIME_IDENTITY_REF"] == "irsa:ledger-runner"
+    assert task.operator_kwargs["env_vars"]["ARTIO_ORCHESTRA_EXTRA_ATTRIBUTES_BASE64"] == "AP97ImRhdGUiOiIyMDI2LTA3LTI4In0="
+    assert task.operator_kwargs["env_vars"]["ARTIO_ORCHESTRA_RUNTIME_IDENTITY_REF"] == "irsa:ledger-runner"
     assert task.operator_kwargs["container_resources"]["requests"] == {
         "cpu": "1",
         "memory": "2Gi",
@@ -124,7 +124,7 @@ def test_local_artifact_is_passed_to_runtime_container() -> None:
     task = AirflowTaskAdapter().build(plan)
 
     assert task.operator_kwargs["cmds"] == []
-    assert task.operator_kwargs["env_vars"]["RAAGA_ARTIFACT_REF"] == "https://artifacts.example/ledger.jar"
+    assert task.operator_kwargs["env_vars"]["ARTIO_ORCHESTRA_ARTIFACT_REF"] == "https://artifacts.example/ledger.jar"
     assert "artifact_ref" not in task.operator_kwargs
 
 
@@ -139,10 +139,10 @@ def test_python_artifact_uses_runtime_image_entrypoint() -> None:
     task = AirflowTaskAdapter().build(plan)
 
     assert task.operator_kwargs["cmds"] == []
-    assert task.operator_kwargs["env_vars"]["RAAGA_ARTIFACT_REF"] == (
+    assert task.operator_kwargs["env_vars"]["ARTIO_ORCHESTRA_ARTIFACT_REF"] == (
         "https://artifacts.example/ledger.py"
     )
-    assert task.operator_kwargs["env_vars"]["RAAGA_PYTHON_ENTRYPOINT"] == "jobs/ledger.py"
+    assert task.operator_kwargs["env_vars"]["ARTIO_ORCHESTRA_PYTHON_ENTRYPOINT"] == "jobs/ledger.py"
 
 
 def test_sql_plan_uses_runtime_image_entrypoint() -> None:
@@ -152,17 +152,17 @@ def test_sql_plan_uses_runtime_image_entrypoint() -> None:
         command=(),
         entrypoint="jobs/ledger.sql",
         artifact_ref="file:///artifacts/ledger.sql",
-        environment={"RAAGA_CONNECTION_REF": "secret://raaga-db/connection"},
+        environment={"ARTIO_ORCHESTRA_CONNECTION_REF": "secret://artio-orchestra-db/connection"},
     )
 
     task = AirflowTaskAdapter().build(plan)
 
     assert task.operator_kwargs["cmds"] == []
-    assert task.operator_kwargs["env_vars"]["RAAGA_SQL_ENTRYPOINT"] == (
+    assert task.operator_kwargs["env_vars"]["ARTIO_ORCHESTRA_SQL_ENTRYPOINT"] == (
         "jobs/ledger.sql"
     )
-    assert task.operator_kwargs["env_vars"]["RAAGA_CONNECTION_REF"] == (
-        "secret://raaga-db/connection"
+    assert task.operator_kwargs["env_vars"]["ARTIO_ORCHESTRA_CONNECTION_REF"] == (
+        "secret://artio-orchestra-db/connection"
     )
 
 
@@ -173,16 +173,16 @@ def test_spark_plan_uses_runtime_image_entrypoint() -> None:
         command=(),
         entrypoint=None,
         artifact_ref="s3a://artifacts/jobs/ledger.py",
-        environment={"RAAGA_SPARK_IMAGE": "registry.example/spark-ledger:latest"},
+        environment={"ARTIO_ORCHESTRA_SPARK_IMAGE": "registry.example/spark-ledger:latest"},
     )
 
     task = AirflowTaskAdapter().build(plan)
 
     assert task.operator_kwargs["cmds"] == []
-    assert task.operator_kwargs["env_vars"]["RAAGA_SPARK_APPLICATION"] == (
+    assert task.operator_kwargs["env_vars"]["ARTIO_ORCHESTRA_SPARK_APPLICATION"] == (
         "s3a://artifacts/jobs/ledger.py"
     )
-    assert task.operator_kwargs["env_vars"]["RAAGA_SPARK_IMAGE"] == (
+    assert task.operator_kwargs["env_vars"]["ARTIO_ORCHESTRA_SPARK_IMAGE"] == (
         "registry.example/spark-ledger:latest"
     )
 

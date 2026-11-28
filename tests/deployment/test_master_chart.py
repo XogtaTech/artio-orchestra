@@ -32,16 +32,16 @@ def test_master_airflow_uses_external_tls_postgres() -> None:
 def test_outcome_consumer_is_executable_hardened_and_secret_backed() -> None:
     deployment = read("templates/outcome-consumer.yaml")
 
-    assert 'args: ["python", "-m", "raaga_master", "outcome-consumer"]' in deployment
+    assert 'args: ["python", "-m", "artio_orchestra_master", "outcome-consumer"]' in deployment
     assert "automountServiceAccountToken: false" in deployment
     assert "runAsNonRoot: true" in deployment
     assert "allowPrivilegeEscalation: false" in deployment
     assert 'drop: ["ALL"]' in deployment
     assert "readOnlyRootFilesystem: true" in deployment
-    assert "mountPath: /var/run/raaga/kafka" in deployment
-    assert "RAAGA_STATE_DATABASE" in deployment
-    assert "RAAGA_REGISTRY_POSTGRES_DSN" in deployment
-    assert "mountPath: /var/lib/raaga" in deployment
+    assert "mountPath: /var/run/artio-orchestra/kafka" in deployment
+    assert "ARTIO_ORCHESTRA_STATE_DATABASE" in deployment
+    assert "ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN" in deployment
+    assert "mountPath: /var/lib/artio-orchestra" in deployment
     assert "secretRef:" in deployment
     for forbidden in ("sasl.password", "private-key", "password:"):
         assert forbidden not in deployment.lower()
@@ -89,16 +89,16 @@ def test_control_pod_runs_api_and_scheduler_on_shared_state() -> None:
     assert "kind: PersistentVolumeClaim" in deployment
     assert 'accessModes: ["ReadWriteOnce"]' in deployment
     assert "type: Recreate" in deployment
-    assert "raaga_master.api:app" in deployment
-    assert 'args: ["python", "-m", "raaga_master", "scheduler"]' in deployment
-    assert "RAAGA_REGISTRY_DATABASE" in deployment
-    assert "RAAGA_STATE_DATABASE" in deployment
-    assert "RAAGA_SCHEDULER_MAX_CATCHUP_DISPATCHES" in deployment
-    assert "RAAGA_SCHEDULER_MAX_CATCHUP_MINUTES" in deployment
-    assert "RAAGA_SCHEDULER_LEADER_LEASE_SECONDS" in deployment
-    assert "RAAGA_SCHEDULER_LEADER_ID" in deployment
+    assert "artio_orchestra_master.api:app" in deployment
+    assert 'args: ["python", "-m", "artio_orchestra_master", "scheduler"]' in deployment
+    assert "ARTIO_ORCHESTRA_REGISTRY_DATABASE" in deployment
+    assert "ARTIO_ORCHESTRA_STATE_DATABASE" in deployment
+    assert "ARTIO_ORCHESTRA_SCHEDULER_MAX_CATCHUP_DISPATCHES" in deployment
+    assert "ARTIO_ORCHESTRA_SCHEDULER_MAX_CATCHUP_MINUTES" in deployment
+    assert "ARTIO_ORCHESTRA_SCHEDULER_LEADER_LEASE_SECONDS" in deployment
+    assert "ARTIO_ORCHESTRA_SCHEDULER_LEADER_ID" in deployment
     assert "fieldPath: metadata.name" in deployment
-    assert "mountPath: /var/lib/raaga" in deployment
+    assert "mountPath: /var/lib/artio-orchestra" in deployment
     assert "automountServiceAccountToken: false" in deployment
     assert deployment.count("readOnlyRootFilesystem: true") == 4
     assert deployment.count('drop: ["ALL"]') == 4
@@ -112,9 +112,9 @@ def test_master_registry_can_use_secret_backed_postgres() -> None:
     schema = json.loads(read("values.schema.json"))
 
     assert "registry:\n    postgres:" in values
-    assert "RAAGA_REGISTRY_POSTGRES_DSN" in deployment
-    assert deployment.count("RAAGA_MASTER_STORAGE_BACKEND") == 3
-    assert "RAAGA_MASTER_STORAGE_BACKEND" in outcome
+    assert "ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN" in deployment
+    assert deployment.count("ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND") == 3
+    assert "ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND" in outcome
     assert "master.registry.postgres.secretName" in deployment
     assert "registry" in schema["properties"]["master"]["required"]
     assert schema["properties"]["master"]["properties"]["registry"]["properties"]["postgres"]["properties"]["enabled"]["type"] == "boolean"
@@ -130,10 +130,10 @@ def test_master_api_defaults_to_rotating_jwks_authentication() -> None:
     schema = json.loads(read("values.schema.json"))
 
     assert "auth:\n    mode: jwks" in values
-    assert "RAAGA_AUTH_MODE" in deployment
-    assert "RAAGA_OIDC_JWKS_URL" in deployment
-    assert "RAAGA_OIDC_JWKS_CACHE_SECONDS" in deployment
-    assert "RAAGA_OIDC_HMAC_SECRET" in deployment
+    assert "ARTIO_ORCHESTRA_AUTH_MODE" in deployment
+    assert "ARTIO_ORCHESTRA_OIDC_JWKS_URL" in deployment
+    assert "ARTIO_ORCHESTRA_OIDC_JWKS_CACHE_SECONDS" in deployment
+    assert "ARTIO_ORCHESTRA_OIDC_HMAC_SECRET" in deployment
     auth = schema["properties"]["master"]["properties"]["auth"]
     assert auth["properties"]["mode"]["enum"] == ["header", "jwt", "jwks"]
     assert auth["properties"]["jwksCacheSeconds"]["minimum"] == 1
@@ -146,11 +146,11 @@ def test_master_containers_have_dependency_aware_health_probes() -> None:
 
     assert "path: /health/ready" in control
     assert control.count("path: /health/live") == 2
-    assert control.count("raaga_core.health") == 4
-    assert outcome.count("raaga_core.health") == 2
-    assert "RAAGA_CONSUMER_RETRY_MAX_ATTEMPTS" in outcome
-    assert "RAAGA_CONSUMER_RETRY_BASE_SECONDS" in outcome
-    assert "RAAGA_CONSUMER_RETRY_MAX_SECONDS" in outcome
+    assert control.count("artio_orchestra_core.health") == 4
+    assert outcome.count("artio_orchestra_core.health") == 2
+    assert "ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_ATTEMPTS" in outcome
+    assert "ARTIO_ORCHESTRA_CONSUMER_RETRY_BASE_SECONDS" in outcome
+    assert "ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_SECONDS" in outcome
     assert "health" in schema["properties"]["master"]["required"]
     assert schema["properties"]["master"]["properties"]["health"]["properties"][
         "workerMaxAgeSeconds"
@@ -165,7 +165,7 @@ def test_master_automates_verified_state_backups() -> None:
 
     assert "backup:\n    enabled: true" in values
     assert "name: state-backup" in deployment
-    assert "python -m raaga_master.recovery backup" in deployment
+    assert "python -m artio_orchestra_master.recovery backup" in deployment
     assert "--retention-days" in deployment
     assert "name: backups" in deployment
     assert "kind: PersistentVolumeClaim" in storage
@@ -179,7 +179,7 @@ def test_master_network_policy_denies_ingress_and_requires_explicit_egress() -> 
     values = read("values.yaml")
     schema = json.loads(read("values.schema.json"))
 
-    assert "name: {{ include \"raaga-master.name\" . }}-deny-ingress" in policy
+    assert "name: {{ include \"artio-orchestra-master.name\" . }}-deny-ingress" in policy
     assert "ingress: []" in policy
     assert "app.kubernetes.io/component: control" in policy
     assert "port: {{ .Values.master.api.port }}" in policy
@@ -195,12 +195,12 @@ def test_control_pod_delivers_notifications_from_secret_backed_channels() -> Non
     deployment = read("templates/control-plane.yaml")
     schema = json.loads(read("values.schema.json"))
 
-    assert 'args: ["python", "-m", "raaga_master", "notification-delivery"]' in deployment
-    assert "RAAGA_NOTIFICATION_WEBHOOKS" in deployment
+    assert 'args: ["python", "-m", "artio_orchestra_master", "notification-delivery"]' in deployment
+    assert "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS" in deployment
     assert "secretKeyRef:" in deployment
-    assert "RAAGA_NOTIFICATION_RETRY_SECONDS" in deployment
-    assert "RAAGA_NOTIFICATION_LEASE_SECONDS" in deployment
-    assert "RAAGA_NOTIFICATION_BATCH_SIZE" in deployment
-    assert deployment.count("mountPath: /var/lib/raaga\n") == 4
+    assert "ARTIO_ORCHESTRA_NOTIFICATION_RETRY_SECONDS" in deployment
+    assert "ARTIO_ORCHESTRA_NOTIFICATION_LEASE_SECONDS" in deployment
+    assert "ARTIO_ORCHESTRA_NOTIFICATION_BATCH_SIZE" in deployment
+    assert deployment.count("mountPath: /var/lib/artio-orchestra\n") == 4
     assert "notifications" in schema["properties"]["master"]["required"]
     assert schema["properties"]["master"]["properties"]["notifications"]["properties"]["batchSize"]["minimum"] == 1

@@ -9,7 +9,7 @@ from urllib.request import urlopen
 
 import psycopg
 
-from raaga_secrets import MountedSecretStore
+from artio_orchestra_secrets import MountedSecretStore
 
 
 class ConfigurationError(ValueError):
@@ -18,24 +18,24 @@ class ConfigurationError(ValueError):
 
 def resolve_sql(entrypoint: str, artifact_ref: str, work_dir: Path) -> Path:
     if not entrypoint:
-        raise ConfigurationError("RAAGA_SQL_ENTRYPOINT is required")
+        raise ConfigurationError("ARTIO_ORCHESTRA_SQL_ENTRYPOINT is required")
     if not artifact_ref:
         path = Path(entrypoint)
         if not path.is_file():
-            raise ConfigurationError("RAAGA_SQL_ENTRYPOINT must be a file")
+            raise ConfigurationError("ARTIO_ORCHESTRA_SQL_ENTRYPOINT must be a file")
         return path
 
     relative = Path(entrypoint)
     if relative.is_absolute() or ".." in relative.parts:
         raise ConfigurationError(
-            "artifact-backed RAAGA_SQL_ENTRYPOINT must remain under /work"
+            "artifact-backed ARTIO_ORCHESTRA_SQL_ENTRYPOINT must remain under /work"
         )
     destination = (work_dir / relative).resolve()
     try:
         destination.relative_to(work_dir.resolve())
     except ValueError as error:
         raise ConfigurationError(
-            "artifact-backed RAAGA_SQL_ENTRYPOINT must remain under /work"
+            "artifact-backed ARTIO_ORCHESTRA_SQL_ENTRYPOINT must remain under /work"
         ) from error
     destination.parent.mkdir(parents=True, exist_ok=True)
 
@@ -48,14 +48,14 @@ def resolve_sql(entrypoint: str, artifact_ref: str, work_dir: Path) -> Path:
     elif not parsed.scheme:
         shutil.copyfile(artifact_ref, destination)
     else:
-        raise ConfigurationError("unsupported RAAGA_ARTIFACT_REF")
+        raise ConfigurationError("unsupported ARTIO_ORCHESTRA_ARTIFACT_REF")
     return destination
 
 
 def execute(sql_path: Path, connection_ref: str, parameters: Sequence[str]) -> dict:
     if not connection_ref:
-        raise ConfigurationError("RAAGA_CONNECTION_REF is required")
-    secrets_root = Path(environ.get("RAAGA_SECRETS_ROOT", "/var/run/secrets/raaga"))
+        raise ConfigurationError("ARTIO_ORCHESTRA_CONNECTION_REF is required")
+    secrets_root = Path(environ.get("ARTIO_ORCHESTRA_SECRETS_ROOT", "/var/run/secrets/artio-orchestra"))
     connection_value = MountedSecretStore(secrets_root).get(connection_ref)
     sql = sql_path.read_text(encoding="utf-8")
     if not sql.strip():
@@ -87,13 +87,13 @@ def _consume_rows(cursor: Any) -> int:
 def main(arguments: Sequence[str]) -> int:
     try:
         sql_path = resolve_sql(
-            environ.get("RAAGA_SQL_ENTRYPOINT", ""),
-            environ.get("RAAGA_ARTIFACT_REF", ""),
-            Path(environ.get("RAAGA_WORK_DIR", "/work")),
+            environ.get("ARTIO_ORCHESTRA_SQL_ENTRYPOINT", ""),
+            environ.get("ARTIO_ORCHESTRA_ARTIFACT_REF", ""),
+            Path(environ.get("ARTIO_ORCHESTRA_WORK_DIR", "/work")),
         )
         summary = execute(
             sql_path,
-            environ.get("RAAGA_CONNECTION_REF", ""),
+            environ.get("ARTIO_ORCHESTRA_CONNECTION_REF", ""),
             arguments,
         )
     except (ConfigurationError, FileNotFoundError, UnicodeDecodeError) as error:

@@ -1,8 +1,8 @@
 # Retention and Recovery Policy
 
-Raaga retention is bounded, process-owned, and observable. Purges run in batches and use timezone-aware cutoffs. A purge never removes active work, pending delivery, claimed delivery, or a live scheduler projection.
+Artio Orchestra retention is bounded, process-owned, and observable. Purges run in batches and use timezone-aware cutoffs. A purge never removes active work, pending delivery, claimed delivery, or a live scheduler projection.
 
-Raaga uses two retention tiers:
+Artio Orchestra uses two retention tiers:
 
 - **Hot operational projection**: scheduler runs, queues, notifications, and audit records use bounded retention.
 - **Cold governance evidence**: artifacts, evidence events, and OpenLineage events are append-only and are never passed to `MasterRetentionCoordinator`.
@@ -19,7 +19,7 @@ The scheduled cleanup loops cover these domains:
 - Sent notification outbox rows.
 - Operator audit records.
 
-`RAAGA_RETENTION_DAYS` controls the default age, `RAAGA_RETENTION_PURGE_INTERVAL_SECONDS` controls the cleanup interval, and `RAAGA_RETENTION_BATCH_SIZE` bounds each store operation. Defaults are 30 days, one hour, and 1000 rows.
+`ARTIO_ORCHESTRA_RETENTION_DAYS` controls the default age, `ARTIO_ORCHESTRA_RETENTION_PURGE_INTERVAL_SECONDS` controls the cleanup interval, and `ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE` bounds each store operation. Defaults are 30 days, one hour, and 1000 rows.
 
 ## Live Projections
 
@@ -38,9 +38,9 @@ These projections are compact current state rather than append-only history. His
 Operators must take a SQLite online backup before changing retention settings or performing an exceptional purge. The backup is the immutable archive snapshot for the retention window:
 
 ```sh
-python -m raaga_master.recovery backup \
-	--database "$RAAGA_STATE_DATABASE" \
-	--directory "$RAAGA_ARCHIVE_DIRECTORY" \
+python -m artio_orchestra_master.recovery backup \
+	--database "$ARTIO_ORCHESTRA_STATE_DATABASE" \
+	--directory "$ARTIO_ORCHESTRA_ARCHIVE_DIRECTORY" \
 	--retention-days 30
 ```
 
@@ -70,9 +70,9 @@ The archive is a cold evidence tier, not an operational backup. Database backup 
 Restore into a new database path and verify integrity before promotion:
 
 ```sh
-python -m raaga_master.recovery restore \
-	--backup "$RAAGA_ARCHIVE_PATH" \
-	--destination "$RAAGA_RESTORE_DATABASE"
+python -m artio_orchestra_master.recovery restore \
+	--backup "$ARTIO_ORCHESTRA_ARCHIVE_PATH" \
+	--destination "$ARTIO_ORCHESTRA_RESTORE_DATABASE"
 ```
 
 A restore drill must verify scheduler run lookup, pending dispatch and notification delivery, active resource capacity, audit listing, child health projection, and Agent execution-journal recovery. Promotion requires stopping writers, replacing the active database atomically, and restarting the owning process so its readiness checks re-open the restored state.

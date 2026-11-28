@@ -7,13 +7,13 @@ chain. It talks to Children only over Kafka.
 Subpackages: `api`, `scheduler`, `dispatcher`, `registry`, `outcome_consumer`,
 `airflow`.
 
-Refs: raaga-kubernetes-deployment § Topology.
+Refs: artio-orchestra-kubernetes-deployment § Topology.
 
 ## SQLite schema lifecycle
 
 The local/reference control plane records independent schema versions for the
 registry, schedules, dispatch ledger, scheduler state, run requests, and audit
-components in `raaga_schema_versions`. Business calendars use the same lifecycle. Component
+components in `artio_orchestra_schema_versions`. Business calendars use the same lifecycle. Component
 migrations run under `BEGIN IMMEDIATE`, are
 ordered and transactional, and are safe to rerun when several stores share the
 same database file. Startup rejects missing required columns and database
@@ -25,13 +25,13 @@ edit an already released migration.
 
 ## Master storage selection
 
-`RAAGA_STATE_DATABASE` is the authoritative SQLite path for process-owned
-Master stores. The default `RAAGA_MASTER_STORAGE_BACKEND=sqlite` keeps the
+`ARTIO_ORCHESTRA_STATE_DATABASE` is the authoritative SQLite path for process-owned
+Master stores. The default `ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND=sqlite` keeps the
 registry and process-owned stores together. The compatibility mode
-`RAAGA_MASTER_STORAGE_BACKEND=split` plus `RAAGA_REGISTRY_POSTGRES_DSN` places
+`ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND=split` plus `ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN` places
 only the environment/job registry in PostgreSQL; schedules, state, outboxes,
 actions, audit, calendars, notifications, run requests, and heartbeats remain
-on the state database. `RAAGA_MASTER_STORAGE_BACKEND=postgres` places every
+on the state database. `ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND=postgres` places every
 Master-owned store, including scheduler leadership and consumer retry state, in
 PostgreSQL. Existing SQLite installations must complete the verified transfer
 runbook before selecting it.
@@ -39,17 +39,17 @@ runbook before selecting it.
 The idempotent schema catalog can be applied before store cutover with:
 
 ```python
-from raaga_master import migrate_postgres
+from artio_orchestra_master import migrate_postgres
 
-migrate_postgres("postgresql://user:password@postgres.example/raaga")
+migrate_postgres("postgresql://user:password@postgres.example/artio-orchestra")
 ```
 
 It creates the registry, schedule, scheduler state, ledger, outbox, action,
 audit, calendar, notification, run-request, heartbeat, retention, and leader
-lease tables and records component versions in `raaga_schema_versions`. All
+lease tables and records component versions in `artio_orchestra_schema_versions`. All
 process-owned stores have PostgreSQL adapters. Use the
 [SQLite to PostgreSQL transfer runbook](../docs/sqlite-to-postgres.md) before
-selecting `RAAGA_MASTER_STORAGE_BACKEND=postgres` for existing state.
+selecting `ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND=postgres` for existing state.
 
 ## Business calendars
 
@@ -108,11 +108,11 @@ deterministic, transport-neutral outbox record with its channel, subject, and
 message. Outcome redelivery cannot duplicate the record; a separate delivery
 worker owns external transport and delivery-status updates.
 
-Run that worker as `python -m raaga_master notification-delivery`. It reads the
-shared `RAAGA_STATE_DATABASE` and resolves action-authored channel names through
-the deployment-owned `RAAGA_NOTIFICATION_WEBHOOKS` JSON object. Poll interval,
+Run that worker as `python -m artio_orchestra_master notification-delivery`. It reads the
+shared `ARTIO_ORCHESTRA_STATE_DATABASE` and resolves action-authored channel names through
+the deployment-owned `ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS` JSON object. Poll interval,
 retry delay, lease duration, batch size, and HTTP timeout are configurable with
-the `RAAGA_NOTIFICATION_*` environment variables defined by
+the `ARTIO_ORCHESTRA_NOTIFICATION_*` environment variables defined by
 `NotificationDeliverySettings`.
 
 Workers atomically lease records before network I/O, recover expired claims,

@@ -28,6 +28,6 @@ CSI driver and a `gp3` StorageClass before deploying.
 Install with the shared charts after applying the Secrets Manager resources:
 
 ```bash
-helm upgrade --install raaga-master deploy/helm/master -f deploy/overlays/eks/master-values.yaml
-helm upgrade --install raaga-agent deploy/helm/agent -f deploy/overlays/eks/agent-values.yaml
+helm upgrade --install artio-orchestra-master deploy/helm/master -f deploy/overlays/eks/master-values.yaml
+helm upgrade --install artio-orchestra-agent deploy/helm/agent -f deploy/overlays/eks/agent-values.yaml
 ```

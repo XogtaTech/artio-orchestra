@@ -4,7 +4,7 @@ from typing import Dict, Iterable, List
 
 import pytest
 
-from raaga_storage import (
+from artio_orchestra_storage import (
     AzureBlobStorageBackend,
     GCSStorageBackend,
     S3StorageBackend,

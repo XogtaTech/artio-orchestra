@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from raaga_identity import (
+from artio_orchestra_identity import (
     IdentityRequest,
     VaultCredentialResolver,
     VaultIdentityProvider,

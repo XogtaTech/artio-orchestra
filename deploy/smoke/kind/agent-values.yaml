@@ -12,7 +12,7 @@ agent:
   targetEnvironments:
     - finance-k8s
   image:
-    repository: raaga-agent
+    repository: artio-orchestra-agent
     tag: smoke
     pullPolicy: Never
   state:
@@ -27,8 +27,8 @@ agent:
       memory: 768Mi
 
 kafka:
-  bootstrapServers: raaga-kafka-bootstrap.raaga-smoke.svc:9093
-  secretName: raaga-agent-kafka
+  bootstrapServers: artio-orchestra-kafka-bootstrap.artio-orchestra-smoke.svc:9093
+  secretName: artio-orchestra-agent-kafka
 
 airflow:
   enabled: false

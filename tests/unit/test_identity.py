@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from raaga_identity import IdentityRequest, workload_identity_broker
+from artio_orchestra_identity import IdentityRequest, workload_identity_broker
 
 
 NOW = datetime(2026, 7, 28, 16, 0, tzinfo=timezone.utc)

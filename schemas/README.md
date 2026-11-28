@@ -7,7 +7,7 @@ including work dispatch, outcomes, and Child Airflow heartbeats.
 
 ## What to build here
 - Avro **or** Protobuf definitions for every message on the Kafka bus.
-- A single generated-types artifact published to `libs/raaga_core` (Python) and
+- A single generated-types artifact published to `libs/artio_orchestra_core` (Python) and
   `ui/` (TypeScript) so both bind to identical fields.
 - CI check: schema compile + backward/forward compatibility gate (see `registry/`).
 
@@ -22,4 +22,4 @@ through a breaking schema change.
   **typed standard field** here — never buried in `extra_attributes`.
 - `extra_attributes` is ONE opaque JSON string/bytes field inside the schema.
 
-Refs: raaga-message-contract, raaga-scheduling-model, raaga-runtime-launch.
+Refs: artio-orchestra-message-contract, artio-orchestra-scheduling-model, artio-orchestra-runtime-launch.

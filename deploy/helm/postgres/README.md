@@ -1,6 +1,6 @@
 # deploy/helm/postgres — portable PostgreSQL
 
-This chart provisions a single-writer PostgreSQL 17 instance for Raaga control
+This chart provisions a single-writer PostgreSQL 17 instance for Artio Orchestra control
 plane state or isolated Airflow metadata. Managed-per-cloud alternatives
 (RDS/Cloud SQL/Azure Database) remain overlay-owned; this chart is the portable
 installation path. PostgreSQL is persistence only, never the Master/Child

@@ -1,5 +1,5 @@
 {
-  "$comment": "Example EKS IRSA trust policy. Replace REGION, ACCOUNT_ID, OIDC_PROVIDER_ID, NAMESPACE, and SERVICE_ACCOUNT with the installation's values. The sub condition must match the namespace/service account the Raaga agent runs as; the Raaga-side identity reference is irsa:<this role's friendly name>.",
+  "$comment": "Example EKS IRSA trust policy. Replace REGION, ACCOUNT_ID, OIDC_PROVIDER_ID, NAMESPACE, and SERVICE_ACCOUNT with the installation's values. The sub condition must match the namespace/service account the Artio Orchestra agent runs as; the Artio Orchestra-side identity reference is irsa:<this role's friendly name>.",
   "Version": "2012-10-17",
   "Statement": [
     {

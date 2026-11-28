@@ -6,7 +6,7 @@ kind: KafkaUser
 metadata:
   name: {{ $project.agentId }}
   labels:
-    strimzi.io/cluster: {{ include "raaga-kafka.name" $ }}
+    strimzi.io/cluster: {{ include "artio-orchestra-kafka.name" $ }}
 spec:
   authentication:
     type: scram-sha-512
@@ -15,37 +15,37 @@ spec:
     acls:
       - resource:
           type: topic
-          name: raaga.{{ $tenant.id }}.{{ $project.id }}.work.dispatch
+          name: artio-orchestra.{{ $tenant.id }}.{{ $project.id }}.work.dispatch
           patternType: literal
         operations: [Read, Describe]
       - resource:
           type: topic
-          name: raaga.{{ $tenant.id }}.{{ $project.id }}.control
+          name: artio-orchestra.{{ $tenant.id }}.{{ $project.id }}.control
           patternType: literal
         operations: [Read, Describe]
       - resource:
           type: topic
-          name: raaga.{{ $tenant.id }}.outcomes
+          name: artio-orchestra.{{ $tenant.id }}.outcomes
           patternType: literal
         operations: [Write, Describe]
       - resource:
           type: topic
-          name: raaga.{{ $tenant.id }}.child-heartbeats
+          name: artio-orchestra.{{ $tenant.id }}.child-heartbeats
           patternType: literal
         operations: [Write, Describe]
       - resource:
           type: topic
-          name: raaga.{{ $tenant.id }}.dead-letter
+          name: artio-orchestra.{{ $tenant.id }}.dead-letter
           patternType: literal
         operations: [Write, Describe]
       - resource:
           type: group
-          name: raaga-agent-{{ $project.agentId }}
+          name: artio-orchestra-agent-{{ $project.agentId }}
           patternType: literal
         operations: [Read]
       - resource:
           type: group
-          name: raaga-agent-{{ $project.agentId }}-control
+          name: artio-orchestra-agent-{{ $project.agentId }}-control
           patternType: literal
         operations: [Read]
 {{- end }}
@@ -53,9 +53,9 @@ spec:
 apiVersion: kafka.strimzi.io/v1beta2
 kind: KafkaUser
 metadata:
-  name: raaga-dead-letter-operator-{{ $tenant.id }}
+  name: artio-orchestra-dead-letter-operator-{{ $tenant.id }}
   labels:
-    strimzi.io/cluster: {{ include "raaga-kafka.name" $ }}
+    strimzi.io/cluster: {{ include "artio-orchestra-kafka.name" $ }}
 spec:
   authentication:
     type: scram-sha-512
@@ -64,48 +64,48 @@ spec:
     acls:
       - resource:
           type: topic
-          name: raaga.{{ $tenant.id }}.dead-letter
+          name: artio-orchestra.{{ $tenant.id }}.dead-letter
           patternType: literal
         operations: [Read, Describe]
       {{- range $project := $tenant.projects }}
       - resource:
           type: topic
-          name: raaga.{{ $tenant.id }}.{{ $project.id }}.work.dispatch
+          name: artio-orchestra.{{ $tenant.id }}.{{ $project.id }}.work.dispatch
           patternType: literal
         operations: [Write, Describe]
       - resource:
           type: topic
-          name: raaga.{{ $tenant.id }}.{{ $project.id }}.control
+          name: artio-orchestra.{{ $tenant.id }}.{{ $project.id }}.control
           patternType: literal
         operations: [Write, Describe]
       {{- end }}
       - resource:
           type: topic
-          name: raaga.{{ $tenant.id }}.outcomes
+          name: artio-orchestra.{{ $tenant.id }}.outcomes
           patternType: literal
         operations: [Write, Describe]
       - resource:
           type: topic
-          name: raaga.{{ $tenant.id }}.child-heartbeats
+          name: artio-orchestra.{{ $tenant.id }}.child-heartbeats
           patternType: literal
         operations: [Write, Describe]
       - resource:
           type: group
-          name: raaga-dead-letter-operator-inspect
+          name: artio-orchestra-dead-letter-operator-inspect
           patternType: literal
         operations: [Read]
       - resource:
           type: group
-          name: raaga-dead-letter-operator-replay
+          name: artio-orchestra-dead-letter-operator-replay
           patternType: literal
         operations: [Read]
 ---
 apiVersion: kafka.strimzi.io/v1beta2
 kind: KafkaUser
 metadata:
-  name: raaga-master-{{ $tenant.id }}
+  name: artio-orchestra-master-{{ $tenant.id }}
   labels:
-    strimzi.io/cluster: {{ include "raaga-kafka.name" $ }}
+    strimzi.io/cluster: {{ include "artio-orchestra-kafka.name" $ }}
 spec:
   authentication:
     type: scram-sha-512
@@ -115,38 +115,38 @@ spec:
       {{- range $project := $tenant.projects }}
       - resource:
           type: topic
-          name: raaga.{{ $tenant.id }}.{{ $project.id }}.work.dispatch
+          name: artio-orchestra.{{ $tenant.id }}.{{ $project.id }}.work.dispatch
           patternType: literal
         operations: [Write, Describe]
       - resource:
           type: topic
-          name: raaga.{{ $tenant.id }}.{{ $project.id }}.control
+          name: artio-orchestra.{{ $tenant.id }}.{{ $project.id }}.control
           patternType: literal
         operations: [Write, Describe]
       {{- end }}
       - resource:
           type: topic
-          name: raaga.{{ $tenant.id }}.outcomes
+          name: artio-orchestra.{{ $tenant.id }}.outcomes
           patternType: literal
         operations: [Read, Describe]
       - resource:
           type: topic
-          name: raaga.{{ $tenant.id }}.child-heartbeats
+          name: artio-orchestra.{{ $tenant.id }}.child-heartbeats
           patternType: literal
         operations: [Read, Describe]
       - resource:
           type: topic
-          name: raaga.{{ $tenant.id }}.dead-letter
+          name: artio-orchestra.{{ $tenant.id }}.dead-letter
           patternType: literal
         operations: [Write, Describe]
       - resource:
           type: group
-          name: raaga-master-outcomes
+          name: artio-orchestra-master-outcomes
           patternType: literal
         operations: [Read]
       - resource:
           type: group
-          name: raaga-master-heartbeats
+          name: artio-orchestra-master-heartbeats
           patternType: literal
         operations: [Read]
 {{- end }}

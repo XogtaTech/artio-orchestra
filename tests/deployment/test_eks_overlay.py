@@ -15,13 +15,13 @@ def test_eks_values_use_ecr_irsa_and_external_database_secrets() -> None:
 
     for values in (master, agent):
         assert ".dkr.ecr." in values
-        assert ".amazonaws.com/raaga-" in values
+        assert ".amazonaws.com/artio-orchestra-" in values
         assert "eks.amazonaws.com/role-arn:" in values
         assert "metadataSecretName:" in values
         assert "metadataConnection: null" in values
         assert "secretName:" in values
     assert "storageClassName: gp3" in master
-    assert "name: raaga-runtime" in agent
+    assert "name: artio-orchestra-runtime" in agent
     assert "targetEnvironments:" in agent
 
 

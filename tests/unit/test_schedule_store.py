@@ -3,7 +3,7 @@ from datetime import datetime, time, timezone
 
 import pytest
 
-from raaga_core import (
+from artio_orchestra_core import (
     ActionEvent,
     ActionType,
     DependencyCondition,
@@ -15,14 +15,14 @@ from raaga_core import (
     MisfirePolicy,
     RuntimeType,
 )
-from raaga_master.registry import (
+from artio_orchestra_master.registry import (
     EnvironmentKind,
     EnvironmentRegistry,
     JobDefinition,
     TargetEnvironment,
 )
-from raaga_master.schedule_store import SQLiteScheduleStore
-from raaga_master.scheduler import EventTrigger, ResourceRequirement, ScheduledJob, TimeTrigger
+from artio_orchestra_master.schedule_store import SQLiteScheduleStore
+from artio_orchestra_master.scheduler import EventTrigger, ResourceRequirement, ScheduledJob, TimeTrigger
 
 
 def registry() -> EnvironmentRegistry:
@@ -152,3 +152,21 @@ def test_schedule_rejects_stale_or_unknown_job_definition() -> None:
 
     with pytest.raises(ValueError, match="current job definition"):
         store.register(schedule(replace(current, priority=10)))
+
+
+def test_scheduled_jobs_reads_each_schedule_with_the_list() -> None:
+    # A re-registration replaces a schedule by deleting it and creating it
+    # again. The scheduler's pass listed the keys and then read each one, so
+    # a schedule replaced in between was "unknown", the KeyError escaped, and
+    # the scheduler process died. The list and the configurations are one
+    # read now: a per-key read in the pass is the race, so it must not happen.
+    jobs = registry()
+    store = SQLiteScheduleStore(jobs)
+    expected = schedule(jobs.get_job("finance", "daily-ledger"))
+    store.register(expected)
+
+    def gone(project_id, job_id):
+        raise KeyError("unknown schedule: {}/{}".format(project_id, job_id))
+
+    store.get = gone
+    assert store.scheduled_jobs() == [expected]

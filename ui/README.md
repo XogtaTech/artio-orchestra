@@ -1,7 +1,7 @@
 # ui — ⑤ scheduling UI
 
 Operational front end for defining jobs, calendars, triggers, environments,
-and investigating runs. Uses the standard API schema and retains Raaga branding.
+and investigating runs. Uses the standard API schema and retains Artio Orchestra branding.
 
 ## Visual direction
 - TypeScript/React app with centralized light/dark design tokens: cool-neutral
@@ -9,7 +9,7 @@ and investigating runs. Uses the standard API schema and retains Raaga branding.
   higher-contrast semantic colors and explicit keyboard focus.
 - Everything binds to standard fields; no fabricated health or SLA metrics.
 
-Refs: raaga-ui-design-language.
+Refs: artio-orchestra-ui-design-language.
 
 ## Implemented application
 
@@ -36,7 +36,7 @@ and reduced-motion states are explicit.
   media-query support is unavailable, or `matchMedia` throws. System changes
   update the theme immediately; the accessible, noninteractive “System theme:
   dark/light” indicator replaces the manual toggle. Modern and legacy media-query
-  listeners are cleaned up on unmount. Old `raaga.theme` values are ignored;
+  listeners are cleaned up on unmount. Old `artio-orchestra.theme` values are ignored;
   there are no theme storage reads or writes. Project/operator context, API data,
   form contents and credentials are never persisted by the UI.
 - Control-plane status reflects complete dashboard requests: checking while
@@ -71,8 +71,8 @@ cover all eleven routes, visible project/operator controls and document overflow
 desktop checks cover command navigation and focus restoration. These checks use
 intercepted fixture responses and do not qualify a deployed Master or cloud runtime.
 
-The typed client uses `VITE_RAAGA_API_URL` (default `/api`) and sends
-`X-Raaga-Project-ID` plus `X-Raaga-Operator-ID`. During local development Vite
+The typed client uses `VITE_ARTIO_ORCHESTRA_API_URL` (default `/api`) and sends
+`X-Artio-Orchestra-Project-ID` plus `X-Artio-Orchestra-Operator-ID`. During local development Vite
 proxies `/api` to `http://localhost:8080`.
 
 ```bash

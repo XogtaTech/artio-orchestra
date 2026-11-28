@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from raaga_core import (
+from artio_orchestra_core import (
     ActionEvent,
     ActionType,
     ArtifactReference,
@@ -75,7 +75,7 @@ def dispatch(tail: bytes = b"") -> WorkDispatch:
             execution_mode=ExecutionMode.LOCAL_POD,
             image="registry.example/ledger:2026.07",
             command=["python", "-m", "ledger"],
-            env={"RAAGA_RUN_MODE": "scheduled"},
+            env={"ARTIO_ORCHESTRA_RUN_MODE": "scheduled"},
         ),
         trigger_context=TriggerContext(
             trigger_type=TriggerType.TIME,
@@ -212,11 +212,11 @@ def test_dead_letter_round_trip_preserves_source_record_for_replay() -> None:
     value = DeadLetter(
         dead_letter_id=str(uuid4()),
         tenant_id="xogta",
-        source_topic="raaga.xogta.finance.work.dispatch",
+        source_topic="artio-orchestra.xogta.finance.work.dispatch",
         source_key="finance",
         source_partition=2,
         source_offset=41,
-        consumer_group="raaga-agent-finance-agent-a",
+        consumer_group="artio-orchestra-agent-finance-agent-a",
         failed_at=NOW,
         error_type="ValueError",
         error_message="invalid dispatch target",

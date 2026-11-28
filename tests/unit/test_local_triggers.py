@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from raaga_agent import LocalConditionEvaluator, LocalResourceLease, LocalResourceManager
-from raaga_core import CapacityClass, RuntimeResources, TriggerContext, TriggerType
+from artio_orchestra_agent import LocalConditionEvaluator, LocalResourceLease, LocalResourceManager
+from artio_orchestra_core import CapacityClass, RuntimeResources, TriggerContext, TriggerType
 
 
 NOW = datetime(2026, 7, 28, 19, 0, tzinfo=timezone.utc)

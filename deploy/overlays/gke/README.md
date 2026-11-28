@@ -32,6 +32,6 @@ deploying.
 Install with the shared charts after applying the Secret Manager resources:
 
 ```bash
-helm upgrade --install raaga-master deploy/helm/master -f deploy/overlays/gke/master-values.yaml
-helm upgrade --install raaga-agent deploy/helm/agent -f deploy/overlays/gke/agent-values.yaml
+helm upgrade --install artio-orchestra-master deploy/helm/master -f deploy/overlays/gke/master-values.yaml
+helm upgrade --install artio-orchestra-agent deploy/helm/agent -f deploy/overlays/gke/agent-values.yaml
 ```

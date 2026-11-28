@@ -13,11 +13,11 @@ per job_type family) — never a hand-written DAG per job.
 - New `extra_attributes` key → zero change here.
 - New standard field → update this ONE place once; every job gains it.
 
-Refs: raaga-message-contract § The generic DAG.
+Refs: artio-orchestra-message-contract § The generic DAG.
 
 ## Implemented interpreter
 
-`raaga_agent.generic_dag.GenericDagInterpreter` is the single schema interpreter.
+`artio_orchestra_agent.generic_dag.GenericDagInterpreter` is the single schema interpreter.
 It converts a resolved `WorkDispatch` into an immutable `ExecutionPlan` containing
 every standard execution, dependency, guard, resource, action, placement, and
 trigger-context field. `extra_attributes` remains opaque bytes.

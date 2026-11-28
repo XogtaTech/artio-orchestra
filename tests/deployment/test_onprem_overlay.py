@@ -14,13 +14,13 @@ def test_onprem_values_use_private_registry_service_accounts_and_secrets() -> No
     agent = read("agent-values.yaml")
 
     for values in (master, agent):
-        assert "repository: REPLACE_PRIVATE_REGISTRY/raaga-" in values
+        assert "repository: REPLACE_PRIVATE_REGISTRY/artio-orchestra-" in values
         assert "serviceAccount:" in values
         assert "metadataSecretName:" in values
         assert "metadataConnection: null" in values
         assert "secretName:" in values
     assert "storageClassName: REPLACE_RWO_STORAGE_CLASS" in master
-    assert "name: raaga-runtime" in agent
+    assert "name: artio-orchestra-runtime" in agent
     assert "targetEnvironments:" in agent
 
 

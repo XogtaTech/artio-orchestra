@@ -4,7 +4,7 @@ Portable Kafka: **Strimzi** operator (or **Redpanda**). Avoid locking to a singl
 cloud's managed Kafka at the API level so the same bus runs on-prem and in any cloud.
 Broker placement (on-prem next to Master) is set here.
 
-Refs: raaga-kubernetes-deployment § Kafka.
+Refs: artio-orchestra-kubernetes-deployment § Kafka.
 
 ## Implemented chart
 
@@ -26,6 +26,6 @@ Add tenants/projects in `values.yaml`, then render or install with Helm:
 
 ```bash
 helm lint deploy/helm/kafka
-helm template raaga-kafka deploy/helm/kafka --namespace raaga-kafka
-helm upgrade --install raaga-kafka deploy/helm/kafka --namespace raaga-kafka --create-namespace
+helm template artio-orchestra-kafka deploy/helm/kafka --namespace artio-orchestra-kafka
+helm upgrade --install artio-orchestra-kafka deploy/helm/kafka --namespace artio-orchestra-kafka --create-namespace
 ```

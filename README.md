@@ -1,10 +1,10 @@
-# Raaga
+# Artio Orchestra
 
 Controlled multi-Airflow central orchestration engine — orchestration without a DAG per job.
 
 ## Licensing
 
-Raaga is source-available under the **Business Source License 1.1**
+Artio Orchestra is source-available under the **Business Source License 1.1**
 ([LICENSE](LICENSE)), converting to Apache-2.0 four years after each version's first public release. Production use
 is free for an organization that, with its affiliates, has fewer than 50
 employees and less than US$50 million in annual revenue; any other production
@@ -18,7 +18,7 @@ dependencies retain their respective licenses.
 - **schemas/** — source-of-truth ③/④ message contracts (standard envelope + extra_attributes tail).
 - **libs/** — shared core, kafka, identity (② chain), storage, calendar, secrets.
 - **ui/** — ⑤ scheduling UI (Tidal/Control-M/Autosys-like).
-- **runtime_images/** — Raaga-provided local runtime images.
+- **runtime_images/** — Artio Orchestra-provided local runtime images.
 - **deploy/** — Helm charts + per-cloud overlays (onprem/aks/gke/eks) + terraform + Kafka + external-secrets.
 - **migration/** — Autosys / Control-M / Tidal importers. AutoSys: real-dump
 	tolerant (comment banners, insert_machine blocks, split job_type lines,
@@ -31,13 +31,13 @@ dependencies retain their respective licenses.
 	REST API and Transporter speak — job elements, repeat-interval crons,
 	duration timeouts, concurrency; dependencies/calendars live in separate
 	Tidal objects). Semantics without exact
-	Raaga equivalents are rejected explicitly, never approximated silently.
+	Artio Orchestra equivalents are rejected explicitly, never approximated silently.
 	Validated against public corpora: an 82-job real-world JIL and BMC's
 	official automation-api-quickstart samples.
 
 ## Key invariants
 - Master/Child communication = Kafka by default (real-time bus), with an
-  explicit opt-in PostgreSQL transport (`RAAGA_TRANSPORT=postgres`) running the
+  explicit opt-in PostgreSQL transport (`ARTIO_ORCHESTRA_TRANSPORT=postgres`) running the
   identical MessageBus contract for mature workspaces without Kafka
   ([ADR 0002](docs/adr/0002-postgres-transport-fallback-and-shared-agent-journal.md)).
   PostgreSQL may persist Master control-plane state and Airflow metadata, but is
@@ -46,7 +46,7 @@ dependencies retain their respective licenses.
 - Runtime job = runtime_type (what) x Target Environment (where: k8s_cluster | dedicated cloud project). Agent->environment is 1:N.
 - Master safely on-prem; children/agents distributed across on-prem/AKS/GKE/EKS.
 
-See docs/ and the "Raaga" project design docs for the full rationale.
+See docs/ and the "Artio Orchestra" project design docs for the full rationale.
 The [implemented architecture and gap register](docs/architecture.md) shows the
 current runtime topology and production-readiness gaps.
 
@@ -96,9 +96,9 @@ The first executable vertical slice is available:
 - Agent-side arrival/modify/delete file watches with size, stability, and timeout
 	rules, plus local resource leases that block execution without acknowledging
 	the Kafka work record. A watch may name a **JSON control file (marker)**:
-	its arrival releases the run, its fields become `RAAGA_PARAM_<NAME>` (a
+	its arrival releases the run, its fields become `ARTIO_ORCHESTRA_PARAM_<NAME>` (a
 	`business_date`/`effective_date` becomes the run's effective date), its path
-	travels as `RAAGA_MARKER_FILE` for the job to reconcile what it promises
+	travels as `ARTIO_ORCHESTRA_MARKER_FILE` for the job to reconcile what it promises
 	(records, bytes, sha256/md5/sha1/crc32), and the Agent renames a released
 	marker `<name>.used` after its run succeeds — so a restarted Agent does not
 	release it again, and a failed run leaves it alone. A dispatch waiting on a
@@ -120,7 +120,7 @@ The first executable vertical slice is available:
 	Databricks, Lambda, Dataflow, Cloud Functions, EMR, Dataproc, Glue, Azure
 	Synapse, and Azure Functions, with stable run correlation, driver cancellation,
 	and terminal acknowledgement. Managed clients are constructed from chart
-	values (`RAAGA_MANAGED_RUNTIMES`, optional `raaga[aws|gcp|azure]` SDK extras),
+	values (`ARTIO_ORCHESTRA_MANAGED_RUNTIMES`, optional `artio-orchestra[aws|gcp|azure]` SDK extras),
 	retry transient provider faults with capped exponential backoff (client
 	errors fail fast), paginate reconciliation scans, and persist synchronous
 	invocation results durably so agent restarts still deliver terminal
@@ -154,11 +154,11 @@ The first executable vertical slice is available:
 Requires Python 3.9 or newer.
 
 From the source-only delivery root, use the bootstrap so the bundled governance
-bindings are installed before Raaga's exact `1.1.0` dependency is resolved:
+bindings are installed before Artio Orchestra's exact `1.1.0` dependency is resolved:
 
 ```bash
-./bootstrap-python.sh raaga
-raaga/.venv/bin/python -m pytest raaga/tests
+./bootstrap-python.sh artio-orchestra
+artio-orchestra/.venv/bin/python -m pytest artio-orchestra/tests
 ```
 
 For a manual install, install the bundled package first:
@@ -186,18 +186,18 @@ durable topics, and literal per-project ACLs. Render the included example with:
 
 ```bash
 helm lint deploy/helm/kafka -f deploy/helm/kafka/values.example.yaml
-helm template raaga-kafka deploy/helm/kafka \
-	--namespace raaga-kafka \
+helm template artio-orchestra-kafka deploy/helm/kafka \
+	--namespace artio-orchestra-kafka \
 	-f deploy/helm/kafka/values.example.yaml
 ```
 
 The integration test in `tests/integration/test_local_orchestration.py` runs the
 whole implemented flow without external infrastructure. For Kubernetes chart
 and API validation, run `sh ci/smoke-kind.sh`; it always runs that flow and can
-create a disposable two-node kind cluster when `RAAGA_RUN_KIND_SMOKE=1`.
+create a disposable two-node kind cluster when `ARTIO_ORCHESTRA_RUN_KIND_SMOKE=1`.
 SQLite remains the local/reference backend. PostgreSQL registry integration is
 tested against a real PostgreSQL service in CI, as is the optional PostgreSQL
-transport bus (`RAAGA_TEST_POSTGRES_DSN` gates those suites). In postgres
+transport bus (`ARTIO_ORCHESTRA_TEST_POSTGRES_DSN` gates those suites). In postgres
 transport mode agents may run multiple replicas against the shared execution
 journal ([ADR 0002](docs/adr/0002-postgres-transport-fallback-and-shared-agent-journal.md));
 Kafka mode remains single-replica per agent. The kind preflight builds the
@@ -208,13 +208,13 @@ define-to-outcome assertion is tracked as G9 in `docs/architecture.md`.
 ## Manual governance handoff
 
 Governance is disabled unless dispatch `extra_attributes` is a JSON object with
-a `raaga_governance` object. The required fields are `dataset_id`,
+a `artio_orchestra_governance` object. The required fields are `dataset_id`,
 `identity_audit_handle`, `component_version`, and `definition_version`.
 `retention_class`, `classification`, `causation_id`, and `trace_id` are
 optional. Remote executions additionally require credential-free absolute
 `context_uri` and `evidence_uri` values.
 
-Local jobs receive `--raaga-context <path> --evidence-out <path>` by default;
+Local jobs receive `--artio-orchestra-context <path> --evidence-out <path>` by default;
 the option names may be overridden with `context_argument` and
 `evidence_argument`. Managed clients pass a versioned URI descriptor through
 their native payload or argument surface. Runtime wrappers are responsible for
@@ -229,11 +229,11 @@ SDK selection and workload credentials; credentials must not be embedded in
 the governance URIs or dispatch metadata.
 
 Governed evidence fails closed unless signing is configured. The Agent reads an
-Ed25519 private PEM from `RAAGA_GOVERNANCE_SIGNING_KEY`; its
-`RAAGA_GOVERNANCE_SIGNING_KEY_ID` defaults to `RAAGA_AGENT_ID`. The Master reads
-`RAAGA_GOVERNANCE_VERIFICATION_KEYS` as a JSON object mapping key IDs to mounted
+Ed25519 private PEM from `ARTIO_ORCHESTRA_GOVERNANCE_SIGNING_KEY`; its
+`ARTIO_ORCHESTRA_GOVERNANCE_SIGNING_KEY_ID` defaults to `ARTIO_ORCHESTRA_AGENT_ID`. The Master reads
+`ARTIO_ORCHESTRA_GOVERNANCE_VERIFICATION_KEYS` as a JSON object mapping key IDs to mounted
 public PEM paths. By default an outcome source must equal its attestation key
-ID; rotations can use `RAAGA_GOVERNANCE_SOURCE_KEYS`, a JSON object mapping
+ID; rotations can use `ARTIO_ORCHESTRA_GOVERNANCE_SOURCE_KEYS`, a JSON object mapping
 source IDs to trusted key IDs. Private key bytes never enter Kafka metadata.
 
 Inline and URI bundles are verified before any governance write. Invalid

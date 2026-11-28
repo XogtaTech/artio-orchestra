@@ -2,9 +2,9 @@
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: {{ include "raaga-agent.name" . }}-state
+  name: {{ include "artio-orchestra-agent.name" . }}-state
   labels:
-    {{- include "raaga-agent.labels" . | nindent 4 }}
+    {{- include "artio-orchestra-agent.labels" . | nindent 4 }}
 spec:
   accessModes: ["ReadWriteOnce"]
   {{- if .Values.agent.state.storageClassName }}
@@ -18,9 +18,9 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "raaga-agent.name" . }}
+  name: {{ include "artio-orchestra-agent.name" . }}
   labels:
-    {{- include "raaga-agent.labels" . | nindent 4 }}
+    {{- include "artio-orchestra-agent.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.agent.replicas }}
   # One agent per state volume: a ReadWriteOnce volume cannot follow a rolling
@@ -30,87 +30,91 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      app.kubernetes.io/name: {{ include "raaga-agent.name" . }}
+      app.kubernetes.io/name: {{ include "artio-orchestra-agent.name" . }}
       app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
       labels:
-        {{- include "raaga-agent.labels" . | nindent 8 }}
+        {{- include "artio-orchestra-agent.labels" . | nindent 8 }}
         {{- with .Values.agent.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
-      serviceAccountName: {{ include "raaga-agent.serviceAccountName" . }}
+      serviceAccountName: {{ include "artio-orchestra-agent.serviceAccountName" . }}
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+        {{- if .Values.agent.scratch }}
+        # A new disk mounts owned by root; the group makes it the agent's.
+        fsGroup: {{ .Values.agent.scratch.fsGroup | default 1000 }}
+        {{- end }}
       containers:
         - name: agent
           image: "{{ .Values.agent.image.repository }}:{{ .Values.agent.image.tag }}"
           imagePullPolicy: {{ .Values.agent.image.pullPolicy }}
-          args: ["python", "-m", "raaga_agent"]
+          args: ["python", "-m", "artio_orchestra_agent"]
           env:
-            - name: RAAGA_AGENT_ID
+            - name: ARTIO_ORCHESTRA_AGENT_ID
               value: {{ .Values.agent.id | quote }}
-            - name: RAAGA_TENANT_ID
+            - name: ARTIO_ORCHESTRA_TENANT_ID
               value: {{ .Values.agent.tenantId | quote }}
-            - name: RAAGA_PROJECT_ID
+            - name: ARTIO_ORCHESTRA_PROJECT_ID
               value: {{ .Values.agent.projectId | quote }}
-            - name: RAAGA_CHILD_AIRFLOW_REF
+            - name: ARTIO_ORCHESTRA_CHILD_AIRFLOW_REF
               value: {{ .Values.agent.childAirflowRef | quote }}
-            - name: RAAGA_HEARTBEAT_SECONDS
+            - name: ARTIO_ORCHESTRA_HEARTBEAT_SECONDS
               value: {{ .Values.agent.heartbeatSeconds | quote }}
-            - name: RAAGA_CONSUMER_RETRY_MAX_ATTEMPTS
+            - name: ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_ATTEMPTS
               value: {{ .Values.agent.consumerRetry.maxAttempts | quote }}
-            - name: RAAGA_CONSUMER_RETRY_BASE_SECONDS
+            - name: ARTIO_ORCHESTRA_CONSUMER_RETRY_BASE_SECONDS
               value: {{ .Values.agent.consumerRetry.baseBackoffSeconds | quote }}
-            - name: RAAGA_CONSUMER_RETRY_MAX_SECONDS
+            - name: ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_SECONDS
               value: {{ .Values.agent.consumerRetry.maxBackoffSeconds | quote }}
-            - name: RAAGA_AIRFLOW_VERSION
+            - name: ARTIO_ORCHESTRA_AIRFLOW_VERSION
               value: {{ .Values.agent.airflowVersion | quote }}
-            - name: RAAGA_AIRFLOW_EXECUTOR
+            - name: ARTIO_ORCHESTRA_AIRFLOW_EXECUTOR
               value: {{ .Values.airflow.executor | quote }}
-            - name: RAAGA_AIRFLOW_TRIGGERER_ENABLED
+            - name: ARTIO_ORCHESTRA_AIRFLOW_TRIGGERER_ENABLED
               value: {{ .Values.airflow.triggerer.enabled | quote }}
-            - name: RAAGA_GENERIC_DAG_VERSION
+            - name: ARTIO_ORCHESTRA_GENERIC_DAG_VERSION
               value: {{ .Values.agent.genericDagVersion | quote }}
             {{- if eq .Values.transport "kafka" }}
-            - name: RAAGA_KAFKA_BOOTSTRAP_SERVERS
+            - name: ARTIO_ORCHESTRA_KAFKA_BOOTSTRAP_SERVERS
               value: {{ .Values.kafka.bootstrapServers | quote }}
             {{- end }}
-            - name: RAAGA_REPOSITORY_ROOT
+            - name: ARTIO_ORCHESTRA_REPOSITORY_ROOT
               value: /app
-            - name: RAAGA_STATE_DATABASE
-              value: /var/lib/raaga/agent.db
+            - name: ARTIO_ORCHESTRA_STATE_DATABASE
+              value: /var/lib/artio-orchestra/agent.db
             {{- if eq .Values.transport "kafka" }}
-            - name: RAAGA_KAFKA_SSL_CA_LOCATION
-              value: /var/run/raaga/kafka/ca.crt
-            - name: RAAGA_KAFKA_SSL_CERTIFICATE_LOCATION
-              value: /var/run/raaga/kafka/tls.crt
-            - name: RAAGA_KAFKA_SSL_KEY_LOCATION
-              value: /var/run/raaga/kafka/tls.key
+            - name: ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION
+              value: /var/run/artio-orchestra/kafka/ca.crt
+            - name: ARTIO_ORCHESTRA_KAFKA_SSL_CERTIFICATE_LOCATION
+              value: /var/run/artio-orchestra/kafka/tls.crt
+            - name: ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION
+              value: /var/run/artio-orchestra/kafka/tls.key
             {{- end }}
-            - name: RAAGA_TARGET_ENVIRONMENTS
+            - name: ARTIO_ORCHESTRA_TARGET_ENVIRONMENTS
               value: {{ join "," .Values.agent.targetEnvironments | quote }}
             {{- if .Values.agent.managedRuntimes }}
-            - name: RAAGA_MANAGED_RUNTIMES
+            - name: ARTIO_ORCHESTRA_MANAGED_RUNTIMES
               value: {{ join "," .Values.agent.managedRuntimes | quote }}
             {{- end }}
             {{- if .Values.agent.logs.enabled }}
-            - name: RAAGA_AGENT_LOG_DIRECTORY
+            - name: ARTIO_ORCHESTRA_AGENT_LOG_DIRECTORY
               value: {{ .Values.agent.logs.path | quote }}
             {{- end }}
-            - name: RAAGA_TRANSPORT
+            - name: ARTIO_ORCHESTRA_TRANSPORT
               value: {{ .Values.transport | quote }}
             {{- if eq .Values.transport "postgres" }}
-            - name: RAAGA_BUS_DATABASE
+            - name: ARTIO_ORCHESTRA_BUS_DATABASE
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.bus.postgres.secretName }}
                   key: {{ .Values.bus.postgres.secretKey }}
-            - name: RAAGA_BUS_LEASE_SECONDS
+            - name: ARTIO_ORCHESTRA_BUS_LEASE_SECONDS
               value: {{ .Values.bus.postgres.leaseSeconds | quote }}
             {{- end }}
             {{- if or (eq .Values.transport "kafka") .Values.agent.extraEnvFrom }}
@@ -127,11 +131,11 @@ spec:
             {{- toYaml .Values.agent.resources | nindent 12 }}
           readinessProbe:
             exec:
-              command: ["python", "-m", "raaga_core.health", "/tmp/raaga-ready", {{ .Values.agent.health.workerMaxAgeSeconds | quote }}]
+              command: ["python", "-m", "artio_orchestra_core.health", "/tmp/artio-orchestra-ready", {{ .Values.agent.health.workerMaxAgeSeconds | quote }}]
             timeoutSeconds: {{ .Values.agent.health.probeTimeoutSeconds }}
           livenessProbe:
             exec:
-              command: ["python", "-m", "raaga_core.health", "/tmp/raaga-ready", {{ .Values.agent.health.workerMaxAgeSeconds | quote }}]
+              command: ["python", "-m", "artio_orchestra_core.health", "/tmp/artio-orchestra-ready", {{ .Values.agent.health.workerMaxAgeSeconds | quote }}]
             initialDelaySeconds: 30
 
             timeoutSeconds: {{ .Values.agent.health.probeTimeoutSeconds }}
@@ -142,14 +146,14 @@ spec:
             readOnlyRootFilesystem: true
           volumeMounts:
             - name: state
-              mountPath: /var/lib/raaga
+              mountPath: /var/lib/artio-orchestra
             - name: tmp
               mountPath: /tmp
             - name: runtime-credentials
-              mountPath: /var/run/raaga/runtime-credentials
+              mountPath: /var/run/artio-orchestra/runtime-credentials
             {{- if eq .Values.transport "kafka" }}
             - name: kafka-tls
-              mountPath: /var/run/raaga/kafka
+              mountPath: /var/run/artio-orchestra/kafka
               readOnly: true
             {{- end }}
       volumes:
@@ -160,10 +164,27 @@ spec:
           emptyDir: {}
           {{- else }}
           persistentVolumeClaim:
-            claimName: {{ default (printf "%s-state" (include "raaga-agent.name" .)) .Values.agent.state.existingClaim }}
+            claimName: {{ default (printf "%s-state" (include "artio-orchestra-agent.name" .)) .Values.agent.state.existingClaim }}
           {{- end }}
         - name: tmp
+          {{- if .Values.agent.scratch }}
+          # Scratch on a disk of its own rather than node-local storage: a
+          # job that spills (artio-etl's joins and history merge) can need
+          # more than a node's ephemeral storage allows. The disk is created
+          # with the pod and deleted with it.
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes: ["ReadWriteOnce"]
+                {{- if .Values.agent.scratch.storageClassName }}
+                storageClassName: {{ .Values.agent.scratch.storageClassName | quote }}
+                {{- end }}
+                resources:
+                  requests:
+                    storage: {{ .Values.agent.scratch.size }}
+          {{- else }}
           emptyDir: {}
+          {{- end }}
         - name: runtime-credentials
           emptyDir:
             medium: Memory

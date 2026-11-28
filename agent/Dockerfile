@@ -2,20 +2,20 @@ FROM python:3.11-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    RAAGA_REPOSITORY_ROOT=/app \
-    PATH=/home/raaga/.local/bin:$PATH
+    ARTIO_ORCHESTRA_REPOSITORY_ROOT=/app \
+    PATH=/home/artio-orchestra/.local/bin:$PATH
 
 WORKDIR /app
 
-RUN groupadd --gid 10001 raaga \
-    && useradd --uid 10001 --gid raaga --create-home raaga
+RUN groupadd --gid 10001 artio-orchestra \
+    && useradd --uid 10001 --gid artio-orchestra --create-home artio-orchestra
 
-COPY --chown=raaga:raaga . /app
+COPY --chown=artio-orchestra:artio-orchestra . /app
 
 RUN python -m pip install --no-cache-dir ".[kafka]" \
-    && mkdir -p /var/lib/raaga \
-    && chown raaga:raaga /var/lib/raaga
+    && mkdir -p /var/lib/artio-orchestra \
+    && chown artio-orchestra:artio-orchestra /var/lib/artio-orchestra
 
 USER 10001:10001
 
-CMD ["python", "-m", "raaga_agent"]
+CMD ["python", "-m", "artio_orchestra_agent"]

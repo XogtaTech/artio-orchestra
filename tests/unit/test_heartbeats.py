@@ -1,16 +1,16 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from raaga_agent import ChildHeartbeatReporter
-from raaga_core import ContractCodec
-from raaga_kafka import (
+from artio_orchestra_agent import ChildHeartbeatReporter
+from artio_orchestra_core import ContractCodec
+from artio_orchestra_kafka import (
     ConsumerRetryCoordinator,
     ConsumerRetrySettings,
     InMemoryBus,
     SQLiteConsumerRetryStore,
     TopicNames,
 )
-from raaga_master import ChildHealthStatus, HeartbeatConsumer, SQLiteHeartbeatStore
+from artio_orchestra_master import ChildHealthStatus, HeartbeatConsumer, SQLiteHeartbeatStore
 
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
@@ -123,7 +123,7 @@ def test_heartbeat_consumer_quarantines_project_key_mismatch() -> None:
     codec = ContractCodec(REPOSITORY_ROOT)
     store = SQLiteHeartbeatStore()
     heartbeat = reporter(bus, codec).publish(NOW)
-    topic = "raaga.xogta.child-heartbeats"
+    topic = "artio-orchestra.xogta.child-heartbeats"
     encoded = codec.encode(heartbeat)
     other_bus = InMemoryBus()
     other_bus.publish(topic, "other-project", encoded)
@@ -162,5 +162,5 @@ def test_heartbeat_consumer_quarantines_after_retry_exhaustion() -> None:
     assert dead_letter.error_type == "ConsumerRetriesExhausted"
     source = bus.poll(TopicNames.heartbeats("xogta"), "inspection")
     assert codec.decode_heartbeat(source.value) == source_heartbeat
-    assert retry_store.get(source, "raaga-master-heartbeats").status == "EXHAUSTED"
-    assert bus.poll(source.topic, "raaga-master-heartbeats") is None
+    assert retry_store.get(source, "artio-orchestra-master-heartbeats").status == "EXHAUSTED"
+    assert bus.poll(source.topic, "artio-orchestra-master-heartbeats") is None

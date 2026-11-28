@@ -4,12 +4,12 @@ import sqlite3
 import psycopg
 import pytest
 
-from raaga_master import PostgresTransferError, migrate_postgres, transfer_sqlite_to_postgres
-from raaga_master.postgres_transfer import MASTER_TABLE_CATALOG
+from artio_orchestra_master import PostgresTransferError, migrate_postgres, transfer_sqlite_to_postgres
+from artio_orchestra_master.postgres_transfer import MASTER_TABLE_CATALOG
 
 
-DSN = os.environ.get("RAAGA_TEST_POSTGRES_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="RAAGA_TEST_POSTGRES_DSN is not configured")
+DSN = os.environ.get("ARTIO_ORCHESTRA_TEST_POSTGRES_DSN")
+pytestmark = pytest.mark.skipif(not DSN, reason="ARTIO_ORCHESTRA_TEST_POSTGRES_DSN is not configured")
 
 INTEGER_COLUMNS = {
     "action_index", "amount", "attempt_count", "capacity", "duration_ms",

@@ -2,7 +2,7 @@
 
 import psycopg
 
-from raaga_agent.postgres_execution_store import PostgresExecutionStore
+from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
 
 
 class _Cursor:

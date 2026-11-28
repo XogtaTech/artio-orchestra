@@ -1,7 +1,7 @@
 import json
 import logging
 
-from raaga_core.observability import (
+from artio_orchestra_core.observability import (
     JsonLogFormatter,
     TraceContext,
     current_trace_context,
@@ -36,7 +36,7 @@ def test_json_log_formatter_includes_trace_and_structured_fields() -> None:
     token = set_trace_context(context)
     try:
         record = logging.LogRecord(
-            "raaga.test", logging.INFO, __file__, 1, "dispatch accepted", (), None
+            "artio-orchestra.test", logging.INFO, __file__, 1, "dispatch accepted", (), None
         )
         record.service = "master"
         record.worker = "scheduler"

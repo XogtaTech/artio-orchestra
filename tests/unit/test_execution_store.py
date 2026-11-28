@@ -2,9 +2,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from raaga_agent.execution_store import SQLiteExecutionStore
-from raaga_core import RuntimeType
-from raaga_core import attempt_id as derive_attempt_id
+from artio_orchestra_agent.execution_store import SQLiteExecutionStore
+from artio_orchestra_core import RuntimeType
+from artio_orchestra_core import attempt_id as derive_attempt_id
 
 
 NOW = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)

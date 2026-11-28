@@ -24,8 +24,8 @@ class Cursor:
     def __exit__(self, *args): return None
     def execute(self, sql, parameters=()):
         assert "select" in sql.lower()
-        with open(os.environ["RAAGA_TEST_CAPTURE"], "w") as capture:
-            json.dump({"connection": os.environ["RAAGA_TEST_CONNECTION"], "parameters": parameters}, capture)
+        with open(os.environ["ARTIO_ORCHESTRA_TEST_CAPTURE"], "w") as capture:
+            json.dump({"connection": os.environ["ARTIO_ORCHESTRA_TEST_CONNECTION"], "parameters": parameters}, capture)
         self.pages = [[(1,), (2,)], [(3,)], []]
     def fetchmany(self, size): return self.pages.pop(0)
 
@@ -35,7 +35,7 @@ class Connection:
     def cursor(self): return Cursor()
 
 def connect(value):
-    assert value == os.environ["RAAGA_TEST_CONNECTION"]
+    assert value == os.environ["ARTIO_ORCHESTRA_TEST_CONNECTION"]
     return Connection()
 """.strip(),
         encoding="utf-8",
@@ -46,11 +46,11 @@ def run_runner(
     tmp_path: Path,
     entrypoint: str,
     artifact_ref: str = "",
-    connection_ref: str = "secret://raaga-db/connection",
+    connection_ref: str = "secret://artio-orchestra-db/connection",
     *arguments: str,
 ) -> subprocess.CompletedProcess[str]:
     install_fake_psycopg(tmp_path)
-    secret_dir = tmp_path / "secrets/raaga-db"
+    secret_dir = tmp_path / "secrets/artio-orchestra-db"
     secret_dir.mkdir(parents=True, exist_ok=True)
     connection = "postgresql://user:private@database/finance?sslmode=require"
     (secret_dir / "connection").write_text(connection, encoding="utf-8")
@@ -58,17 +58,17 @@ def run_runner(
         **os.environ,
         "PYTHONPATH": "{}:{}:{}".format(
             tmp_path,
-            REPOSITORY_ROOT / "libs/raaga_secrets/src",
+            REPOSITORY_ROOT / "libs/artio_orchestra_secrets/src",
             os.environ.get("PYTHONPATH", ""),
         ),
-        "RAAGA_SQL_ENTRYPOINT": entrypoint,
-        "RAAGA_SQL_RUNNER_PATH": str(RUNNER_ROOT / "runner.py"),
-        "RAAGA_ARTIFACT_REF": artifact_ref,
-        "RAAGA_CONNECTION_REF": connection_ref,
-        "RAAGA_SECRETS_ROOT": str(tmp_path / "secrets"),
-        "RAAGA_WORK_DIR": str(tmp_path / "work"),
-        "RAAGA_TEST_CAPTURE": str(tmp_path / "capture.json"),
-        "RAAGA_TEST_CONNECTION": connection,
+        "ARTIO_ORCHESTRA_SQL_ENTRYPOINT": entrypoint,
+        "ARTIO_ORCHESTRA_SQL_RUNNER_PATH": str(RUNNER_ROOT / "runner.py"),
+        "ARTIO_ORCHESTRA_ARTIFACT_REF": artifact_ref,
+        "ARTIO_ORCHESTRA_CONNECTION_REF": connection_ref,
+        "ARTIO_ORCHESTRA_SECRETS_ROOT": str(tmp_path / "secrets"),
+        "ARTIO_ORCHESTRA_WORK_DIR": str(tmp_path / "work"),
+        "ARTIO_ORCHESTRA_TEST_CAPTURE": str(tmp_path / "capture.json"),
+        "ARTIO_ORCHESTRA_TEST_CONNECTION": connection,
     }
     return subprocess.run(
         [str(RUNNER_ROOT / "entrypoint.sh"), *arguments],
@@ -83,7 +83,7 @@ def test_sql_runner_executes_baked_query_and_emits_summary(tmp_path: Path) -> No
     query = tmp_path / "ledger.sql"
     query.write_text("select account_id from ledger where day = %s", encoding="utf-8")
 
-    completed = run_runner(tmp_path, str(query), "", "secret://raaga-db/connection", "2026-07-29")
+    completed = run_runner(tmp_path, str(query), "", "secret://artio-orchestra-db/connection", "2026-07-29")
 
     assert completed.returncode == 0
     assert json.loads(completed.stdout) == {
@@ -116,12 +116,12 @@ def test_sql_runner_rejects_invalid_configuration(tmp_path: Path) -> None:
 
     assert (missing.returncode, missing.stderr.strip()) == (
         64,
-        "RAAGA_SQL_ENTRYPOINT is required",
+        "ARTIO_ORCHESTRA_SQL_ENTRYPOINT is required",
     )
     assert traversal.returncode == 64
     assert "must remain under /work" in traversal.stderr
     assert unsupported.returncode == 64
-    assert "unsupported RAAGA_ARTIFACT_REF" in unsupported.stderr
+    assert "unsupported ARTIO_ORCHESTRA_ARTIFACT_REF" in unsupported.stderr
 
 
 def test_sql_image_runs_as_non_root_with_exec_entrypoint() -> None:
@@ -130,5 +130,5 @@ def test_sql_image_runs_as_non_root_with_exec_entrypoint() -> None:
     assert "FROM python:3.12-slim-bookworm" in dockerfile
     assert '"psycopg[binary]>=3.2,<4"' in dockerfile
     assert "USER 10001:10001" in dockerfile
-    assert 'ENTRYPOINT ["/usr/local/bin/raaga-sql-runner"]' in dockerfile
-    assert "libs/raaga_secrets/src/raaga_secrets" in dockerfile
+    assert 'ENTRYPOINT ["/usr/local/bin/artio-orchestra-sql-runner"]' in dockerfile
+    assert "libs/artio_orchestra_secrets/src/artio_orchestra_secrets" in dockerfile

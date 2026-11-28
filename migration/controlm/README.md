@@ -2,11 +2,11 @@
 
 The importer converts a conservative subset of Control-M Automation API JSON
 into native `JobDefinition` and `ScheduledJob` models. Deployment-specific
-connection profiles are bound to Raaga target environments, images, and runtime
+connection profiles are bound to Artio Orchestra target environments, images, and runtime
 identity references through `ControlMImportContext`.
 
 ```python
-from raaga_migration.controlm import ControlMImportContext, import_controlm_json
+from artio_orchestra_migration.controlm import ControlMImportContext, import_controlm_json
 
 results = import_controlm_json(export_document, ControlMImportContext(...))
 ```
@@ -30,4 +30,4 @@ and actions without a persistable schedule fail explicitly. Cyclic schedules,
 full rule-based calendar expressions, cross-export run targets, and additional
 Do-actions remain future importer slices.
 
-Refs: raaga-scheduler-mapping section Control-M.
+Refs: artio-orchestra-scheduler-mapping section Control-M.

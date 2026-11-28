@@ -1,7 +1,7 @@
 {
   "type": "record",
   "name": "ArtifactReference",
-  "namespace": "com.xogtatech.raaga.governance.v1",
+  "namespace": "com.xogtatech.artio.orchestra.governance.v1",
   "doc": "Immutable, credential-free reference to component-native evidence or a data artifact.",
   "fields": [
     {"name": "schema_version", "type": "string", "default": "1.0.0"},

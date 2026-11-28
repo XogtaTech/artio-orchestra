@@ -4,9 +4,9 @@ from uuid import uuid4
 
 import pytest
 
-from raaga_agent import DriverResult, GenericDagInterpreter, ManagedServiceDriver, RemoteStatus
-from raaga_agent.execution_store import SQLiteExecutionStore
-from raaga_core import (
+from artio_orchestra_agent import DriverResult, GenericDagInterpreter, ManagedServiceDriver, RemoteStatus
+from artio_orchestra_agent.execution_store import SQLiteExecutionStore
+from artio_orchestra_core import (
     Envelope,
     ExecutionMode,
     LaunchSpec,

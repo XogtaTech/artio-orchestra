@@ -3,10 +3,10 @@ from datetime import datetime, time, timedelta, timezone
 
 import pytest
 
-from raaga_calendar import CalendarRegistry
-from raaga_core import ActionEvent, ActionType, DependencyCondition, DependencyLogic, OutcomeStatus, RuntimeType
-from raaga_master import MasterScheduler, SchedulerState
-from raaga_migration.autosys import AutoSysImportContext, import_jil
+from artio_orchestra_calendar import CalendarRegistry
+from artio_orchestra_core import ActionEvent, ActionType, DependencyCondition, DependencyLogic, OutcomeStatus, RuntimeType
+from artio_orchestra_master import MasterScheduler, SchedulerState
+from artio_orchestra_migration.autosys import AutoSysImportContext, import_jil
 
 
 def context() -> AutoSysImportContext:
@@ -14,7 +14,7 @@ def context() -> AutoSysImportContext:
         project_id="finance",
         tenant_id="xogta",
         target_environment_ref="finance-prod",
-        image="registry.example/raaga-shell:1",
+        image="registry.example/artio-orchestra-shell:1",
         child_airflow_ref="finance-child",
         environment_name="production",
         time_zone="America/New_York",

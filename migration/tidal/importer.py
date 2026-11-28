@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, time
 from typing import List, Mapping, Optional, Tuple
 
-from raaga_core import (
+from artio_orchestra_core import (
     ActionEvent,
     ActionType,
     DependencyCondition,
@@ -15,8 +15,8 @@ from raaga_core import (
     RuntimeResources,
     RuntimeType,
 )
-from raaga_master.registry import JobDefinition
-from raaga_master.scheduler import EventTrigger, ScheduledJob, TimeTrigger
+from artio_orchestra_master.registry import JobDefinition
+from artio_orchestra_master.scheduler import EventTrigger, ScheduledJob, TimeTrigger
 
 
 _WEEKDAYS = {
@@ -427,7 +427,7 @@ def _text(value: object) -> str:
 _TES_NAMESPACE = "http://www.tidalsoftware.com/client/tesservlet"
 # TES job type codes from the Cisco TWA REST API reference (type 1 = group,
 # 2 = command); service-job types (SAP, Oracle, web-service, ...) carry
-# adapter-specific payloads with no exact Raaga equivalent.
+# adapter-specific payloads with no exact Artio Orchestra equivalent.
 _COMMAND_JOB_TYPE = "2"
 
 
@@ -438,7 +438,7 @@ def import_tidal_xml(
     """Import Tidal definitions from the documented TES servlet XML.
 
     This is the format Transporter exports and the TWA REST API speaks
-    (`tes:` namespace inside an Atom entry). Only fields with an exact Raaga
+    (`tes:` namespace inside an Atom entry). Only fields with an exact Artio Orchestra
     equivalent map; dependencies and calendars live in separate Tidal
     objects, so a job-element dump imports as schedules without edges — the
     export must be paired with JobDependency/Calendar dumps for full graphs.
@@ -496,7 +496,7 @@ def _convert_tes_element(element, tes_prefix: str, context: TidalImportContext) 
             raise ValueError(
                 "{}: repeat interval {} minutes has no exact cron step".format(name, interval)
             )
-        from raaga_master.scheduler import TimeTrigger
+        from artio_orchestra_master.scheduler import TimeTrigger
 
         cyclic_trigger = TimeTrigger(time_zone=context.time_zone, cron=cron)
 

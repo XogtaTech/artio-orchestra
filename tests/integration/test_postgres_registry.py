@@ -5,20 +5,20 @@ import pytest
 import psycopg
 from fastapi.testclient import TestClient
 
-from raaga_core import ExecutionMode, LaunchSpec, RuntimeType
-from raaga_master import (
+from artio_orchestra_core import ExecutionMode, LaunchSpec, RuntimeType
+from artio_orchestra_master import (
     EnvironmentKind,
     JobDefinition,
     PostgresEnvironmentRegistry,
     TargetEnvironment,
     migrate_postgres,
 )
-from raaga_master.api import create_api
-from raaga_cli.app import main
+from artio_orchestra_master.api import create_api
+from artio_orchestra_cli.app import main
 
 
-DSN = os.environ.get("RAAGA_TEST_POSTGRES_DSN")
-pytestmark = pytest.mark.skipif(not DSN, reason="RAAGA_TEST_POSTGRES_DSN is not configured")
+DSN = os.environ.get("ARTIO_ORCHESTRA_TEST_POSTGRES_DSN")
+pytestmark = pytest.mark.skipif(not DSN, reason="ARTIO_ORCHESTRA_TEST_POSTGRES_DSN is not configured")
 
 
 @pytest.fixture(autouse=True)
@@ -96,8 +96,8 @@ def test_postgres_registry_rolls_back_dependency_cycle() -> None:
 def test_api_registers_job_with_recovery_policy_through_postgres() -> None:
     registry = PostgresEnvironmentRegistry(DSN)
     headers = {
-        "X-Raaga-Project-ID": "finance",
-        "X-Raaga-Operator-ID": "integration-test",
+        "X-Artio-Orchestra-Project-ID": "finance",
+        "X-Artio-Orchestra-Operator-ID": "integration-test",
     }
 
     with TestClient(create_api(registry)) as client:
@@ -159,7 +159,7 @@ def test_cli_registers_and_lists_environments_through_postgres(
         "runtime_identity_ref": "gcp:analytics-runner",
         "serving_agents": ["analytics-agent"],
     }), encoding="utf-8")
-    monkeypatch.setenv("RAAGA_POSTGRES_DSN", DSN)
+    monkeypatch.setenv("ARTIO_ORCHESTRA_POSTGRES_DSN", DSN)
 
     assert main([
         "environment", "register", "--project-id", "analytics",

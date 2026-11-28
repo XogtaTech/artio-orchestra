@@ -1,7 +1,7 @@
 {
   "type": "record",
   "name": "DatasetVersion",
-  "namespace": "com.xogtatech.raaga.governance.v1",
+  "namespace": "com.xogtatech.artio.orchestra.governance.v1",
   "doc": "Immutable logical version of a governed dataset produced by a component run.",
   "fields": [
     {"name": "schema_version", "type": "string", "default": "1.0.0"},

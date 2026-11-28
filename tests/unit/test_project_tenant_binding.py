@@ -23,13 +23,13 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from fastapi.testclient import TestClient
 
-from raaga_master.api import create_api
-from raaga_master.project_registry import SQLiteProjectRegistry, TenantMismatch
+from artio_orchestra_master.api import create_api
+from artio_orchestra_master.project_registry import SQLiteProjectRegistry, TenantMismatch
 
 
 def headers(project_id: str = "finance", operator_id: str = "rajesh"):
-    return {"X-Raaga-Project-ID": project_id, "X-Raaga-Operator-ID": operator_id,
-            "X-Raaga-Operator-Roles": "raaga-admins"}
+    return {"X-Artio-Orchestra-Project-ID": project_id, "X-Artio-Orchestra-Operator-ID": operator_id,
+            "X-Artio-Orchestra-Operator-Roles": "artio-orchestra-admins"}
 
 
 def dataset_payload(tenant_id: str = "xogta", dataset_id: str = "finance.ledger"):
@@ -191,7 +191,7 @@ def test_every_builder_binds() -> None:
     import ast
     import inspect
 
-    import raaga_master.api as api
+    import artio_orchestra_master.api as api
 
     source = inspect.getsource(api)
     tree = ast.parse(source)
