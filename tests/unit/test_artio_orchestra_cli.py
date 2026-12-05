@@ -5,16 +5,18 @@ import pytest
 
 from artio_orchestra_cli.app import main
 from artio_orchestra_kafka import InMemoryBus
-from artio_orchestra_master import EnvironmentKind, EnvironmentRegistry, TargetEnvironment
+from artio_orchestra_master import EnvironmentKind, PostgresEnvironmentRegistry, TargetEnvironment
 
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
 HAS_GIT_HISTORY = (REPOSITORY_ROOT / ".git").exists()
 
 
-def registry_database(tmp_path: Path) -> Path:
-    database = tmp_path / "registry.db"
-    registry = EnvironmentRegistry(database)
+@pytest.fixture
+def registry_dsn(postgres_dsn: str, monkeypatch) -> str:
+    """A registry holding one environment per project, named to the CLI the
+    way an operator names it: through ARTIO_ORCHESTRA_POSTGRES_DSN."""
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
     for project_id in ("finance", "marketing"):
         registry.register(
             TargetEnvironment(
@@ -29,7 +31,8 @@ def registry_database(tmp_path: Path) -> Path:
             )
         )
     registry.close()
-    return database
+    monkeypatch.setenv("ARTIO_ORCHESTRA_POSTGRES_DSN", postgres_dsn)
+    return postgres_dsn
 
 
 def environment_file(tmp_path: Path, **changes: object) -> Path:
@@ -113,14 +116,11 @@ def test_schema_validate_returns_nonzero_for_non_repository(tmp_path, capsys) ->
     assert "schemas/envelope/envelope.avsc" in output.err
 
 
-def test_environment_list_is_project_scoped_and_machine_readable(tmp_path, capsys) -> None:
-    database = registry_database(tmp_path)
+def test_environment_list_is_project_scoped_and_machine_readable(registry_dsn, capsys) -> None:
 
     exit_code = main([
         "environment",
         "list",
-        "--database",
-        str(database),
         "--project-id",
         "finance",
         "--json",
@@ -134,15 +134,12 @@ def test_environment_list_is_project_scoped_and_machine_readable(tmp_path, capsy
     assert environments[0]["endpoints"] == {"api": "https://finance.example"}
 
 
-def test_environment_show_outputs_authoritative_record(tmp_path, capsys) -> None:
-    database = registry_database(tmp_path)
+def test_environment_show_outputs_authoritative_record(registry_dsn, capsys) -> None:
 
     exit_code = main([
         "environment",
         "show",
         "finance-prod",
-        "--database",
-        str(database),
         "--project-id",
         "finance",
     ])
@@ -154,15 +151,12 @@ def test_environment_show_outputs_authoritative_record(tmp_path, capsys) -> None
     assert environment["version"] == 1
 
 
-def test_environment_show_hides_cross_project_record(tmp_path, capsys) -> None:
-    database = registry_database(tmp_path)
+def test_environment_show_hides_cross_project_record(registry_dsn, capsys) -> None:
 
     exit_code = main([
         "environment",
         "show",
         "marketing-prod",
-        "--database",
-        str(database),
         "--project-id",
         "finance",
     ])
@@ -173,32 +167,28 @@ def test_environment_show_hides_cross_project_record(tmp_path, capsys) -> None:
     assert "environment not found" in output.err
 
 
-def test_environment_inspection_does_not_create_database(tmp_path, capsys) -> None:
-    database = tmp_path / "missing.db"
+def test_environment_inspection_refuses_without_a_database(monkeypatch, capsys) -> None:
+    monkeypatch.delenv("ARTIO_ORCHESTRA_POSTGRES_DSN", raising=False)
 
     exit_code = main([
         "environment",
         "list",
-        "--database",
-        str(database),
         "--project-id",
         "finance",
     ])
 
+    output = capsys.readouterr()
     assert exit_code == 1
-    assert not database.exists()
-    assert "registry database does not exist" in capsys.readouterr().err
+    assert output.out == ""
+    assert "PostgreSQL DSN is required" in output.err
 
 
-def test_environment_register_persists_authoritative_record(tmp_path, capsys) -> None:
-    database = registry_database(tmp_path)
+def test_environment_register_persists_authoritative_record(registry_dsn, tmp_path, capsys) -> None:
     definition = environment_file(tmp_path)
 
     exit_code = main([
         "environment",
         "register",
-        "--database",
-        str(database),
         "--project-id",
         "analytics",
         "--file",
@@ -212,19 +202,16 @@ def test_environment_register_persists_authoritative_record(tmp_path, capsys) ->
     assert registered["project_id"] == "analytics"
     assert registered["kind"] == "CLOUD_PROJECT"
     assert registered["serving_agents"] == ["analytics-agent-a", "analytics-agent-b"]
-    registry = EnvironmentRegistry(database)
+    registry = PostgresEnvironmentRegistry(registry_dsn)
     assert registry.get("analytics-prod").runtime_identity_ref == "gcp:analytics-runner"
     registry.close()
 
 
-def test_environment_register_is_idempotent_but_rejects_conflict(tmp_path, capsys) -> None:
-    database = registry_database(tmp_path)
+def test_environment_register_is_idempotent_but_rejects_conflict(registry_dsn, tmp_path, capsys) -> None:
     definition = environment_file(tmp_path)
     arguments = [
         "environment",
         "register",
-        "--database",
-        str(database),
         "--project-id",
         "analytics",
         "--file",
@@ -240,15 +227,12 @@ def test_environment_register_is_idempotent_but_rejects_conflict(tmp_path, capsy
     assert "already exists" in capsys.readouterr().err
 
 
-def test_environment_register_rejects_unknown_fields_without_mutation(tmp_path, capsys) -> None:
-    database = registry_database(tmp_path)
+def test_environment_register_rejects_unknown_fields_without_mutation(registry_dsn, tmp_path, capsys) -> None:
     definition = environment_file(tmp_path, project_id="wrong-place")
 
     exit_code = main([
         "environment",
         "register",
-        "--database",
-        str(database),
         "--project-id",
         "analytics",
         "--file",
@@ -257,20 +241,17 @@ def test_environment_register_rejects_unknown_fields_without_mutation(tmp_path, 
 
     assert exit_code == 1
     assert "unknown fields: project_id" in capsys.readouterr().err
-    registry = EnvironmentRegistry(database)
+    registry = PostgresEnvironmentRegistry(registry_dsn)
     assert registry.list_for_project("analytics") == []
     registry.close()
 
 
-def test_environment_register_rejects_non_string_identity_without_mutation(tmp_path, capsys) -> None:
-    database = registry_database(tmp_path)
+def test_environment_register_rejects_non_string_identity_without_mutation(registry_dsn, tmp_path, capsys) -> None:
     definition = environment_file(tmp_path, runtime_identity_ref=None)
 
     exit_code = main([
         "environment",
         "register",
-        "--database",
-        str(database),
         "--project-id",
         "analytics",
         "--file",
@@ -279,6 +260,6 @@ def test_environment_register_rejects_non_string_identity_without_mutation(tmp_p
 
     assert exit_code == 1
     assert "requires non-empty strings: runtime_identity_ref" in capsys.readouterr().err
-    registry = EnvironmentRegistry(database)
+    registry = PostgresEnvironmentRegistry(registry_dsn)
     assert registry.list_for_project("analytics") == []
     registry.close()

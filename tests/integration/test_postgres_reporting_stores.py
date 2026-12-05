@@ -1,7 +1,6 @@
 """Run trends, reports, workload metering and the evidence archive ledger
 against real PostgreSQL.
 
-These four stores were SQLite-only until the Master became PostgreSQL-only.
 Each test writes through one store instance and reads through a second, so
 what is checked is the database, not a connection's own view.
 """
@@ -18,18 +17,14 @@ from artio_orchestra_core import Envelope, MessageType, Outcome, OutcomeStatus
 from artio_orchestra_master.evidence_archive import (
     ChainHeadAnchor,
     EvidenceArchive,
+    PostgresEvidenceArchiveLedger,
     ProjectAnchorBlockExporter,
     verify_project_anchor_blocks,
 )
-from artio_orchestra_master.metering import WorkloadAllowanceExceeded
+from artio_orchestra_master.metering import PostgresWorkloadMeter, WorkloadAllowanceExceeded
 from artio_orchestra_master.postgres_migrations import migrate_postgres
-from artio_orchestra_master.postgres_stores import (
-    PostgresEvidenceArchiveLedger,
-    PostgresReportStore,
-    PostgresRunTrendStore,
-    PostgresWorkloadMeter,
-)
-from artio_orchestra_master.reporting import ReportDefinition
+from artio_orchestra_master.reporting import PostgresReportStore, ReportDefinition
+from artio_orchestra_master.run_trends import PostgresRunTrendStore
 
 
 DSN = os.environ.get("ARTIO_ORCHESTRA_TEST_POSTGRES_DSN")

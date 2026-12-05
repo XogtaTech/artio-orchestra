@@ -38,6 +38,7 @@ from artio_orchestra_master.retention import (
 )
 from artio_orchestra_master.scheduler import MasterScheduler
 from artio_orchestra_master.scheduler_loop import ManualRunProcessor, SchedulerLoop
+from artio_orchestra_master.scheduler_partitions import SchedulerPartitioner, SchedulingUnitSource
 from artio_orchestra_master.storage import MasterStorageConfiguration
 
 
@@ -408,6 +409,7 @@ class SchedulerApplication:
         identity_broker: Optional[IdentityBroker] = None,
         retention_coordinator: Optional[MasterRetentionCoordinator] = None,
         ready_file: Path = Path("/tmp/artio-orchestra-ready"),
+        partitioner: Optional[Any] = None,
     ) -> None:
         self._settings = settings
         self._clock = clock or (lambda: datetime.now(timezone.utc))
@@ -426,7 +428,7 @@ class SchedulerApplication:
             outbox = storage.dispatch_outbox()
             notification_outbox = storage.notifications()
             metrics = storage.retention_metrics()
-            leader_lease = storage.scheduler_leader()
+            agent_groups = storage.agent_groups()
             workload_meter = _workload_meter(settings)
             self._closeables.append(workload_meter)
             self._worker_metrics = metrics
@@ -455,11 +457,23 @@ class SchedulerApplication:
                 dispatch_outbox=outbox,
                 metrics_store=metrics,
             )
-            self._closeables.extend((outbox, states, run_requests, ledger, schedules, calendars, registry, metrics, leader_lease, notification_outbox, bus))
-        else:
-            leader_lease = None
+            # Every replica takes a fair share of the scheduling units; one
+            # replica alone holds them all and schedules exactly as a single
+            # scheduler always has.
+            partitioner = SchedulerPartitioner(
+                SchedulingUnitSource(agent_groups, registry),
+                storage.scheduler_leases(),
+                settings.scheduler_leader_id,
+                settings.scheduler_leader_lease_seconds,
+                settings.scheduler_poll_seconds,
+            )
+            # Closing the partitioner hands this replica's units to the others
+            # at once instead of after its leases expire. It is closed first,
+            # so a store failing to close cannot keep it from doing that.
+            self._closeables[:0] = [partitioner]
+            self._closeables.extend((outbox, states, run_requests, ledger, schedules, calendars, registry, agent_groups, metrics, notification_outbox, bus))
         self._scheduler_loop = scheduler_loop
-        self._leader_lease = leader_lease
+        self._partitioner = partitioner
         self._retention_coordinator = retention_coordinator
         self._next_retention = self._clock()
         self._ready_file = ready_file
@@ -471,15 +485,16 @@ class SchedulerApplication:
         while not self._stop_event.is_set():
             try:
                 now = self._clock()
-                if self._leader_lease is not None and not self._leader_lease.acquire(
-                    self._settings.scheduler_leader_id,
-                    now,
-                    self._settings.scheduler_leader_lease_seconds,
-                ):
-                    self._stop_event.wait(self._settings.scheduler_poll_seconds)
-                    continue
-                self._scheduler_loop.run_once(now)
-                if self._retention_coordinator is not None and now >= self._next_retention:
+                if self._partitioner is None:
+                    coordinator = True
+                    self._scheduler_loop.run_once(now)
+                else:
+                    assignment = self._partitioner.assign(now)
+                    coordinator = assignment.coordinator
+                    self._scheduler_loop.run_once(now, assignment)
+                # Retention purges the whole database, so it is the one job
+                # that runs once across replicas, under the coordinator lease.
+                if coordinator and self._retention_coordinator is not None and now >= self._next_retention:
                     self._retention_coordinator.run_once(now)
                     self._next_retention = now + timedelta(
                         seconds=self._retention_coordinator.purge_interval_seconds

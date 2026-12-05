@@ -1,12 +1,13 @@
 import csv
 import io
 import json
-import sqlite3
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from threading import RLock
-from typing import Callable, List, Optional, Sequence, Tuple, Union
+from typing import Callable, List, Optional, Sequence, Tuple
+
+from artio_orchestra_master.postgres import PostgresConnection
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
 
 RUN_REPORT_COLUMNS = (
@@ -56,29 +57,11 @@ class ReportDefinition:
             raise ValueError("last_delivered_at must be timezone-aware")
 
 
-class SQLiteReportStore:
-    def __init__(self, database: Union[str, Path] = ":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        self._connection.row_factory = sqlite3.Row
+class PostgresReportStore:
+    def __init__(self, dsn: str) -> None:
+        migrate_postgres_component(dsn, "reports")
+        self._connection = PostgresConnection(dsn)
         self._lock = RLock()
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS report_definitions (
-                    project_id TEXT NOT NULL,
-                    report_id TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    columns_json TEXT NOT NULL,
-                    output_format TEXT NOT NULL,
-                    job_id TEXT,
-                    status TEXT,
-                    delivery_interval_minutes INTEGER,
-                    destination TEXT,
-                    last_delivered_at TEXT,
-                    PRIMARY KEY (project_id, report_id)
-                )
-                """
-            )
 
     def put(self, report: ReportDefinition) -> None:
         with self._lock, self._connection:
@@ -88,7 +71,7 @@ class SQLiteReportStore:
                     project_id, report_id, name, columns_json, output_format,
                     job_id, status, delivery_interval_minutes, destination,
                     last_delivered_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT(project_id, report_id) DO UPDATE SET
                     name = excluded.name,
                     columns_json = excluded.columns_json,
@@ -116,7 +99,7 @@ class SQLiteReportStore:
     def get(self, project_id: str, report_id: str) -> ReportDefinition:
         with self._lock:
             row = self._connection.execute(
-                "SELECT * FROM report_definitions WHERE project_id = ? AND report_id = ?",
+                "SELECT * FROM report_definitions WHERE project_id = %s AND report_id = %s",
                 (project_id, report_id),
             ).fetchone()
         if row is None:
@@ -126,7 +109,7 @@ class SQLiteReportStore:
     def list_for_project(self, project_id: str) -> List[ReportDefinition]:
         with self._lock:
             rows = self._connection.execute(
-                "SELECT * FROM report_definitions WHERE project_id = ? ORDER BY report_id",
+                "SELECT * FROM report_definitions WHERE project_id = %s ORDER BY report_id",
                 (project_id,),
             ).fetchall()
         return [self._from_row(row) for row in rows]
@@ -157,8 +140,8 @@ class SQLiteReportStore:
         with self._lock, self._connection:
             self._connection.execute(
                 """
-                UPDATE report_definitions SET last_delivered_at = ?
-                WHERE project_id = ? AND report_id = ?
+                UPDATE report_definitions SET last_delivered_at = %s
+                WHERE project_id = %s AND report_id = %s
                 """,
                 (at.astimezone(timezone.utc).isoformat(), report.project_id, report.report_id),
             )
@@ -209,7 +192,7 @@ def render_report(report: ReportDefinition, runs: Sequence[object]) -> str:
 
 
 class ReportDeliveryService:
-    def __init__(self, reports: SQLiteReportStore, runs, sender: Callable) -> None:
+    def __init__(self, reports: PostgresReportStore, runs, sender: Callable) -> None:
         self._reports = reports
         self._runs = runs
         self._sender = sender

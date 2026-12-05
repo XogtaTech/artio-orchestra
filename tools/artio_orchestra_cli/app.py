@@ -10,7 +10,6 @@ from ci.check_schema_compatibility import check_repository
 from artio_orchestra_core import ContractCodec
 from artio_orchestra_master import (
     EnvironmentKind,
-    EnvironmentRegistry,
     PostgresEnvironmentRegistry,
     TargetEnvironment,
 )
@@ -74,10 +73,8 @@ def _environment_value(environment: TargetEnvironment) -> Dict[str, object]:
     return value
 
 
-def list_environments(
-    database: Optional[Path], project_id: str, postgres_dsn: Optional[str] = None
-) -> List[Dict[str, object]]:
-    registry = _environment_registry(database, postgres_dsn)
+def list_environments(postgres_dsn: Optional[str], project_id: str) -> List[Dict[str, object]]:
+    registry = _environment_registry(postgres_dsn)
     try:
         return [_environment_value(item) for item in registry.list_for_project(project_id)]
     finally:
@@ -85,12 +82,9 @@ def list_environments(
 
 
 def show_environment(
-    database: Optional[Path],
-    project_id: str,
-    environment_id: str,
-    postgres_dsn: Optional[str] = None,
+    postgres_dsn: Optional[str], project_id: str, environment_id: str
 ) -> Dict[str, object]:
-    registry = _environment_registry(database, postgres_dsn)
+    registry = _environment_registry(postgres_dsn)
     try:
         environment = registry.get(environment_id)
         if environment.project_id != project_id:
@@ -101,10 +95,7 @@ def show_environment(
 
 
 def register_environment(
-    database: Optional[Path],
-    project_id: str,
-    definition_path: Path,
-    postgres_dsn: Optional[str] = None,
+    postgres_dsn: Optional[str], project_id: str, definition_path: Path
 ) -> Dict[str, object]:
     value = json.loads(definition_path.read_text(encoding="utf-8"))
     if not isinstance(value, dict):
@@ -149,7 +140,7 @@ def register_environment(
         serving_agents=tuple(serving_agents),
         endpoints=endpoints,
     )
-    registry = _environment_registry(database, postgres_dsn)
+    registry = _environment_registry(postgres_dsn)
     try:
         registry.register(environment)
         return _environment_value(registry.get(environment.environment_id))
@@ -157,18 +148,10 @@ def register_environment(
         registry.close()
 
 
-def _environment_registry(
-    database: Optional[Path], postgres_dsn: Optional[str] = None
-) -> EnvironmentRegistry:
-    if postgres_dsn:
-        if database is not None:
-            raise ValueError("choose either --database or PostgreSQL, not both")
-        return PostgresEnvironmentRegistry(postgres_dsn)
-    if database is None:
-        raise ValueError("--database or ARTIO_ORCHESTRA_POSTGRES_DSN is required")
-    if not database.is_file():
-        raise ValueError("registry database does not exist: {}".format(database))
-    return EnvironmentRegistry(database)
+def _environment_registry(postgres_dsn: Optional[str]) -> PostgresEnvironmentRegistry:
+    if not postgres_dsn or not postgres_dsn.strip():
+        raise ValueError("the Master's PostgreSQL DSN is required (see --postgres-dsn-env)")
+    return PostgresEnvironmentRegistry(postgres_dsn)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -193,7 +176,6 @@ def _parser() -> argparse.ArgumentParser:
     )
     for name in ("list", "show", "register"):
         command = environment_commands.add_parser(name)
-        command.add_argument("--database", type=Path)
         command.add_argument(
             "--postgres-dsn-env",
             default="ARTIO_ORCHESTRA_POSTGRES_DSN",
@@ -275,20 +257,14 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 parsed.environment_name,
             )
         elif parsed.environment_command == "list":
-            report = list_environments(parsed.database, parsed.project_id, postgres_dsn)
+            report = list_environments(postgres_dsn, parsed.project_id)
         elif parsed.environment_command == "register":
             report = register_environment(
-                parsed.database,
-                parsed.project_id,
-                parsed.definition_path,
-                postgres_dsn,
+                postgres_dsn, parsed.project_id, parsed.definition_path
             )
         else:
             report = show_environment(
-                parsed.database,
-                parsed.project_id,
-                parsed.environment_id,
-                postgres_dsn,
+                postgres_dsn, parsed.project_id, parsed.environment_id
             )
     except Exception as error:
         print("Artio Orchestra command failed: {}".format(error), file=sys.stderr)

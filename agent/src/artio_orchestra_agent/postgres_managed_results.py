@@ -1,8 +1,8 @@
 """PostgreSQL managed-invocation results shared by all replicas of an agent.
 
-Mirrors ``SQLiteManagedResultStore`` on the shared bus database so synchronous
-invocation outcomes (Lambda ``RequestResponse``, Azure Functions HTTP) survive
-pod rescheduling, not just process restarts.
+It lives in the shared bus database so synchronous invocation outcomes
+(Lambda ``RequestResponse``, Azure Functions HTTP) survive pod rescheduling,
+not just process restarts.
 """
 
 from datetime import datetime, timezone
@@ -23,6 +23,15 @@ CREATE TABLE IF NOT EXISTS agent_managed_results (
 
 
 class PostgresManagedResultStore:
+    """Durable results for synchronous managed invocations.
+
+    Lambda ``RequestResponse`` and Azure Functions HTTP calls return their
+    outcome in the invoke response itself. Persisting it here before the
+    submit handle is handed back means an agent restart between submit and
+    finalize can still deliver the terminal result instead of losing it with
+    the process heap.
+    """
+
     def __init__(self, dsn: str, connect=None) -> None:
         if not dsn.strip():
             raise ValueError("PostgreSQL DSN is required")

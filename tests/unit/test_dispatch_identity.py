@@ -20,11 +20,11 @@ from artio_orchestra_identity import workload_identity_broker
 from artio_orchestra_master import (
     Dispatcher,
     EnvironmentKind,
-    EnvironmentRegistry,
+    PostgresEnvironmentRegistry,
     TargetEnvironment,
 )
-from artio_orchestra_master.dispatch_outbox import SQLiteDispatchOutbox
-from artio_orchestra_master.metering import SQLiteWorkloadMeter, WorkloadAllowanceExceeded
+from artio_orchestra_master.dispatch_outbox import PostgresDispatchOutbox
+from artio_orchestra_master.metering import PostgresWorkloadMeter, WorkloadAllowanceExceeded
 
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
@@ -59,8 +59,9 @@ def work(identity_ref: str) -> WorkDispatch:
     )
 
 
-def registry() -> EnvironmentRegistry:
-    result = EnvironmentRegistry()
+@pytest.fixture
+def environments(postgres_dsn) -> PostgresEnvironmentRegistry:
+    result = PostgresEnvironmentRegistry(postgres_dsn)
     result.register(
         TargetEnvironment(
             environment_id="prod-eks",
@@ -75,8 +76,7 @@ def registry() -> EnvironmentRegistry:
     return result
 
 
-def test_dispatch_rejects_ungranted_job_identity_without_publishing() -> None:
-    environments = registry()
+def test_dispatch_rejects_ungranted_job_identity_without_publishing(environments) -> None:
     bus = InMemoryBus()
     dispatcher = Dispatcher(environments, bus, ContractCodec(REPOSITORY_ROOT))
 
@@ -87,8 +87,7 @@ def test_dispatch_rejects_ungranted_job_identity_without_publishing() -> None:
     environments.close()
 
 
-def test_dispatch_uses_explicitly_granted_narrower_identity() -> None:
-    environments = registry()
+def test_dispatch_uses_explicitly_granted_narrower_identity(environments) -> None:
     environments.grant_identity("prod-eks", "finance", "irsa:ledger-runner")
     bus = InMemoryBus()
     codec = ContractCodec(REPOSITORY_ROOT)
@@ -103,11 +102,10 @@ def test_dispatch_uses_explicitly_granted_narrower_identity() -> None:
     environments.close()
 
 
-def test_dispatch_can_enqueue_resolved_work_without_publishing() -> None:
-    environments = registry()
+def test_dispatch_can_enqueue_resolved_work_without_publishing(environments, postgres_dsn) -> None:
     bus = InMemoryBus()
     codec = ContractCodec(REPOSITORY_ROOT)
-    outbox = SQLiteDispatchOutbox()
+    outbox = PostgresDispatchOutbox(postgres_dsn)
     dispatcher = Dispatcher(environments, bus, codec, outbox=outbox)
 
     resolved = dispatcher.dispatch(work("irsa:finance-runner"))
@@ -119,10 +117,9 @@ def test_dispatch_can_enqueue_resolved_work_without_publishing() -> None:
     environments.close()
 
 
-def test_dispatch_enforces_orchestrated_workload_allowance() -> None:
-    environments = registry()
+def test_dispatch_enforces_orchestrated_workload_allowance(environments, postgres_dsn) -> None:
     bus = InMemoryBus()
-    meter = SQLiteWorkloadMeter()
+    meter = PostgresWorkloadMeter(postgres_dsn)
     meter.set_allowance("finance", 0)
     dispatcher = Dispatcher(
         environments,
@@ -138,7 +135,7 @@ def test_dispatch_enforces_orchestrated_workload_allowance() -> None:
     environments.close()
 
 
-def test_dispatch_publishes_only_vault_wrapping_handle() -> None:
+def test_dispatch_publishes_only_vault_wrapping_handle(environments) -> None:
     class VaultClient:
         def read(self, *, path, wrap_ttl):
             assert (path, wrap_ttl) == ("database/creds/finance", "900s")
@@ -150,7 +147,6 @@ def test_dispatch_publishes_only_vault_wrapping_handle() -> None:
                 }
             }
 
-    environments = registry()
     identity_ref = "vault:database/creds/finance"
     environments.grant_identity("prod-eks", "finance", identity_ref)
     bus = InMemoryBus()

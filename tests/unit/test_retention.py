@@ -6,7 +6,7 @@ from artio_orchestra_master.retention import (
     MasterRetentionCoordinator,
     RetentionPolicy,
     RetentionReport,
-    SQLiteRetentionMetrics,
+    PostgresRetentionMetrics,
 )
 
 
@@ -72,8 +72,8 @@ def test_retention_policy_and_run_time_require_valid_values() -> None:
         coordinator.run_once(datetime(2026, 7, 30))
 
 
-def test_sqlite_retention_metrics_accumulate_and_render(tmp_path) -> None:
-    metrics = SQLiteRetentionMetrics(tmp_path / "retention.db")
+def test_postgres_retention_metrics_accumulate_and_render(postgres_dsn) -> None:
+    metrics = PostgresRetentionMetrics(postgres_dsn)
     at = datetime(2026, 7, 30, 12, 0, tzinfo=timezone.utc)
 
     metrics.record(RetentionReport({"scheduler_runs": 3}), at)

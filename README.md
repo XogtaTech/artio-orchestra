@@ -172,6 +172,11 @@ python3 -m venv .venv
 .venv/bin/pytest
 ```
 
+Tests that store anything need PostgreSQL, Orchestra's only database. Point
+`ARTIO_ORCHESTRA_TEST_POSTGRES_DSN` at a database the tests may create schemas
+in (CI runs a `postgres:17` service for this); each test gets an empty schema
+and drops it afterwards. Without the variable those tests skip and say why.
+
 Install the optional native Kafka client when connecting to a broker:
 
 ```bash

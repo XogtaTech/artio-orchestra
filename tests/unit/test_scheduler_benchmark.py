@@ -29,3 +29,19 @@ def test_percentile_uses_nearest_rank() -> None:
     assert MODULE.percentile(values, 0.50) == 50
     assert MODULE.percentile(values, 0.95) == 95
     assert MODULE.percentile(values, 0.99) == 99
+
+
+def test_partitioned_benchmark_gives_each_unit_its_own_jobs() -> None:
+    first = MODULE.build_jobs(2, "unit-0")
+    second = MODULE.build_jobs(2, "unit-1")
+
+    assert [job.job.job_id for job in first + second] == [
+        "unit-0-job-00000", "unit-0-job-00001", "unit-1-job-00000", "unit-1-job-00001",
+    ]
+    assert {job.job.launch_spec.target_environment_ref for job in second} == {"unit-1"}
+
+
+@pytest.mark.parametrize("schedulers, count, message", [(0, 10000, "at least 1"), (2, 9999, "at least 10000")])
+def test_partitioned_benchmark_refuses_bad_arguments(schedulers, count, message) -> None:
+    with pytest.raises(ValueError, match=message):
+        MODULE.run_partitioned(schedulers, count, "postgresql://unused")

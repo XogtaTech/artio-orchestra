@@ -3,7 +3,7 @@ from typing import Any, Dict, Mapping, Optional
 
 from artio_orchestra_agent.drivers import DriverResult
 from artio_orchestra_agent.governance import managed_handoff
-from artio_orchestra_agent.managed_results import SQLiteManagedResultStore
+from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
 from artio_orchestra_agent.provider_retry import call_with_retries
 from artio_orchestra_agent.remote_drivers import RemoteStatus
 
@@ -12,7 +12,7 @@ class AzureFunctionManagedClient:
     def __init__(
         self,
         client: Any,
-        result_store: Optional[SQLiteManagedResultStore] = None,
+        result_store: Optional[PostgresManagedResultStore] = None,
         retry: Any = call_with_retries,
     ) -> None:
         self._client = client

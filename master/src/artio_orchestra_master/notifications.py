@@ -1,13 +1,12 @@
-import sqlite3
 import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from threading import RLock
-from typing import Any, Callable, List, Mapping, Optional, Union
+from typing import Any, Callable, List, Mapping, Optional
 from urllib.request import Request, urlopen
 
-from artio_orchestra_master.database import SQLiteMigration, configure_sqlite, migrate_sqlite, require_columns
+from artio_orchestra_master.postgres import PostgresConnection
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
 
 @dataclass(frozen=True)
@@ -25,81 +24,11 @@ class Notification:
     last_error: Optional[str] = None
 
 
-def _upgrade_notification_outbox(connection: sqlite3.Connection) -> None:
-    columns = {row[1] for row in connection.execute("PRAGMA table_info(notification_outbox)")}
-    if "attempt_count" in columns:
-        return
-    connection.execute("ALTER TABLE notification_outbox RENAME TO notification_outbox_v1")
-    connection.execute(
-        """
-        CREATE TABLE notification_outbox (
-            notification_id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            channel TEXT NOT NULL,
-            subject TEXT NOT NULL,
-            message TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            status TEXT NOT NULL CHECK (status IN ('PENDING', 'CLAIMED', 'SENT')),
-            attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
-            available_at TEXT,
-            claimed_at TEXT,
-            last_error TEXT
-        )
-        """
-    )
-    connection.execute(
-        """
-        INSERT INTO notification_outbox (
-            notification_id, project_id, channel, subject, message, created_at, status
-        )
-        SELECT notification_id, project_id, channel, subject, message, created_at, status
-        FROM notification_outbox_v1
-        """
-    )
-    connection.execute("DROP TABLE notification_outbox_v1")
-
-
-class SQLiteNotificationOutbox:
-    def __init__(self, database: Union[str, Path] = ":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        configure_sqlite(self._connection)
+class PostgresNotificationOutbox:
+    def __init__(self, dsn: str) -> None:
+        migrate_postgres_component(dsn, "notifications")
+        self._connection = PostgresConnection(dsn)
         self._lock = RLock()
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS notification_outbox (
-                    notification_id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    channel TEXT NOT NULL,
-                    subject TEXT NOT NULL,
-                    message TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    status TEXT NOT NULL CHECK (status IN ('PENDING', 'CLAIMED', 'SENT')),
-                    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
-                    available_at TEXT,
-                    claimed_at TEXT,
-                    last_error TEXT
-                )
-                """
-            )
-        migrate_sqlite(
-            self._connection,
-            "notifications",
-            (SQLiteMigration(1, require_columns({
-                "notification_outbox": (
-                    "notification_id", "project_id", "channel", "subject",
-                    "message", "created_at", "status",
-                ),
-            })), SQLiteMigration(2, _upgrade_notification_outbox)),
-        )
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_notification_outbox_sent_created_at
-                ON notification_outbox (created_at)
-                WHERE status = 'SENT'
-                """
-            )
 
     def enqueue(self, notification: Notification) -> Notification:
         if notification.created_at.tzinfo is None:
@@ -117,11 +46,12 @@ class SQLiteNotificationOutbox:
         with self._lock, self._connection:
             cursor = self._connection.execute(
                 """
-                INSERT OR IGNORE INTO notification_outbox (
+                INSERT INTO notification_outbox (
                     notification_id, project_id, channel, subject, message,
                     created_at, status, attempt_count, available_at, claimed_at,
                     last_error
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
                 """,
                 (
                     notification.notification_id,
@@ -151,7 +81,7 @@ class SQLiteNotificationOutbox:
                 SELECT notification_id, project_id, channel, subject, message,
                        created_at, status, attempt_count, available_at,
                        claimed_at, last_error
-                FROM notification_outbox WHERE notification_id = ?
+                FROM notification_outbox WHERE notification_id = %s
                 """,
                 (notification_id,),
             ).fetchone()
@@ -166,8 +96,8 @@ class SQLiteNotificationOutbox:
                 SELECT notification_id, project_id, channel, subject, message,
                        created_at, status, attempt_count, available_at,
                        claimed_at, last_error
-                FROM notification_outbox WHERE project_id = ?
-                ORDER BY created_at DESC, notification_id DESC LIMIT ?
+                FROM notification_outbox WHERE project_id = %s
+                ORDER BY created_at DESC, notification_id DESC LIMIT %s
                 """,
                 (project_id, limit),
             ).fetchall()
@@ -182,13 +112,13 @@ class SQLiteNotificationOutbox:
         normalized = at.astimezone(timezone.utc)
         expired = normalized - timedelta(seconds=lease_seconds)
         with self._lock:
-            self._connection.execute("BEGIN IMMEDIATE")
+            self._connection.begin_serialized()
             try:
                 row = self._connection.execute(
                     """
                     SELECT notification_id FROM notification_outbox
-                    WHERE (status = 'PENDING' AND (available_at IS NULL OR available_at <= ?))
-                       OR (status = 'CLAIMED' AND claimed_at <= ?)
+                    WHERE (status = 'PENDING' AND (available_at IS NULL OR available_at <= %s))
+                       OR (status = 'CLAIMED' AND claimed_at <= %s)
                     ORDER BY created_at, notification_id LIMIT 1
                     """,
                     (normalized.isoformat(), expired.isoformat()),
@@ -200,8 +130,8 @@ class SQLiteNotificationOutbox:
                     """
                     UPDATE notification_outbox SET
                         status = 'CLAIMED', attempt_count = attempt_count + 1,
-                        available_at = NULL, claimed_at = ?, last_error = NULL
-                    WHERE notification_id = ?
+                        available_at = NULL, claimed_at = %s, last_error = NULL
+                    WHERE notification_id = %s
                     """,
                     (normalized.isoformat(), row[0]),
                 )
@@ -218,7 +148,7 @@ class SQLiteNotificationOutbox:
                 """
                 UPDATE notification_outbox SET
                     status = 'SENT', available_at = NULL, claimed_at = NULL
-                WHERE notification_id = ? AND status = 'CLAIMED' AND claimed_at = ?
+                WHERE notification_id = %s AND status = 'CLAIMED' AND claimed_at = %s
                 """,
                 (notification_id, claimed_at.astimezone(timezone.utc).isoformat()),
             )
@@ -233,9 +163,9 @@ class SQLiteNotificationOutbox:
             cursor = self._connection.execute(
                 """
                 UPDATE notification_outbox SET
-                    status = 'PENDING', available_at = ?, claimed_at = NULL,
-                    last_error = ?
-                WHERE notification_id = ? AND status = 'CLAIMED' AND claimed_at = ?
+                    status = 'PENDING', available_at = %s, claimed_at = NULL,
+                    last_error = %s
+                WHERE notification_id = %s AND status = 'CLAIMED' AND claimed_at = %s
                 """,
                 (available_at.isoformat(), error, notification_id, claimed_at.astimezone(timezone.utc).isoformat()),
             )
@@ -251,11 +181,11 @@ class SQLiteNotificationOutbox:
             cursor = self._connection.execute(
                 """
                 DELETE FROM notification_outbox
-                WHERE rowid IN (
-                    SELECT rowid FROM notification_outbox
-                    WHERE status = 'SENT' AND created_at < ?
+                WHERE ctid IN (
+                    SELECT ctid FROM notification_outbox
+                    WHERE status = 'SENT' AND created_at < %s
                     ORDER BY created_at ASC
-                    LIMIT ?
+                    LIMIT %s
                 )
                 """,
                 (before.astimezone(timezone.utc).isoformat(), limit),
@@ -280,7 +210,7 @@ class SQLiteNotificationOutbox:
             SELECT notification_id, project_id, channel, subject, message,
                    created_at, status, attempt_count, available_at,
                    claimed_at, last_error
-            FROM notification_outbox WHERE notification_id = ?
+            FROM notification_outbox WHERE notification_id = %s
             """,
             (notification_id,),
         ).fetchone()

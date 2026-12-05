@@ -168,6 +168,6 @@ auth -X POST "$MASTER/projects/$PROJECT/runs/<run-id>/cancel" \
 | Symptom | First stop |
 | --- | --- |
 | Run stuck RUNNING | Agent logs + `child-airflows/health`; stale heartbeats mean a blocked worker |
-| Request never DISPATCHED | Scheduler gates (dependencies/resources) or leader lease; check `/metrics` worker counters |
+| Request never DISPATCHED | Scheduler gates (dependencies/resources), or no scheduler replica holds the job's scheduling unit (`scheduler_leader_lease`, `scheduler:unit:*` rows); check `/metrics` worker counters |
 | Outcomes missing but job ran | Outcome topic lag — postgres transport: `artio_orchestra_bus_lag` on `/metrics`; kafka: consumer group lag |
 | Everything 401 | Auth mode vs. console token injection (see master chart README) |

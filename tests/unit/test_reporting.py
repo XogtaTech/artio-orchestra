@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from artio_orchestra_master.reporting import (
     ReportDefinition,
     ReportDeliveryService,
-    SQLiteReportStore,
+    PostgresReportStore,
     render_report,
 )
 from artio_orchestra_master.state_store import RunRecord
@@ -42,8 +42,8 @@ def report(output_format="JSON", **values):
     )
 
 
-def test_report_definitions_persist_and_remain_project_scoped() -> None:
-    store = SQLiteReportStore()
+def test_report_definitions_persist_and_remain_project_scoped(postgres_dsn) -> None:
+    store = PostgresReportStore(postgres_dsn)
     store.put(report(status="FAILED"))
 
     saved = store.get("finance", "daily-failures")
@@ -66,8 +66,8 @@ def test_json_and_csv_exports_use_selected_columns() -> None:
     )
 
 
-def test_scheduled_delivery_is_idempotent_until_next_interval() -> None:
-    store = SQLiteReportStore()
+def test_scheduled_delivery_is_idempotent_until_next_interval(postgres_dsn) -> None:
+    store = PostgresReportStore(postgres_dsn)
     scheduled = report(
         delivery_interval_minutes=60,
         destination="s3://finance-reports/daily-failures",

@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 
 from artio_orchestra_core import Envelope, MessageType, Outcome, OutcomeStatus
-from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
+from artio_orchestra_master.state_store import PostgresSchedulerStateStore
 
 
 def outcome(
@@ -51,9 +51,8 @@ def outcome(
     )
 
 
-def test_project_event_is_idempotent_persistent_and_consumable(tmp_path) -> None:
-    database = tmp_path / "scheduler-state.db"
-    store = SQLiteSchedulerStateStore(database)
+def test_project_event_is_idempotent_persistent_and_consumable(postgres_dsn) -> None:
+    store = PostgresSchedulerStateStore(postgres_dsn)
     occurrence = "ledger-request-2026-07-31"
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
 
@@ -66,7 +65,7 @@ def test_project_event_is_idempotent_persistent_and_consumable(tmp_path) -> None
     )
     store.close()
 
-    reopened = SQLiteSchedulerStateStore(database)
+    reopened = PostgresSchedulerStateStore(postgres_dsn)
     assert reopened.current_state().project_events == frozenset(
         {("finance", "ledger.requested")}
     )
@@ -75,8 +74,8 @@ def test_project_event_is_idempotent_persistent_and_consumable(tmp_path) -> None
     reopened.close()
 
 
-def test_same_event_key_is_isolated_by_project() -> None:
-    store = SQLiteSchedulerStateStore()
+def test_same_event_key_is_isolated_by_project(postgres_dsn) -> None:
+    store = PostgresSchedulerStateStore(postgres_dsn)
     store.record_event("finance", "close.requested", "finance-close")
     store.record_event("marketing", "close.requested", "marketing-close")
 
@@ -87,8 +86,8 @@ def test_same_event_key_is_isolated_by_project() -> None:
     )
 
 
-def test_purge_consumed_events_removes_old_rows_in_bounded_batches() -> None:
-    store = SQLiteSchedulerStateStore()
+def test_purge_consumed_events_removes_old_rows_in_bounded_batches(postgres_dsn) -> None:
+    store = PostgresSchedulerStateStore(postgres_dsn)
     old_at = datetime(2026, 7, 1, tzinfo=timezone.utc)
     recent_at = datetime(2026, 7, 30, tzinfo=timezone.utc)
     store.record_event("finance", "old", "old-occurrence", old_at)
@@ -97,7 +96,7 @@ def test_purge_consumed_events_removes_old_rows_in_bounded_batches() -> None:
     store.consume_event("finance", "old")
     store.consume_event("finance", "recent")
     store._connection.executemany(
-        "UPDATE scheduler_events SET consumed_at = ? WHERE occurrence_id = ?",
+        "UPDATE scheduler_events SET consumed_at = %s WHERE occurrence_id = %s",
         ((old_at.isoformat(), "old-occurrence"), (recent_at.isoformat(), "recent-occurrence")),
     )
 
@@ -108,8 +107,8 @@ def test_purge_consumed_events_removes_old_rows_in_bounded_batches() -> None:
     assert store.purge_consumed_events(recent_at) == 0
 
 
-def test_purge_consumed_events_validates_inputs() -> None:
-    store = SQLiteSchedulerStateStore()
+def test_purge_consumed_events_validates_inputs(postgres_dsn) -> None:
+    store = PostgresSchedulerStateStore(postgres_dsn)
 
     with pytest.raises(ValueError, match="timezone-aware"):
         store.purge_consumed_events(datetime(2026, 7, 30))
@@ -119,8 +118,8 @@ def test_purge_consumed_events_validates_inputs() -> None:
         )
 
 
-def test_purge_released_reservations_preserves_active_capacity() -> None:
-    store = SQLiteSchedulerStateStore()
+def test_purge_released_reservations_preserves_active_capacity(postgres_dsn) -> None:
+    store = PostgresSchedulerStateStore(postgres_dsn)
     old_at = datetime(2026, 7, 1, tzinfo=timezone.utc)
     recent_at = datetime(2026, 7, 30, tzinfo=timezone.utc)
     store.set_resource_capacity("finance", "finance-slots", 3)
@@ -131,7 +130,7 @@ def test_purge_released_reservations_preserves_active_capacity() -> None:
     store.release_resource("reservation-old")
     store.release_resource("reservation-recent")
     store._connection.executemany(
-        "UPDATE scheduler_resource_reservations SET released_at = ? WHERE reservation_id = ?",
+        "UPDATE scheduler_resource_reservations SET released_at = %s WHERE reservation_id = %s",
         ((old_at.isoformat(), "reservation-old"), (recent_at.isoformat(), "reservation-recent")),
     )
 
@@ -146,8 +145,8 @@ def test_purge_released_reservations_preserves_active_capacity() -> None:
     ]
 
 
-def test_purge_released_reservations_validates_inputs() -> None:
-    store = SQLiteSchedulerStateStore()
+def test_purge_released_reservations_validates_inputs(postgres_dsn) -> None:
+    store = PostgresSchedulerStateStore(postgres_dsn)
 
     with pytest.raises(ValueError, match="timezone-aware"):
         store.purge_released_reservations(datetime(2026, 7, 30))
@@ -157,9 +156,8 @@ def test_purge_released_reservations_validates_inputs() -> None:
         )
 
 
-def test_outcomes_are_deduplicated_and_newest_state_survives_reopen(tmp_path) -> None:
-    database = tmp_path / "outcomes.db"
-    store = SQLiteSchedulerStateStore(database)
+def test_outcomes_are_deduplicated_and_newest_state_survives_reopen(postgres_dsn) -> None:
+    store = PostgresSchedulerStateStore(postgres_dsn)
     final_at = datetime(2026, 7, 31, 13, 5, tzinfo=timezone.utc)
     final = outcome(
         OutcomeStatus.SUCCESS,
@@ -175,7 +173,7 @@ def test_outcomes_are_deduplicated_and_newest_state_survives_reopen(tmp_path) ->
     ) is True
     store.close()
 
-    reopened = SQLiteSchedulerStateStore(database)
+    reopened = PostgresSchedulerStateStore(postgres_dsn)
     state = reopened.current_state()
     key = ("finance", "extract-ledger")
     assert state.outcomes[key] is OutcomeStatus.SUCCESS
@@ -193,9 +191,8 @@ def test_outcomes_are_deduplicated_and_newest_state_survives_reopen(tmp_path) ->
     reopened.close()
 
 
-def test_retry_attempts_remain_linked_under_one_run_after_reopen(tmp_path) -> None:
-    database = tmp_path / "attempts.db"
-    store = SQLiteSchedulerStateStore(database)
+def test_retry_attempts_remain_linked_under_one_run_after_reopen(postgres_dsn) -> None:
+    store = PostgresSchedulerStateStore(postgres_dsn)
     first = outcome(OutcomeStatus.FAILED, datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc))
     retry = outcome(
         OutcomeStatus.SUCCESS,
@@ -208,14 +205,14 @@ def test_retry_attempts_remain_linked_under_one_run_after_reopen(tmp_path) -> No
     assert store.record_outcome(retry) is True
     store.close()
 
-    run = SQLiteSchedulerStateStore(database).get_run("finance", "run-1")
+    run = PostgresSchedulerStateStore(postgres_dsn).get_run("finance", "run-1")
     assert [item.attempt_number for item in run.attempts] == [0, 1]
     assert run.attempts[1].parent_attempt_id == run.attempts[0].attempt_id
     assert run.status is OutcomeStatus.SUCCESS
 
 
-def test_resource_capacity_is_atomic_and_released_by_terminal_outcome() -> None:
-    store = SQLiteSchedulerStateStore()
+def test_resource_capacity_is_atomic_and_released_by_terminal_outcome(postgres_dsn) -> None:
+    store = PostgresSchedulerStateStore(postgres_dsn)
     at = datetime(2026, 7, 31, 13, 5, tzinfo=timezone.utc)
     dispatch_id = str(uuid4())
     store.set_resource_capacity("finance", "finance-slots", 2)
@@ -243,8 +240,8 @@ def test_resource_capacity_is_atomic_and_released_by_terminal_outcome() -> None:
     assert store.current_state().project_resources == {("finance", "finance-slots"): 2}
 
 
-def test_purge_runs_removes_old_terminal_history_in_bounded_batches() -> None:
-    store = SQLiteSchedulerStateStore()
+def test_purge_runs_removes_old_terminal_history_in_bounded_batches(postgres_dsn) -> None:
+    store = PostgresSchedulerStateStore(postgres_dsn)
     old_at = datetime(2026, 7, 1, tzinfo=timezone.utc)
     recent_at = datetime(2026, 7, 30, tzinfo=timezone.utc)
     old = outcome(OutcomeStatus.SUCCESS, old_at, run_id="run-old")
@@ -257,8 +254,8 @@ def test_purge_runs_removes_old_terminal_history_in_bounded_batches() -> None:
         store.get_run("finance", "run-old")
     assert store.get_run("finance", "run-recent").run_id == "run-recent"
 
-def test_purge_runs_preserves_active_history_and_validates_inputs() -> None:
-    store = SQLiteSchedulerStateStore()
+def test_purge_runs_preserves_active_history_and_validates_inputs(postgres_dsn) -> None:
+    store = PostgresSchedulerStateStore(postgres_dsn)
     active_at = datetime(2026, 7, 1, tzinfo=timezone.utc)
     active = outcome(OutcomeStatus.RUNNING, active_at, run_id="run-active")
     store.record_outcome(active)

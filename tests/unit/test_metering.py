@@ -4,13 +4,13 @@ import pytest
 
 from artio_orchestra_master.metering import (
     METER_NAME,
-    SQLiteWorkloadMeter,
+    PostgresWorkloadMeter,
     WorkloadAllowanceExceeded,
 )
 
 
-def test_workload_is_counted_once_per_dispatch() -> None:
-    meter = SQLiteWorkloadMeter()
+def test_workload_is_counted_once_per_dispatch(postgres_dsn) -> None:
+    meter = PostgresWorkloadMeter(postgres_dsn)
     at = datetime(2026, 8, 1, tzinfo=timezone.utc)
 
     assert meter.reserve("finance", "dispatch-1", at) is True
@@ -19,8 +19,8 @@ def test_workload_is_counted_once_per_dispatch() -> None:
     assert meter.usage("finance", "2026-08").workloads == 1
 
 
-def test_monthly_allowance_is_enforced_before_reservation() -> None:
-    meter = SQLiteWorkloadMeter()
+def test_monthly_allowance_is_enforced_before_reservation(postgres_dsn) -> None:
+    meter = PostgresWorkloadMeter(postgres_dsn)
     meter.set_allowance("finance", 1)
     at = datetime(2026, 8, 1, tzinfo=timezone.utc)
     meter.reserve("finance", "dispatch-1", at)
@@ -31,8 +31,8 @@ def test_monthly_allowance_is_enforced_before_reservation() -> None:
     assert meter.usage("finance", "2026-08").workloads == 1
 
 
-def test_allowance_resets_by_utc_billing_month() -> None:
-    meter = SQLiteWorkloadMeter()
+def test_allowance_resets_by_utc_billing_month(postgres_dsn) -> None:
+    meter = PostgresWorkloadMeter(postgres_dsn)
     meter.set_allowance("finance", 1)
 
     meter.reserve("finance", "dispatch-july", datetime(2026, 7, 31, 23, tzinfo=timezone.utc))
@@ -42,8 +42,8 @@ def test_allowance_resets_by_utc_billing_month() -> None:
     assert meter.usage("finance", "2026-08").workloads == 1
 
 
-def test_usage_exports_named_commercial_meter() -> None:
-    meter = SQLiteWorkloadMeter()
+def test_usage_exports_named_commercial_meter(postgres_dsn) -> None:
+    meter = PostgresWorkloadMeter(postgres_dsn)
     meter.set_allowance("finance", 500)
     meter.reserve("finance", "dispatch-1", datetime(2026, 8, 1, tzinfo=timezone.utc))
 

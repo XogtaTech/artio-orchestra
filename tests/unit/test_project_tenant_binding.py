@@ -11,7 +11,7 @@ name any tenant for it, and `ScheduledJob.tenant_id` is what the dispatcher
 hands to `TopicNames.work` and `TopicNames.control`. The project's work went
 to whichever tenant's topic the request asked for.
 
-`SQLiteProjectRegistry` makes the tenant a stored property of the project, and
+`PostgresProjectRegistry` makes the tenant a stored property of the project, and
 every builder in the API binds before constructing a domain object. This is
 trust-on-first-use and the tests say so in both directions: a project cannot
 be re-tenanted, and the first assertion is not authenticated — it is recorded,
@@ -24,7 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from artio_orchestra_master.api import create_api
-from artio_orchestra_master.project_registry import SQLiteProjectRegistry, TenantMismatch
+from artio_orchestra_master.project_registry import PostgresProjectRegistry, TenantMismatch
 
 
 def headers(project_id: str = "finance", operator_id: str = "rajesh"):
@@ -46,8 +46,8 @@ def dataset_payload(tenant_id: str = "xogta", dataset_id: str = "finance.ledger"
 
 # ── the registry itself ───────────────────────────────────────────────────────
 
-def test_the_first_assertion_binds_and_later_ones_must_agree() -> None:
-    projects = SQLiteProjectRegistry()
+def test_the_first_assertion_binds_and_later_ones_must_agree(postgres_dsn) -> None:
+    projects = PostgresProjectRegistry(postgres_dsn)
 
     assert projects.bind("finance", "xogta", "alice") == "xogta"
     # Same tenant from a different operator is not a conflict; it is the
@@ -61,9 +61,9 @@ def test_the_first_assertion_binds_and_later_ones_must_agree() -> None:
     assert projects.tenant_of("finance") == "xogta"
 
 
-def test_a_blank_tenant_cannot_be_bound() -> None:
+def test_a_blank_tenant_cannot_be_bound(postgres_dsn) -> None:
     """An empty tenant would make every topic name collapse to a shared prefix."""
-    projects = SQLiteProjectRegistry()
+    projects = PostgresProjectRegistry(postgres_dsn)
 
     for blank in ("", "   "):
         with pytest.raises(ValueError, match="tenant id is required"):
@@ -72,7 +72,7 @@ def test_a_blank_tenant_cannot_be_bound() -> None:
     assert projects.tenant_of("finance") is None
 
 
-def test_two_tenants_racing_for_a_new_project_do_not_both_win() -> None:
+def test_two_tenants_racing_for_a_new_project_do_not_both_win(postgres_dsn) -> None:
     """The check-then-write ordering would let both callers pass.
 
     Two requests naming different tenants for a project that does not exist
@@ -85,7 +85,7 @@ def test_two_tenants_racing_for_a_new_project_do_not_both_win() -> None:
     This is the property the whole class exists for, so it must not be a
     matter of timing.
     """
-    projects = SQLiteProjectRegistry()
+    projects = PostgresProjectRegistry(postgres_dsn)
 
     def claim(tenant: str):
         try:
@@ -101,13 +101,13 @@ def test_two_tenants_racing_for_a_new_project_do_not_both_win() -> None:
     assert projects.tenant_of("contested") == winners[0]
 
 
-def test_the_binding_records_who_made_it() -> None:
+def test_the_binding_records_who_made_it(postgres_dsn) -> None:
     """First-use is not authenticated, so who asserted it is what there is to keep."""
-    projects = SQLiteProjectRegistry()
+    projects = PostgresProjectRegistry(postgres_dsn)
     projects.bind("finance", "xogta", "alice")
 
     row = projects._connection.execute(
-        "SELECT bound_by, bound_at FROM projects WHERE project_id = ?", ("finance",)
+        "SELECT bound_by, bound_at FROM projects WHERE project_id = %s", ("finance",)
     ).fetchone()
 
     assert row["bound_by"] == "alice"
@@ -116,8 +116,8 @@ def test_the_binding_records_who_made_it() -> None:
 
 # ── through the API, which is where it matters ────────────────────────────────
 
-def test_the_api_refuses_a_dataset_naming_a_foreign_tenant() -> None:
-    projects = SQLiteProjectRegistry()
+def test_the_api_refuses_a_dataset_naming_a_foreign_tenant(postgres_dsn) -> None:
+    projects = PostgresProjectRegistry(postgres_dsn)
     client = TestClient(create_api(projects=projects))
 
     first = client.post("/projects/finance/datasets", headers=headers(),
@@ -133,14 +133,14 @@ def test_the_api_refuses_a_dataset_naming_a_foreign_tenant() -> None:
     assert projects.tenant_of("finance") == "xogta"
 
 
-def test_the_api_refuses_a_schedule_naming_a_foreign_tenant() -> None:
+def test_the_api_refuses_a_schedule_naming_a_foreign_tenant(postgres_dsn) -> None:
     """The one that decides where work is published.
 
     A ScheduledJob's tenant_id becomes TopicNames.work(tenant, project), so
     before the binding this was the field that chose whose agents were asked
     to run a project's jobs.
     """
-    projects = SQLiteProjectRegistry()
+    projects = PostgresProjectRegistry(postgres_dsn)
     projects.bind("finance", "xogta", "setup")
     client = TestClient(create_api(projects=projects))
 
@@ -155,14 +155,14 @@ def test_the_api_refuses_a_schedule_naming_a_foreign_tenant() -> None:
     assert "rival" in response.json()["detail"]
 
 
-def test_the_binding_is_remembered_across_requests() -> None:
+def test_the_binding_is_remembered_across_requests(postgres_dsn) -> None:
     """The positive half.
 
     A registry that refused every second request would satisfy the tests above
     and make the product unusable, so this checks the ordinary case: the same
     tenant, again and again, is fine.
     """
-    projects = SQLiteProjectRegistry()
+    projects = PostgresProjectRegistry(postgres_dsn)
     client = TestClient(create_api(projects=projects))
 
     for i in range(3):
@@ -171,9 +171,9 @@ def test_the_binding_is_remembered_across_requests() -> None:
         assert response.status_code == 201, response.text
 
 
-def test_two_projects_may_hold_different_tenants() -> None:
+def test_two_projects_may_hold_different_tenants(postgres_dsn) -> None:
     """The binding is per project, not a single tenant for the whole master."""
-    projects = SQLiteProjectRegistry()
+    projects = PostgresProjectRegistry(postgres_dsn)
 
     assert projects.bind("finance", "xogta") == "xogta"
     assert projects.bind("logistics", "rival") == "rival"

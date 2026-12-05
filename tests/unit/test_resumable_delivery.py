@@ -19,7 +19,7 @@ from artio_orchestra_agent import (
     LocalResourceManager,
     OutcomeReporter,
     PreemptionNotice,
-    SQLiteExecutionStore,
+    PostgresExecutionStore,
     WorkConsumer,
 )
 from artio_orchestra_agent.drivers import LocalCommandDriver
@@ -225,13 +225,13 @@ def test_progress_is_reported_before_the_terminal_outcome() -> None:
     assert codec.decode_outcome(final.value).status is OutcomeStatus.SUCCESS
 
 
-def test_spot_preemption_checkpoints_and_falls_back_without_acknowledging_early() -> None:
+def test_spot_preemption_checkpoints_and_falls_back_without_acknowledging_early(postgres_dsn) -> None:
     bus = SingleDeliveryBus()
     codec = ContractCodec(ROOT)
     driver = PreemptingCheckpointDriver()
     registry = DriverRegistry()
     registry.register(driver.runtime_types, driver)
-    store = SQLiteExecutionStore()
+    store = PostgresExecutionStore(postgres_dsn)
     consumer = WorkConsumer(
         "finance-agent-a",
         "xogta",
@@ -283,10 +283,9 @@ def test_spot_preemption_checkpoints_and_falls_back_without_acknowledging_early(
     assert completed.selected_pool == "on-demand"
 
 
-def test_preempted_dispatch_resumes_on_fallback_after_consumer_restart(tmp_path) -> None:
+def test_preempted_dispatch_resumes_on_fallback_after_consumer_restart(postgres_dsn) -> None:
     bus = InMemoryBus()
     codec = ContractCodec(ROOT)
-    database = tmp_path / "executions.db"
     request = work_request()
     request = WorkDispatch(
         **{
@@ -309,7 +308,7 @@ def test_preempted_dispatch_resumes_on_fallback_after_consumer_restart(tmp_path)
     first_driver = PreemptingCheckpointDriver()
     first_registry = DriverRegistry()
     first_registry.register(first_driver.runtime_types, first_driver)
-    first_store = SQLiteExecutionStore(database)
+    first_store = PostgresExecutionStore(postgres_dsn)
     first = WorkConsumer(
         "finance-agent-a", "xogta", "finance", bus, codec, LocalCommandDriver(),
         OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),
@@ -324,7 +323,7 @@ def test_preempted_dispatch_resumes_on_fallback_after_consumer_restart(tmp_path)
     resumed_driver = PreemptingCheckpointDriver()
     resumed_registry = DriverRegistry()
     resumed_registry.register(resumed_driver.runtime_types, resumed_driver)
-    reopened = SQLiteExecutionStore(database)
+    reopened = PostgresExecutionStore(postgres_dsn)
     restarted = WorkConsumer(
         "finance-agent-a", "xogta", "finance", bus, codec, LocalCommandDriver(),
         OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),

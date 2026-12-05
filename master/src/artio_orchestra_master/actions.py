@@ -1,15 +1,14 @@
-import sqlite3
 from datetime import datetime, timezone
-from pathlib import Path
 from threading import RLock
-from typing import Callable, Mapping, Union
+from typing import Callable, Mapping
 from uuid import NAMESPACE_URL, uuid5
 
 from artio_orchestra_core import ActionEvent, ActionType, JobAction, Outcome, OutcomeStatus
-from artio_orchestra_master.database import SQLiteMigration, configure_sqlite, migrate_sqlite, require_columns
 from artio_orchestra_master.notifications import Notification
 from artio_orchestra_master.run_requests import RunRequest
 from artio_orchestra_master.scheduler import build_work_dispatch, scheduled_trigger_type
+from artio_orchestra_master.postgres import PostgresConnection
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
 
 ActionHandler = Callable[[JobAction, Outcome], None]
@@ -93,61 +92,20 @@ class NotificationEnqueuer:
         ))
 
 
-class SQLiteActionExecutionStore:
-    def __init__(self, database: Union[str, Path] = ":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        configure_sqlite(self._connection)
+class PostgresActionExecutionStore:
+    def __init__(self, dsn: str) -> None:
+        migrate_postgres_component(dsn, "post-run-actions")
+        self._connection = PostgresConnection(dsn)
         self._lock = RLock()
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS post_run_action_executions (
-                    project_id TEXT NOT NULL,
-                    correlation_id TEXT NOT NULL,
-                    action_index INTEGER NOT NULL,
-                    status TEXT NOT NULL CHECK (status IN ('CLAIMED', 'COMPLETED')),
-                    PRIMARY KEY (project_id, correlation_id, action_index)
-                )
-                """
-            )
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS post_run_action_reruns (
-                    project_id TEXT NOT NULL,
-                    correlation_id TEXT NOT NULL,
-                    action_index INTEGER NOT NULL,
-                    rerun_message_id TEXT NOT NULL,
-                    rerun_correlation_id TEXT NOT NULL,
-                    PRIMARY KEY (project_id, correlation_id, action_index),
-                    UNIQUE (project_id, rerun_correlation_id)
-                )
-                """
-            )
-        migrate_sqlite(
-            self._connection,
-            "post-run-actions",
-            (
-                SQLiteMigration(1, require_columns({
-                    "post_run_action_executions": (
-                        "project_id", "correlation_id", "action_index", "status"
-                    ),
-                })),
-                SQLiteMigration(2, require_columns({
-                    "post_run_action_reruns": (
-                        "project_id", "correlation_id", "action_index",
-                        "rerun_message_id", "rerun_correlation_id",
-                    ),
-                })),
-            ),
-        )
 
     def claim(self, project_id: str, correlation_id: str, action_index: int) -> bool:
         with self._lock, self._connection:
             cursor = self._connection.execute(
                 """
-                INSERT OR IGNORE INTO post_run_action_executions (
+                INSERT INTO post_run_action_executions (
                     project_id, correlation_id, action_index, status
-                ) VALUES (?, ?, ?, 'CLAIMED')
+                ) VALUES (%s, %s, %s, 'CLAIMED')
+                ON CONFLICT DO NOTHING
                 """,
                 (project_id, correlation_id, action_index),
             )
@@ -156,7 +114,7 @@ class SQLiteActionExecutionStore:
             row = self._connection.execute(
                 """
                 SELECT status FROM post_run_action_executions
-                WHERE project_id = ? AND correlation_id = ? AND action_index = ?
+                WHERE project_id = %s AND correlation_id = %s AND action_index = %s
                 """,
                 (project_id, correlation_id, action_index),
             ).fetchone()
@@ -167,7 +125,7 @@ class SQLiteActionExecutionStore:
             self._connection.execute(
                 """
                 UPDATE post_run_action_executions SET status = 'COMPLETED'
-                WHERE project_id = ? AND correlation_id = ? AND action_index = ?
+                WHERE project_id = %s AND correlation_id = %s AND action_index = %s
                 """,
                 (project_id, correlation_id, action_index),
             )
@@ -177,7 +135,7 @@ class SQLiteActionExecutionStore:
             self._connection.execute(
                 """
                 DELETE FROM post_run_action_executions
-                WHERE project_id = ? AND correlation_id = ? AND action_index = ?
+                WHERE project_id = %s AND correlation_id = %s AND action_index = %s
                   AND status = 'CLAIMED'
                 """,
                 (project_id, correlation_id, action_index),
@@ -190,10 +148,11 @@ class SQLiteActionExecutionStore:
         with self._lock, self._connection:
             self._connection.execute(
                 """
-                INSERT OR IGNORE INTO post_run_action_reruns (
+                INSERT INTO post_run_action_reruns (
                     project_id, correlation_id, action_index,
                     rerun_message_id, rerun_correlation_id
-                ) VALUES (?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
                 """,
                 (project_id, correlation_id, action_index, message_id, rerun_correlation_id),
             )
@@ -201,7 +160,7 @@ class SQLiteActionExecutionStore:
                 """
                 SELECT rerun_message_id, rerun_correlation_id
                 FROM post_run_action_reruns
-                WHERE project_id = ? AND correlation_id = ? AND action_index = ?
+                WHERE project_id = %s AND correlation_id = %s AND action_index = %s
                 """,
                 (project_id, correlation_id, action_index),
             ).fetchone()
@@ -212,7 +171,7 @@ class SQLiteActionExecutionStore:
             return self._connection.execute(
                 """
                 SELECT 1 FROM post_run_action_reruns
-                WHERE project_id = ? AND rerun_correlation_id = ?
+                WHERE project_id = %s AND rerun_correlation_id = %s
                 """,
                 (project_id, correlation_id),
             ).fetchone() is not None

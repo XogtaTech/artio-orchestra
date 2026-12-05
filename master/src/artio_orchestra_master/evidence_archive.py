@@ -1,12 +1,13 @@
 import hashlib
 import json
 import re
-import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 from threading import RLock
-from typing import Mapping, Optional, Sequence, Tuple, Union
+from typing import Mapping, Optional, Sequence, Tuple
+
+from artio_orchestra_master.postgres import PostgresConnection
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
 
 CHAIN_ALGORITHM = "SHA-256-PREV-ENTRY-V1"
@@ -45,60 +46,18 @@ class ProjectAnchorBlock:
     anchored_at: datetime
 
 
-class SQLiteEvidenceArchiveLedger:
-    def __init__(self, database: Union[str, Path] = ":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        self._connection.row_factory = sqlite3.Row
+class PostgresEvidenceArchiveLedger:
+    def __init__(self, dsn: str) -> None:
+        migrate_postgres_component(dsn, "evidence-archive")
+        self._connection = PostgresConnection(dsn)
         self._lock = RLock()
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS evidence_archives (
-                    project_id TEXT NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    uri TEXT NOT NULL,
-                    record_count INTEGER NOT NULL,
-                    exported_at TEXT NOT NULL,
-                    PRIMARY KEY (project_id, sha256)
-                )
-                """
-            )
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS chain_head_anchors (
-                    project_id TEXT NOT NULL,
-                    stream_id TEXT NOT NULL,
-                    chain_value TEXT NOT NULL,
-                    uri TEXT NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    anchored_at TEXT NOT NULL,
-                    PRIMARY KEY (project_id, stream_id, chain_value)
-                )
-                """
-            )
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS project_anchor_blocks (
-                    project_id TEXT NOT NULL,
-                    sequence INTEGER NOT NULL CHECK (sequence >= 1),
-                    previous_anchor TEXT NOT NULL,
-                    heads_json TEXT NOT NULL,
-                    block_hash TEXT NOT NULL,
-                    uri TEXT NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    anchored_at TEXT NOT NULL,
-                    PRIMARY KEY (project_id, sequence),
-                    UNIQUE (project_id, block_hash)
-                )
-                """
-            )
 
     def get(self, project_id: str, digest: str) -> Optional[EvidenceArchive]:
         with self._lock:
             row = self._connection.execute(
                 """
                 SELECT * FROM evidence_archives
-                WHERE project_id = ? AND sha256 = ?
+                WHERE project_id = %s AND sha256 = %s
                 """,
                 (project_id, digest),
             ).fetchone()
@@ -116,9 +75,10 @@ class SQLiteEvidenceArchiveLedger:
         with self._lock, self._connection:
             self._connection.execute(
                 """
-                INSERT OR IGNORE INTO evidence_archives (
+                INSERT INTO evidence_archives (
                     project_id, sha256, uri, record_count, exported_at
-                ) VALUES (?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
                 """,
                 (
                     archive.project_id,
@@ -136,7 +96,7 @@ class SQLiteEvidenceArchiveLedger:
             row = self._connection.execute(
                 """
                 SELECT * FROM chain_head_anchors
-                WHERE project_id = ? AND stream_id = ? AND chain_value = ?
+                WHERE project_id = %s AND stream_id = %s AND chain_value = %s
                 """,
                 (project_id, stream_id, chain_value),
             ).fetchone()
@@ -155,9 +115,10 @@ class SQLiteEvidenceArchiveLedger:
         with self._lock, self._connection:
             self._connection.execute(
                 """
-                INSERT OR IGNORE INTO chain_head_anchors (
+                INSERT INTO chain_head_anchors (
                     project_id, stream_id, chain_value, uri, sha256, anchored_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
                 """,
                 (
                     anchor.project_id,
@@ -174,7 +135,7 @@ class SQLiteEvidenceArchiveLedger:
             row = self._connection.execute(
                 """
                 SELECT * FROM project_anchor_blocks
-                WHERE project_id = ? ORDER BY sequence DESC LIMIT 1
+                WHERE project_id = %s ORDER BY sequence DESC LIMIT 1
                 """,
                 (project_id,),
             ).fetchone()
@@ -187,7 +148,7 @@ class SQLiteEvidenceArchiveLedger:
                 INSERT INTO project_anchor_blocks (
                     project_id, sequence, previous_anchor, heads_json,
                     block_hash, uri, sha256, anchored_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     block.project_id,
@@ -220,7 +181,7 @@ class SQLiteEvidenceArchiveLedger:
 
 
 class EvidenceWormExporter:
-    def __init__(self, evidence, ledger: SQLiteEvidenceArchiveLedger, sink, prefix: str) -> None:
+    def __init__(self, evidence, ledger: PostgresEvidenceArchiveLedger, sink, prefix: str) -> None:
         self._evidence = evidence
         self._ledger = ledger
         self._sink = sink
@@ -262,7 +223,7 @@ class EvidenceWormExporter:
 
 
 class ChainHeadWormExporter:
-    def __init__(self, ledger: SQLiteEvidenceArchiveLedger, sink, prefix: str) -> None:
+    def __init__(self, ledger: PostgresEvidenceArchiveLedger, sink, prefix: str) -> None:
         self._ledger = ledger
         self._sink = sink
         self._prefix = prefix.rstrip("/")
@@ -333,7 +294,7 @@ class ChainHeadAnchorWorker:
 class ProjectAnchorBlockExporter:
     """Write one independently linked WORM anchor chain per project."""
 
-    def __init__(self, ledger: SQLiteEvidenceArchiveLedger, sink, prefix: str) -> None:
+    def __init__(self, ledger: PostgresEvidenceArchiveLedger, sink, prefix: str) -> None:
         self._ledger = ledger
         self._sink = sink
         self._prefix = prefix.rstrip("/")

@@ -1,15 +1,14 @@
 import json
-import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
 from threading import RLock
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 from uuid import uuid4
 
 from artio_orchestra_core import Outcome, OutcomeStatus
-from artio_orchestra_master.database import SQLiteMigration, configure_sqlite, migrate_sqlite, require_columns
 from artio_orchestra_master.scheduler import SchedulerState
+from artio_orchestra_master.postgres import PostgresConnection, PostgresRow
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
 
 @dataclass(frozen=True)
@@ -47,158 +46,11 @@ class RunRecord:
     attempts: List[RunAttemptRecord] = field(default_factory=list)
 
 
-class SQLiteSchedulerStateStore:
-    def __init__(self, database: Union[str, Path] = ":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        self._connection.row_factory = sqlite3.Row
-        configure_sqlite(self._connection)
+class PostgresSchedulerStateStore:
+    def __init__(self, dsn: str) -> None:
+        migrate_postgres_component(dsn, "scheduler-state")
+        self._connection = PostgresConnection(dsn)
         self._lock = RLock()
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS scheduler_events (
-                    project_id TEXT NOT NULL,
-                    event_key TEXT NOT NULL,
-                    occurrence_id TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    consumed_at TEXT,
-                    PRIMARY KEY (project_id, occurrence_id)
-                )
-                """
-            )
-            self._connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS scheduler_outcome_messages (
-                    message_id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    job_id TEXT NOT NULL,
-                    observed_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS scheduler_inflight (
-                    message_id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    job_id TEXT NOT NULL,
-                    dispatched_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS scheduler_job_outcomes (
-                    project_id TEXT NOT NULL,
-                    job_id TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    observed_at TEXT NOT NULL,
-                    exit_code INTEGER,
-                    outputs_json TEXT NOT NULL DEFAULT '{}',
-                    PRIMARY KEY (project_id, job_id)
-                );
-                CREATE TABLE IF NOT EXISTS scheduler_signals (
-                    project_id TEXT NOT NULL,
-                    signal TEXT NOT NULL,
-                    produced_at TEXT NOT NULL,
-                    PRIMARY KEY (project_id, signal)
-                );
-                CREATE TABLE IF NOT EXISTS scheduler_resources (
-                    project_id TEXT NOT NULL,
-                    resource TEXT NOT NULL,
-                    capacity INTEGER NOT NULL CHECK (capacity >= 0),
-                    PRIMARY KEY (project_id, resource)
-                );
-                CREATE TABLE IF NOT EXISTS scheduler_resource_reservations (
-                    reservation_id TEXT PRIMARY KEY,
-                    resource TEXT NOT NULL,
-                    project_id TEXT NOT NULL,
-                    job_id TEXT NOT NULL,
-                    amount INTEGER NOT NULL CHECK (amount > 0),
-                    message_id TEXT UNIQUE,
-                    claimed_at TEXT NOT NULL,
-                    released_at TEXT
-                );
-                CREATE TABLE IF NOT EXISTS scheduler_runs (
-                    project_id TEXT NOT NULL,
-                    run_id TEXT NOT NULL,
-                    job_id TEXT NOT NULL,
-                    correlation_id TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    started_at TEXT,
-                    ended_at TEXT,
-                    duration_ms INTEGER,
-                    exit_code INTEGER,
-                    error TEXT,
-                    metrics_json TEXT NOT NULL,
-                    outputs_json TEXT NOT NULL,
-                    artifact_refs_json TEXT NOT NULL,
-                    produced_datasets_json TEXT NOT NULL,
-                    downstream_signals_json TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    PRIMARY KEY (project_id, run_id)
-                );
-                CREATE TABLE IF NOT EXISTS scheduler_run_attempts (
-                    project_id TEXT NOT NULL,
-                    schedule_instance_id TEXT NOT NULL,
-                    attempt_id TEXT NOT NULL,
-                    attempt_number INTEGER NOT NULL CHECK (attempt_number >= 0),
-                    parent_attempt_id TEXT,
-                    status TEXT NOT NULL,
-                    started_at TEXT,
-                    ended_at TEXT,
-                    duration_ms INTEGER,
-                    exit_code INTEGER,
-                    error TEXT,
-                    updated_at TEXT NOT NULL,
-                    PRIMARY KEY (project_id, attempt_id),
-                    UNIQUE (project_id, schedule_instance_id, attempt_number)
-                );
-                CREATE INDEX IF NOT EXISTS idx_scheduler_runs_project_updated
-                ON scheduler_runs (project_id, updated_at DESC);
-                CREATE INDEX IF NOT EXISTS idx_scheduler_runs_job_updated
-                ON scheduler_runs (project_id, job_id, updated_at DESC);
-                CREATE INDEX IF NOT EXISTS idx_scheduler_runs_ended_at
-                ON scheduler_runs (ended_at)
-                WHERE ended_at IS NOT NULL;
-                """
-            )
-            self._connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_scheduler_events_active
-                ON scheduler_events (project_id, event_key, consumed_at)
-                """
-            )
-            self._connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_scheduler_events_consumed_at
-                ON scheduler_events (consumed_at)
-                WHERE consumed_at IS NOT NULL
-                """
-            )
-            self._connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_scheduler_reservations_released_at
-                ON scheduler_resource_reservations (released_at)
-                WHERE released_at IS NOT NULL
-                """
-            )
-        migrate_sqlite(
-            self._connection,
-            "scheduler-state",
-            (
-                SQLiteMigration(1, require_columns({
-                    "scheduler_events": ("project_id", "event_key", "occurrence_id", "consumed_at"),
-                    "scheduler_outcome_messages": ("message_id", "project_id", "job_id"),
-                    "scheduler_job_outcomes": ("project_id", "job_id", "status", "exit_code"),
-                    "scheduler_signals": ("project_id", "signal", "produced_at"),
-                    "scheduler_resources": ("project_id", "resource", "capacity"),
-                    "scheduler_resource_reservations": (
-                        "reservation_id", "project_id", "resource", "amount", "released_at"
-                    ),
-                    "scheduler_runs": ("project_id", "run_id", "job_id", "status", "updated_at"),
-                })),
-                SQLiteMigration(2, require_columns({
-                    "scheduler_run_attempts": (
-                        "project_id", "schedule_instance_id", "attempt_id",
-                        "attempt_number", "parent_attempt_id", "status", "updated_at",
-                    ),
-                })),
-            ),
-        )
-        self._ensure_outputs_column()
 
     def record_event(
         self,
@@ -216,9 +68,10 @@ class SQLiteSchedulerStateStore:
         with self._lock, self._connection:
             cursor = self._connection.execute(
                 """
-                INSERT OR IGNORE INTO scheduler_events (
+                INSERT INTO scheduler_events (
                     project_id, event_key, occurrence_id, created_at
-                ) VALUES (?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
                 """,
                 (project_id, event_key, occurrence, created_at.isoformat()),
             )
@@ -226,7 +79,7 @@ class SQLiteSchedulerStateStore:
                 existing = self._connection.execute(
                     """
                     SELECT event_key FROM scheduler_events
-                    WHERE project_id = ? AND occurrence_id = ?
+                    WHERE project_id = %s AND occurrence_id = %s
                     """,
                     (project_id, occurrence),
                 ).fetchone()
@@ -303,19 +156,6 @@ class SQLiteSchedulerStateStore:
             },
         )
 
-    def _ensure_outputs_column(self) -> None:
-        """A SQLite file created before outcomes kept their outputs gains the
-        column here. PostgreSQL gets it from its migration; PRAGMA is not
-        its language, and a failed statement there poisons the transaction."""
-        if not type(self._connection).__module__.startswith("sqlite3"):
-            return
-        columns = {row[1] for row in self._connection.execute("PRAGMA table_info(scheduler_job_outcomes)")}
-        if "outputs_json" not in columns:
-            with self._lock, self._connection:
-                self._connection.execute(
-                    "ALTER TABLE scheduler_job_outcomes ADD COLUMN outputs_json TEXT NOT NULL DEFAULT '{}'"
-                )
-
     def record_dispatch(self, project_id: str, job_id: str, message_id: str, at: datetime) -> None:
         """Hold the job's concurrency slot from the moment of dispatch.
 
@@ -327,7 +167,7 @@ class SQLiteSchedulerStateStore:
             self._connection.execute(
                 """
                 INSERT INTO scheduler_inflight (message_id, project_id, job_id, dispatched_at)
-                VALUES (?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s)
                 ON CONFLICT(message_id) DO NOTHING
                 """,
                 (message_id, project_id, job_id, normalized),
@@ -339,7 +179,7 @@ class SQLiteSchedulerStateStore:
                 """
                 SELECT event_key, occurrence_id, created_at
                 FROM scheduler_events
-                WHERE project_id = ? AND consumed_at IS NULL
+                WHERE project_id = %s AND consumed_at IS NULL
                 ORDER BY created_at DESC, occurrence_id
                 """,
                 (project_id,),
@@ -356,9 +196,10 @@ class SQLiteSchedulerStateStore:
         with self._lock, self._connection:
             inserted = self._connection.execute(
                 """
-                INSERT OR IGNORE INTO scheduler_outcome_messages (
+                INSERT INTO scheduler_outcome_messages (
                     message_id, project_id, job_id, observed_at
-                ) VALUES (?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
                 """,
                 (outcome.envelope.message_id, project_id, outcome.job_id, normalized),
             )
@@ -366,7 +207,7 @@ class SQLiteSchedulerStateStore:
                 return False
             if outcome.status is not OutcomeStatus.RUNNING:
                 self._connection.execute(
-                    "DELETE FROM scheduler_inflight WHERE message_id = ?",
+                    "DELETE FROM scheduler_inflight WHERE message_id = %s",
                     (outcome.envelope.correlation_id,),
                 )
             if outcome.status is OutcomeStatus.SKIPPED:
@@ -377,7 +218,7 @@ class SQLiteSchedulerStateStore:
                 """
                 INSERT INTO scheduler_job_outcomes (
                     project_id, job_id, status, observed_at, exit_code, outputs_json
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s)
                 ON CONFLICT(project_id, job_id) DO UPDATE SET
                     status = excluded.status,
                     observed_at = excluded.observed_at,
@@ -391,7 +232,7 @@ class SQLiteSchedulerStateStore:
             self._connection.executemany(
                 """
                 INSERT INTO scheduler_signals (project_id, signal, produced_at)
-                VALUES (?, ?, ?)
+                VALUES (%s, %s, %s)
                 ON CONFLICT(project_id, signal) DO UPDATE SET produced_at = excluded.produced_at
                 """,
                 (
@@ -405,7 +246,7 @@ class SQLiteSchedulerStateStore:
                     project_id, schedule_instance_id, attempt_id, attempt_number,
                     parent_attempt_id, status, started_at, ended_at, duration_ms,
                     exit_code, error, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT(project_id, attempt_id) DO UPDATE SET
                     status = excluded.status,
                     started_at = COALESCE(excluded.started_at, scheduler_run_attempts.started_at),
@@ -440,7 +281,7 @@ class SQLiteSchedulerStateStore:
                     started_at, ended_at, duration_ms, exit_code, error,
                     metrics_json, outputs_json, artifact_refs_json,
                     produced_datasets_json, downstream_signals_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT(project_id, run_id) DO UPDATE SET
                     job_id = excluded.job_id,
                     correlation_id = excluded.correlation_id,
@@ -482,8 +323,8 @@ class SQLiteSchedulerStateStore:
             if outcome.envelope.message_type.value == "OUTCOME_FINAL":
                 self._connection.execute(
                     """
-                    UPDATE scheduler_resource_reservations SET released_at = ?
-                    WHERE message_id = ? AND released_at IS NULL
+                    UPDATE scheduler_resource_reservations SET released_at = %s
+                    WHERE message_id = %s AND released_at IS NULL
                     """,
                     (normalized, outcome.envelope.correlation_id),
                 )
@@ -497,12 +338,12 @@ class SQLiteSchedulerStateStore:
     ) -> List[RunRecord]:
         if limit < 1 or limit > 1000:
             raise ValueError("run limit must be between 1 and 1000")
-        query = "SELECT * FROM scheduler_runs WHERE project_id = ?"
+        query = "SELECT * FROM scheduler_runs WHERE project_id = %s"
         parameters: List[object] = [project_id]
         if job_id is not None:
-            query += " AND job_id = ?"
+            query += " AND job_id = %s"
             parameters.append(job_id)
-        query += " ORDER BY updated_at DESC, run_id DESC LIMIT ?"
+        query += " ORDER BY updated_at DESC, run_id DESC LIMIT %s"
         parameters.append(limit)
         with self._lock:
             rows = self._connection.execute(query, parameters).fetchall()
@@ -511,7 +352,7 @@ class SQLiteSchedulerStateStore:
     def get_run(self, project_id: str, run_id: str) -> RunRecord:
         with self._lock:
             row = self._connection.execute(
-                "SELECT * FROM scheduler_runs WHERE project_id = ? AND run_id = ?",
+                "SELECT * FROM scheduler_runs WHERE project_id = %s AND run_id = %s",
                 (project_id, run_id),
             ).fetchone()
         if row is None:
@@ -527,17 +368,17 @@ class SQLiteSchedulerStateStore:
             cursor = self._connection.execute(
                 """
                 DELETE FROM scheduler_runs
-                WHERE rowid IN (
-                    SELECT rowid FROM scheduler_runs
-                    WHERE ended_at IS NOT NULL AND ended_at < ?
+                WHERE ctid IN (
+                    SELECT ctid FROM scheduler_runs
+                    WHERE ended_at IS NOT NULL AND ended_at < %s
                     ORDER BY ended_at ASC, run_id ASC
-                    LIMIT ?
+                    LIMIT %s
                 )
                 """,
                 (before.astimezone(timezone.utc).isoformat(), limit),
             )
             return cursor.rowcount
-    def _run_from_row(self, row: sqlite3.Row) -> RunRecord:
+    def _run_from_row(self, row: PostgresRow) -> RunRecord:
         def timestamp(name: str) -> Optional[datetime]:
             return datetime.fromisoformat(row[name]) if row[name] else None
 
@@ -565,7 +406,7 @@ class SQLiteSchedulerStateStore:
         rows = self._connection.execute(
             """
             SELECT * FROM scheduler_run_attempts
-            WHERE project_id = ? AND schedule_instance_id = ?
+            WHERE project_id = %s AND schedule_instance_id = %s
             ORDER BY attempt_number ASC
             """,
             (project_id, schedule_instance_id),
@@ -596,7 +437,7 @@ class SQLiteSchedulerStateStore:
                 """
                 SELECT COALESCE(SUM(amount), 0) AS used
                 FROM scheduler_resource_reservations
-                WHERE project_id = ? AND resource = ? AND released_at IS NULL
+                WHERE project_id = %s AND resource = %s AND released_at IS NULL
                 """,
                 (project_id, resource),
             ).fetchone()["used"]
@@ -604,7 +445,7 @@ class SQLiteSchedulerStateStore:
                 raise ValueError("resource capacity cannot be lower than active reservations")
             self._connection.execute(
                 """
-                INSERT INTO scheduler_resources (project_id, resource, capacity) VALUES (?, ?, ?)
+                INSERT INTO scheduler_resources (project_id, resource, capacity) VALUES (%s, %s, %s)
                 ON CONFLICT(project_id, resource) DO UPDATE SET capacity = excluded.capacity
                 """,
                 (project_id, resource, capacity),
@@ -617,7 +458,7 @@ class SQLiteSchedulerStateStore:
             self._connection.execute(
                 """
                 INSERT INTO scheduler_signals (project_id, signal, produced_at)
-                VALUES (?, ?, ?)
+                VALUES (%s, %s, %s)
                 ON CONFLICT(project_id, signal) DO UPDATE SET produced_at = excluded.produced_at
                 """,
                 (project_id, signal, datetime.now(timezone.utc).isoformat()),
@@ -636,7 +477,7 @@ class SQLiteSchedulerStateStore:
                 LEFT JOIN scheduler_resource_reservations AS reservations
                   ON reservations.project_id = resources.project_id
                  AND reservations.resource = resources.resource
-                WHERE resources.project_id = ? AND resources.resource = ?
+                WHERE resources.project_id = %s AND resources.resource = %s
                 GROUP BY resources.capacity
                 """,
                 (project_id, resource),
@@ -658,7 +499,7 @@ class SQLiteSchedulerStateStore:
                 LEFT JOIN scheduler_resource_reservations AS reservations
                   ON reservations.project_id = resources.project_id
                  AND reservations.resource = resources.resource
-                WHERE resources.project_id = ?
+                WHERE resources.project_id = %s
                 GROUP BY resources.resource, resources.capacity
                 ORDER BY resources.resource
                 """,
@@ -677,19 +518,19 @@ class SQLiteSchedulerStateStore:
         if amount < 1:
             raise ValueError("resource reservation amount must be positive")
         with self._lock:
-            self._connection.execute("BEGIN IMMEDIATE")
+            self._connection.begin_serialized()
             try:
                 existing = self._connection.execute(
                     """
                     SELECT resource, amount, project_id, job_id, released_at
-                    FROM scheduler_resource_reservations WHERE reservation_id = ?
+                    FROM scheduler_resource_reservations WHERE reservation_id = %s
                     """,
                     (reservation_id,),
                 ).fetchone()
                 if existing is not None:
                     if existing["released_at"] is not None:
                         self._connection.execute(
-                            "DELETE FROM scheduler_resource_reservations WHERE reservation_id = ?",
+                            "DELETE FROM scheduler_resource_reservations WHERE reservation_id = %s",
                             (reservation_id,),
                         )
                         existing = None
@@ -714,7 +555,7 @@ class SQLiteSchedulerStateStore:
                     LEFT JOIN scheduler_resource_reservations AS reservations
                       ON reservations.resource = resources.resource
                      AND reservations.project_id = resources.project_id
-                    WHERE resources.project_id = ? AND resources.resource = ?
+                    WHERE resources.project_id = %s AND resources.resource = %s
                     GROUP BY resources.capacity
                     """,
                     (project_id, resource),
@@ -726,7 +567,7 @@ class SQLiteSchedulerStateStore:
                     """
                     INSERT INTO scheduler_resource_reservations (
                         reservation_id, resource, project_id, job_id, amount, claimed_at
-                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    ) VALUES (%s, %s, %s, %s, %s, %s)
                     """,
                     (
                         reservation_id,
@@ -740,17 +581,16 @@ class SQLiteSchedulerStateStore:
                 self._connection.commit()
                 return True
             except Exception:
-                if self._connection.in_transaction:
-                    self._connection.rollback()
+                self._connection.rollback()
                 raise
 
     def confirm_resource(self, reservation_id: str, message_id: str) -> None:
         with self._lock, self._connection:
             cursor = self._connection.execute(
                 """
-                UPDATE scheduler_resource_reservations SET message_id = ?
-                WHERE reservation_id = ? AND released_at IS NULL
-                  AND (message_id IS NULL OR message_id = ?)
+                UPDATE scheduler_resource_reservations SET message_id = %s
+                WHERE reservation_id = %s AND released_at IS NULL
+                  AND (message_id IS NULL OR message_id = %s)
                 """,
                 (message_id, reservation_id, message_id),
             )
@@ -761,8 +601,8 @@ class SQLiteSchedulerStateStore:
         with self._lock, self._connection:
             self._connection.execute(
                 """
-                UPDATE scheduler_resource_reservations SET released_at = ?
-                WHERE reservation_id = ? AND released_at IS NULL
+                UPDATE scheduler_resource_reservations SET released_at = %s
+                WHERE reservation_id = %s AND released_at IS NULL
                 """,
                 (datetime.now(timezone.utc).isoformat(), reservation_id),
             )
@@ -776,25 +616,43 @@ class SQLiteSchedulerStateStore:
             cursor = self._connection.execute(
                 """
                 DELETE FROM scheduler_resource_reservations
-                WHERE rowid IN (
-                    SELECT rowid FROM scheduler_resource_reservations
-                    WHERE released_at IS NOT NULL AND released_at < ?
+                WHERE ctid IN (
+                    SELECT ctid FROM scheduler_resource_reservations
+                    WHERE released_at IS NOT NULL AND released_at < %s
                     ORDER BY released_at ASC, reservation_id ASC
-                    LIMIT ?
+                    LIMIT %s
                 )
                 """,
                 (before.astimezone(timezone.utc).isoformat(), limit),
             )
             return cursor.rowcount
 
-    def consume_event(self, project_id: str, event_key: str) -> None:
+    def consume_event(
+        self,
+        project_id: str,
+        event_key: str,
+        units: Optional[Sequence[str]] = None,
+        visible_since: Optional[datetime] = None,
+    ) -> None:
+        """Consume the oldest active occurrence of an event.
+
+        A scheduler that holds only some scheduling units names them, with
+        the moment before which a consumption by another unit no longer
+        counts (``visible_since``; see unit_events). The occurrence is then
+        consumed for exactly those units: the first consumption sets
+        consumed_at as before, and a unit another replica holds can still
+        fire on it until its own replica has evaluated it.
+        """
+        if units is not None:
+            self._consume_for_units(project_id, event_key, units, visible_since)
+            return
         with self._lock, self._connection:
             self._connection.execute(
                 """
-                UPDATE scheduler_events SET consumed_at = ?
-                WHERE project_id = ? AND occurrence_id = (
+                UPDATE scheduler_events SET consumed_at = %s
+                WHERE project_id = %s AND occurrence_id = (
                     SELECT occurrence_id FROM scheduler_events
-                    WHERE project_id = ? AND event_key = ? AND consumed_at IS NULL
+                    WHERE project_id = %s AND event_key = %s AND consumed_at IS NULL
                     ORDER BY created_at, occurrence_id LIMIT 1
                 )
                 """,
@@ -806,25 +664,142 @@ class SQLiteSchedulerStateStore:
                 ),
             )
 
+    def _consume_for_units(
+        self,
+        project_id: str,
+        event_key: str,
+        units: Sequence[str],
+        visible_since: Optional[datetime],
+    ) -> None:
+        if visible_since is None or visible_since.tzinfo is None:
+            raise ValueError("visible_since must be timezone-aware when units are named")
+        now = datetime.now(timezone.utc).isoformat()
+        # One statement: the occurrence chosen is the oldest one still
+        # active for at least one of these units, and it is marked consumed
+        # for all of them, as one pass over all of them would have done.
+        with self._lock, self._connection:
+            self._connection.execute(
+                """
+                WITH target AS (
+                    SELECT e.occurrence_id FROM scheduler_events e
+                    WHERE e.project_id = %s AND e.event_key = %s
+                      AND (
+                          e.consumed_at IS NULL
+                          OR (
+                              e.consumed_at > %s
+                              AND EXISTS (
+                                  SELECT 1 FROM scheduler_event_consumptions c
+                                  WHERE c.project_id = e.project_id
+                                    AND c.occurrence_id = e.occurrence_id
+                              )
+                              AND EXISTS (
+                                  SELECT 1 FROM unnest(%s::text[]) AS u(unit_id)
+                                  WHERE NOT EXISTS (
+                                      SELECT 1 FROM scheduler_event_consumptions c
+                                      WHERE c.project_id = e.project_id
+                                        AND c.occurrence_id = e.occurrence_id
+                                        AND c.unit_id = u.unit_id
+                                  )
+                              )
+                          )
+                      )
+                    ORDER BY e.created_at, e.occurrence_id LIMIT 1
+                ), marked AS (
+                    UPDATE scheduler_events SET consumed_at = COALESCE(consumed_at, %s)
+                    WHERE project_id = %s
+                      AND occurrence_id IN (SELECT occurrence_id FROM target)
+                )
+                INSERT INTO scheduler_event_consumptions (
+                    project_id, occurrence_id, unit_id, consumed_at
+                )
+                SELECT %s, target.occurrence_id, u.unit_id, %s
+                FROM target CROSS JOIN unnest(%s::text[]) AS u(unit_id)
+                ON CONFLICT DO NOTHING
+                """,
+                (
+                    project_id,
+                    event_key,
+                    visible_since.astimezone(timezone.utc).isoformat(),
+                    list(units),
+                    now,
+                    project_id,
+                    project_id,
+                    now,
+                    list(units),
+                ),
+            )
+
+    def unit_events(
+        self, units: Sequence[str], visible_since: datetime
+    ) -> Dict[str, FrozenSet[Tuple[str, str]]]:
+        """Events another unit has consumed that these units have not.
+
+        current_state() lists only occurrences nobody has consumed. When the
+        scheduling units are split across replicas, one replica consuming an
+        occurrence would hide it from units the others hold before they had
+        evaluated it, so for each named unit this adds back the occurrences
+        some other unit consumed after ``visible_since`` and it has not.
+        The bound is what keeps an occurrence from staying live for a unit
+        forever: a replica evaluates the units it holds well inside it, and
+        one that has died loses them to another inside it too. Occurrences
+        consumed before units existed have no consumption rows, and stay
+        consumed.
+        """
+        if visible_since.tzinfo is None:
+            raise ValueError("visible_since must be timezone-aware")
+        if not units:
+            return {}
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT u.unit_id, e.project_id, e.event_key
+                FROM scheduler_events e CROSS JOIN unnest(%s::text[]) AS u(unit_id)
+                WHERE e.consumed_at IS NOT NULL AND e.consumed_at > %s
+                  AND EXISTS (
+                      SELECT 1 FROM scheduler_event_consumptions c
+                      WHERE c.project_id = e.project_id AND c.occurrence_id = e.occurrence_id
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM scheduler_event_consumptions c
+                      WHERE c.project_id = e.project_id AND c.occurrence_id = e.occurrence_id
+                        AND c.unit_id = u.unit_id
+                  )
+                """,
+                (list(units), visible_since.astimezone(timezone.utc).isoformat()),
+            ).fetchall()
+        events: Dict[str, set] = {}
+        for row in rows:
+            events.setdefault(row[0], set()).add((row[1], row[2]))
+        return {unit: frozenset(keys) for unit, keys in events.items()}
+
     def purge_consumed_events(self, before: datetime, limit: int = 1000) -> int:
         if before.tzinfo is None:
             raise ValueError("retention cutoff must be timezone-aware")
         if limit < 1:
             raise ValueError("retention purge limit must be positive")
         with self._lock, self._connection:
-            cursor = self._connection.execute(
+            row = self._connection.execute(
                 """
-                DELETE FROM scheduler_events
-                WHERE rowid IN (
-                    SELECT rowid FROM scheduler_events
-                    WHERE consumed_at IS NOT NULL AND consumed_at < ?
-                    ORDER BY consumed_at ASC, occurrence_id ASC
-                    LIMIT ?
+                WITH purged AS (
+                    DELETE FROM scheduler_events
+                    WHERE ctid IN (
+                        SELECT ctid FROM scheduler_events
+                        WHERE consumed_at IS NOT NULL AND consumed_at < %s
+                        ORDER BY consumed_at ASC, occurrence_id ASC
+                        LIMIT %s
+                    )
+                    RETURNING project_id, occurrence_id
+                ), consumptions AS (
+                    DELETE FROM scheduler_event_consumptions c
+                    USING purged
+                    WHERE c.project_id = purged.project_id
+                      AND c.occurrence_id = purged.occurrence_id
                 )
+                SELECT count(*) FROM purged
                 """,
                 (before.astimezone(timezone.utc).isoformat(), limit),
-            )
-            return cursor.rowcount
+            ).fetchone()
+            return int(row[0])
 
     def close(self) -> None:
         with self._lock:

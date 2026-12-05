@@ -1,10 +1,7 @@
-import sqlite3
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from threading import RLock
-from typing import Callable, Optional, Union
+from datetime import datetime, timezone
+from typing import Callable, Optional, Protocol
 
 from artio_orchestra_kafka.bus import BusRecord
 
@@ -41,45 +38,11 @@ class ConsumerRetryRecord:
     last_error: Optional[str]
 
 
-class SQLiteConsumerRetryStore:
-    def __init__(self, database: Union[str, Path] = ":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        self._connection.row_factory = sqlite3.Row
-        self._connection.execute("PRAGMA busy_timeout = 5000")
-        self._connection.execute("PRAGMA journal_mode = WAL")
-        self._lock = RLock()
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS consumer_retries (
-                    consumer_group TEXT NOT NULL,
-                    topic TEXT NOT NULL,
-                    partition_id INTEGER NOT NULL,
-                    offset_id INTEGER NOT NULL,
-                    status TEXT NOT NULL CHECK (
-                        status IN ('RETRYING', 'COMPLETED', 'EXHAUSTED')
-                    ),
-                    attempt_count INTEGER NOT NULL CHECK (attempt_count >= 0),
-                    available_at TEXT,
-                    last_error_type TEXT,
-                    last_error TEXT,
-                    updated_at TEXT NOT NULL,
-                    PRIMARY KEY (consumer_group, topic, partition_id, offset_id)
-                )
-                """
-            )
+class ConsumerRetryStore(Protocol):
+    """Where a consumer's retry history lives. The Agent keeps it in the bus
+    database (postgres_retry), the Master in its own (consumer_retries)."""
 
-    def get(self, record: BusRecord, consumer_group: str) -> Optional[ConsumerRetryRecord]:
-        with self._lock:
-            row = self._connection.execute(
-                """
-                SELECT * FROM consumer_retries
-                WHERE consumer_group = ? AND topic = ?
-                  AND partition_id = ? AND offset_id = ?
-                """,
-                (consumer_group, record.topic, record.partition, record.offset),
-            ).fetchone()
-        return self._record(row) if row is not None else None
+    def get(self, record: BusRecord, consumer_group: str) -> Optional[ConsumerRetryRecord]: ...
 
     def record_failure(
         self,
@@ -88,83 +51,15 @@ class SQLiteConsumerRetryStore:
         error: Exception,
         at: datetime,
         settings: ConsumerRetrySettings,
-    ) -> ConsumerRetryRecord:
-        normalized = _aware(at)
-        with self._lock, self._connection:
-            existing = self.get(record, consumer_group)
-            attempts = (existing.attempt_count if existing is not None else 0) + 1
-            exhausted = attempts >= settings.max_attempts
-            delay = min(
-                settings.base_backoff_seconds * (2 ** (attempts - 1)),
-                settings.max_backoff_seconds,
-            )
-            available_at = None if exhausted else normalized + timedelta(seconds=delay)
-            message = " ".join(str(error).split())[:512] or "retryable processing failure"
-            self._connection.execute(
-                """
-                INSERT INTO consumer_retries (
-                    consumer_group, topic, partition_id, offset_id, status,
-                    attempt_count, available_at, last_error_type, last_error,
-                    updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (consumer_group, topic, partition_id, offset_id)
-                DO UPDATE SET status = excluded.status,
-                    attempt_count = excluded.attempt_count,
-                    available_at = excluded.available_at,
-                    last_error_type = excluded.last_error_type,
-                    last_error = excluded.last_error,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    consumer_group, record.topic, record.partition, record.offset,
-                    "EXHAUSTED" if exhausted else "RETRYING", attempts,
-                    available_at.isoformat() if available_at is not None else None,
-                    type(error).__name__, message, normalized.isoformat(),
-                ),
-            )
-        return self.get(record, consumer_group)  # type: ignore[return-value]
+    ) -> ConsumerRetryRecord: ...
 
-    def complete(self, record: BusRecord, consumer_group: str, at: datetime) -> None:
-        normalized = _aware(at)
-        with self._lock, self._connection:
-            self._connection.execute(
-                """
-                UPDATE consumer_retries
-                SET status = 'COMPLETED', available_at = NULL, updated_at = ?
-                WHERE consumer_group = ? AND topic = ?
-                  AND partition_id = ? AND offset_id = ?
-                """,
-                (
-                    normalized.isoformat(), consumer_group, record.topic,
-                    record.partition, record.offset,
-                ),
-            )
-
-    def close(self) -> None:
-        self._connection.close()
-
-    @staticmethod
-    def _record(row: sqlite3.Row) -> ConsumerRetryRecord:
-        return ConsumerRetryRecord(
-            consumer_group=row["consumer_group"],
-            topic=row["topic"],
-            partition=row["partition_id"],
-            offset=row["offset_id"],
-            status=row["status"],
-            attempt_count=row["attempt_count"],
-            available_at=(
-                datetime.fromisoformat(row["available_at"])
-                if row["available_at"] is not None else None
-            ),
-            last_error_type=row["last_error_type"],
-            last_error=row["last_error"],
-        )
+    def complete(self, record: BusRecord, consumer_group: str, at: datetime) -> None: ...
 
 
 class ConsumerRetryCoordinator:
     def __init__(
         self,
-        store: SQLiteConsumerRetryStore,
+        store: ConsumerRetryStore,
         settings: ConsumerRetrySettings = ConsumerRetrySettings(),  # noqa: B008 - frozen dataclass, safe shared default
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         sleeper: Callable[[float], None] = time.sleep,

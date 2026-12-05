@@ -29,6 +29,10 @@ control-plane PostgreSQL service.
 SQLite remains a local development and reference backend, not the production HA
 backend.
 
+(Superseded on that last point: Orchestra is now PostgreSQL-only, and the
+SQLite stores have been removed. Development and tests run against
+PostgreSQL too.)
+
 ## Consequences
 
 - Master stores may migrate to a shared PostgreSQL backend without violating the

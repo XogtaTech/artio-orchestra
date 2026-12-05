@@ -1,14 +1,12 @@
 from datetime import datetime, timedelta, timezone
 import json
-import sqlite3
 
 import pytest
 
-from artio_orchestra_master.notifications import Notification, NotificationDeliveryRun, NotificationDeliveryWorker, SQLiteNotificationOutbox, WebhookNotificationTransport
+from artio_orchestra_master.notifications import Notification, NotificationDeliveryRun, NotificationDeliveryWorker, PostgresNotificationOutbox, WebhookNotificationTransport
 
 
-def test_notification_outbox_is_idempotent_and_project_scoped(tmp_path) -> None:
-    database = tmp_path / "master.db"
+def test_notification_outbox_is_idempotent_and_project_scoped(postgres_dsn) -> None:
     value = Notification(
         "notification-1",
         "finance",
@@ -17,7 +15,7 @@ def test_notification_outbox_is_idempotent_and_project_scoped(tmp_path) -> None:
         "Run run-1 ended with FAILED",
         datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc),
     )
-    outbox = SQLiteNotificationOutbox(database)
+    outbox = PostgresNotificationOutbox(postgres_dsn)
 
     assert outbox.enqueue(value) == value
     assert outbox.enqueue(value) == value
@@ -25,11 +23,11 @@ def test_notification_outbox_is_idempotent_and_project_scoped(tmp_path) -> None:
     assert outbox.list_for_project("marketing") == []
     outbox.close()
 
-    assert SQLiteNotificationOutbox(database).get("notification-1") == value
+    assert PostgresNotificationOutbox(postgres_dsn).get("notification-1") == value
 
 
-def test_notification_id_cannot_change_payload() -> None:
-    outbox = SQLiteNotificationOutbox()
+def test_notification_id_cannot_change_payload(postgres_dsn) -> None:
+    outbox = PostgresNotificationOutbox(postgres_dsn)
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
     outbox.enqueue(Notification("notification-1", "finance", "ops", "A", "A", at))
 
@@ -37,10 +35,10 @@ def test_notification_id_cannot_change_payload() -> None:
         outbox.enqueue(Notification("notification-1", "finance", "ops", "B", "B", at))
 
 
-def test_outcome_redelivery_is_idempotent_after_notification_is_sent() -> None:
+def test_outcome_redelivery_is_idempotent_after_notification_is_sent(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
     value = Notification("notification-1", "finance", "ops", "A", "A", at)
-    outbox = SQLiteNotificationOutbox()
+    outbox = PostgresNotificationOutbox(postgres_dsn)
     outbox.enqueue(value)
     claimed = outbox.claim_next(at)
     outbox.mark_sent(claimed.notification_id, claimed.claimed_at)
@@ -51,20 +49,19 @@ def test_outcome_redelivery_is_idempotent_after_notification_is_sent() -> None:
     assert existing.attempt_count == 1
 
 
-def test_enqueue_rejects_prepopulated_delivery_state() -> None:
+def test_enqueue_rejects_prepopulated_delivery_state(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
 
     with pytest.raises(ValueError, match="pending delivery state"):
-        SQLiteNotificationOutbox().enqueue(
+        PostgresNotificationOutbox(postgres_dsn).enqueue(
             Notification("notification-1", "finance", "ops", "A", "A", at, status="SENT")
         )
 
 
-def test_only_one_connection_claims_a_notification_until_lease_expires(tmp_path) -> None:
-    database = tmp_path / "master.db"
+def test_only_one_connection_claims_a_notification_until_lease_expires(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
-    first = SQLiteNotificationOutbox(database)
-    second = SQLiteNotificationOutbox(database)
+    first = PostgresNotificationOutbox(postgres_dsn)
+    second = PostgresNotificationOutbox(postgres_dsn)
     first.enqueue(Notification("notification-1", "finance", "ops", "A", "A", at))
 
     claimed = first.claim_next(at)
@@ -80,9 +77,9 @@ def test_only_one_connection_claims_a_notification_until_lease_expires(tmp_path)
         first.mark_sent(claimed.notification_id, claimed.claimed_at)
 
 
-def test_delivery_worker_marks_successful_notifications_sent() -> None:
+def test_delivery_worker_marks_successful_notifications_sent(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
-    outbox = SQLiteNotificationOutbox()
+    outbox = PostgresNotificationOutbox(postgres_dsn)
     outbox.enqueue(Notification("notification-1", "finance", "ops", "A", "A", at))
     sent = []
 
@@ -97,9 +94,9 @@ def test_delivery_worker_marks_successful_notifications_sent() -> None:
     assert outbox.get("notification-1").status == "SENT"
 
 
-def test_delivery_worker_delays_failed_notifications_and_continues() -> None:
+def test_delivery_worker_delays_failed_notifications_and_continues(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
-    outbox = SQLiteNotificationOutbox()
+    outbox = PostgresNotificationOutbox(postgres_dsn)
     outbox.enqueue(Notification("notification-1", "finance", "ops", "A", "A", at))
     outbox.enqueue(Notification("notification-2", "finance", "ops", "B", "B", at))
 
@@ -119,8 +116,8 @@ def test_delivery_worker_delays_failed_notifications_and_continues() -> None:
     assert outbox.claim_next(at + timedelta(seconds=29)) is None
 
 
-def test_purge_sent_removes_old_rows_in_bounded_batches() -> None:
-    outbox = SQLiteNotificationOutbox()
+def test_purge_sent_removes_old_rows_in_bounded_batches(postgres_dsn) -> None:
+    outbox = PostgresNotificationOutbox(postgres_dsn)
     old = datetime(2026, 7, 1, tzinfo=timezone.utc)
     recent = datetime(2026, 7, 30, tzinfo=timezone.utc)
     outbox.enqueue(Notification("old", "finance", "ops", "A", "A", old))
@@ -136,8 +133,8 @@ def test_purge_sent_removes_old_rows_in_bounded_batches() -> None:
     assert outbox.get("recent").status == "SENT"
 
 
-def test_purge_sent_preserves_pending_and_claimed_rows() -> None:
-    outbox = SQLiteNotificationOutbox()
+def test_purge_sent_preserves_pending_and_claimed_rows(postgres_dsn) -> None:
+    outbox = PostgresNotificationOutbox(postgres_dsn)
     created = datetime(2026, 7, 1, tzinfo=timezone.utc)
     outbox.enqueue(Notification("pending", "finance", "ops", "A", "A", created))
     outbox.enqueue(Notification("claimed", "finance", "ops", "B", "B", created))
@@ -146,40 +143,6 @@ def test_purge_sent_preserves_pending_and_claimed_rows() -> None:
     assert outbox.purge_sent(datetime(2026, 7, 30, tzinfo=timezone.utc)) == 0
     assert outbox.get("pending").status == "PENDING"
     assert outbox.get("claimed").status == "CLAIMED"
-
-
-def test_notification_schema_v1_upgrades_without_losing_records(tmp_path) -> None:
-    database = tmp_path / "master.db"
-    connection = sqlite3.connect(str(database))
-    connection.executescript(
-        """
-        CREATE TABLE notification_outbox (
-            notification_id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            channel TEXT NOT NULL,
-            subject TEXT NOT NULL,
-            message TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            status TEXT NOT NULL CHECK (status IN ('PENDING', 'SENT'))
-        );
-        CREATE TABLE artio_orchestra_schema_versions (
-            component TEXT PRIMARY KEY,
-            version INTEGER NOT NULL,
-            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        INSERT INTO artio_orchestra_schema_versions (component, version) VALUES ('notifications', 1);
-        INSERT INTO notification_outbox VALUES (
-            'notification-1', 'finance', 'ops', 'A', 'A',
-            '2026-07-31T13:00:00+00:00', 'PENDING'
-        );
-        """
-    )
-    connection.close()
-
-    outbox = SQLiteNotificationOutbox(database)
-
-    assert outbox.get("notification-1").attempt_count == 0
-    assert outbox.claim_next(datetime(2026, 7, 31, 13, 1, tzinfo=timezone.utc)).status == "CLAIMED"
 
 
 def test_webhook_transport_resolves_configured_channel_and_posts_json() -> None:

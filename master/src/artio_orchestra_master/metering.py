@@ -1,12 +1,13 @@
 import csv
 import io
 import json
-import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 from threading import RLock
-from typing import List, Optional, Union
+from typing import List, Optional
+
+from artio_orchestra_master.postgres import PostgresConnection
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
 
 METER_NAME = "ORCHESTRATED_WORKLOADS"
@@ -24,29 +25,11 @@ class WorkloadUsage:
     allowance: Optional[int]
 
 
-class SQLiteWorkloadMeter:
-    def __init__(self, database: Union[str, Path] = ":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        self._connection.row_factory = sqlite3.Row
+class PostgresWorkloadMeter:
+    def __init__(self, dsn: str) -> None:
+        migrate_postgres_component(dsn, "workload-meter")
+        self._connection = PostgresConnection(dsn)
         self._lock = RLock()
-        with self._connection:
-            self._connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS workload_allowances (
-                    project_id TEXT PRIMARY KEY,
-                    monthly_allowance INTEGER NOT NULL CHECK (monthly_allowance >= 0)
-                );
-                CREATE TABLE IF NOT EXISTS metered_workloads (
-                    project_id TEXT NOT NULL,
-                    dispatch_id TEXT NOT NULL,
-                    period TEXT NOT NULL,
-                    dispatched_at TEXT NOT NULL,
-                    PRIMARY KEY (project_id, dispatch_id)
-                );
-                CREATE INDEX IF NOT EXISTS idx_metered_workloads_period
-                    ON metered_workloads(project_id, period);
-                """
-            )
 
     def set_allowance(self, project_id: str, monthly_allowance: int) -> None:
         if not project_id.strip():
@@ -57,7 +40,7 @@ class SQLiteWorkloadMeter:
             self._connection.execute(
                 """
                 INSERT INTO workload_allowances (project_id, monthly_allowance)
-                VALUES (?, ?)
+                VALUES (%s, %s)
                 ON CONFLICT(project_id) DO UPDATE SET
                     monthly_allowance = excluded.monthly_allowance
                 """,
@@ -71,12 +54,12 @@ class SQLiteWorkloadMeter:
             raise ValueError("project_id and dispatch_id are required")
         period = at.astimezone(timezone.utc).strftime("%Y-%m")
         with self._lock:
-            self._connection.execute("BEGIN IMMEDIATE")
+            self._connection.begin_serialized()
             try:
                 existing = self._connection.execute(
                     """
                     SELECT 1 FROM metered_workloads
-                    WHERE project_id = ? AND dispatch_id = ?
+                    WHERE project_id = %s AND dispatch_id = %s
                     """,
                     (project_id, dispatch_id),
                 ).fetchone()
@@ -86,14 +69,14 @@ class SQLiteWorkloadMeter:
                 allowance_row = self._connection.execute(
                     """
                     SELECT monthly_allowance FROM workload_allowances
-                    WHERE project_id = ?
+                    WHERE project_id = %s
                     """,
                     (project_id,),
                 ).fetchone()
                 used = self._connection.execute(
                     """
                     SELECT COUNT(*) FROM metered_workloads
-                    WHERE project_id = ? AND period = ?
+                    WHERE project_id = %s AND period = %s
                     """,
                     (project_id, period),
                 ).fetchone()[0]
@@ -108,7 +91,7 @@ class SQLiteWorkloadMeter:
                     """
                     INSERT INTO metered_workloads (
                         project_id, dispatch_id, period, dispatched_at
-                    ) VALUES (?, ?, ?, ?)
+                    ) VALUES (%s, %s, %s, %s)
                     """,
                     (
                         project_id,
@@ -128,14 +111,14 @@ class SQLiteWorkloadMeter:
             workloads = self._connection.execute(
                 """
                 SELECT COUNT(*) FROM metered_workloads
-                WHERE project_id = ? AND period = ?
+                WHERE project_id = %s AND period = %s
                 """,
                 (project_id, period),
             ).fetchone()[0]
             row = self._connection.execute(
                 """
                 SELECT monthly_allowance FROM workload_allowances
-                WHERE project_id = ?
+                WHERE project_id = %s
                 """,
                 (project_id,),
             ).fetchone()
@@ -152,7 +135,7 @@ class SQLiteWorkloadMeter:
                 """
                 SELECT project_id FROM workload_allowances
                 UNION
-                SELECT project_id FROM metered_workloads WHERE period = ?
+                SELECT project_id FROM metered_workloads WHERE period = %s
                 ORDER BY project_id
                 """,
                 (period,),

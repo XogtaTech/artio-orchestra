@@ -9,7 +9,7 @@ from artio_orchestra_core import (
 )
 from artio_orchestra_master.registry import JobDefinition
 from artio_orchestra_master.scheduler import MasterScheduler, ScheduledJob, SchedulerState
-from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
+from artio_orchestra_master.state_store import PostgresSchedulerStateStore
 
 
 def _outcome(job_id, outputs, project="retail"):
@@ -35,8 +35,8 @@ def _scheduled(job_id, dependencies, project="retail"):
     )
 
 
-def test_the_store_keeps_the_outputs_of_the_latest_outcome():
-    store = SQLiteSchedulerStateStore()
+def test_the_store_keeps_the_outputs_of_the_latest_outcome(postgres_dsn):
+    store = PostgresSchedulerStateStore(postgres_dsn)
     store.record_outcome(_outcome("ingest-customer-profile",
                                   {"param.business_date": "2026-09-01", "param.mode": "full", "stdout": "..."}))
     state = store.current_state()

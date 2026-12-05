@@ -19,13 +19,13 @@ from artio_orchestra_kafka import (
     ConsumerRetryCoordinator,
     ConsumerRetrySettings,
     InMemoryBus,
-    SQLiteConsumerRetryStore,
     TopicNames,
 )
+from artio_orchestra_kafka.postgres_retry import PostgresConsumerRetryStore
 from artio_orchestra_master import (
     Dispatcher,
     EnvironmentKind,
-    EnvironmentRegistry,
+    PostgresEnvironmentRegistry,
     OutcomeConsumer,
     TargetEnvironment,
 )
@@ -35,10 +35,10 @@ REPOSITORY_ROOT = Path(__file__).parents[2]
 NOW = datetime(2026, 7, 28, 14, 0, tzinfo=timezone.utc)
 
 
-def test_local_job_dispatches_executes_and_releases_downstream_signal() -> None:
+def test_local_job_dispatches_executes_and_releases_downstream_signal(postgres_dsn) -> None:
     bus = InMemoryBus()
     codec = ContractCodec(REPOSITORY_ROOT)
-    registry = EnvironmentRegistry()
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
     registry.register(
         TargetEnvironment(
             environment_id="prod-eks",
@@ -121,10 +121,10 @@ def test_agent_quarantines_malformed_work_without_running_driver() -> None:
     assert agent.process_once() is None
 
 
-def test_agent_quarantines_work_after_retry_budget_is_exhausted() -> None:
+def test_agent_quarantines_work_after_retry_budget_is_exhausted(postgres_dsn) -> None:
     bus = InMemoryBus()
     codec = ContractCodec(REPOSITORY_ROOT)
-    registry = EnvironmentRegistry()
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
     registry.register(
         TargetEnvironment(
             environment_id="prod-eks", name="Finance production",
@@ -138,7 +138,7 @@ def test_agent_quarantines_work_after_retry_budget_is_exhausted() -> None:
     def fail_job(*args):
         raise RuntimeError("runtime unavailable")
 
-    retry_store = SQLiteConsumerRetryStore()
+    retry_store = PostgresConsumerRetryStore(postgres_dsn)
     retries = ConsumerRetryCoordinator(
         retry_store, ConsumerRetrySettings(max_attempts=1)
     )

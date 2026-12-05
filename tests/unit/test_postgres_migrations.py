@@ -108,6 +108,7 @@ def test_postgres_migration_catalog_covers_process_owned_components() -> None:
         "child_heartbeats",
         "retention-metrics",
         "scheduler-leader",
+        "agent-groups",
         "consumer-retries",
         "run-trends",
         "reports",

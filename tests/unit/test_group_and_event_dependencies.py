@@ -11,8 +11,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from artio_orchestra_master.api import create_api
-from artio_orchestra_master.registry import EnvironmentRegistry
-from artio_orchestra_master.schedule_store import SQLiteScheduleStore
+from artio_orchestra_master.postgres_registry import PostgresEnvironmentRegistry
+from artio_orchestra_master.schedule_store import PostgresScheduleStore
 from artio_orchestra_core import (
     DependencyCondition,
     ExecutionMode,
@@ -219,9 +219,9 @@ def test_duplicate_event_triggers_are_rejected() -> None:
 
 # --- API and persistence ---------------------------------------------------
 
-def api_client():
-    registry = EnvironmentRegistry()
-    client = TestClient(create_api(registry, SQLiteScheduleStore(registry)))
+def api_client(postgres_dsn):
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    client = TestClient(create_api(registry, PostgresScheduleStore(registry, postgres_dsn)))
     client.post("/projects/finance/environments", headers=HEADERS, json={
         "environment_id": "finance-prod",
         "name": "Finance Kubernetes",
@@ -265,8 +265,8 @@ BASE_SCHEDULE = {
 }
 
 
-def test_api_round_trips_group_dependencies_and_event_lists() -> None:
-    client = api_client()
+def test_api_round_trips_group_dependencies_and_event_lists(postgres_dsn) -> None:
+    client = api_client(postgres_dsn)
     api_job(client, "rollup")
 
     created = client.post("/projects/finance/jobs/rollup/schedule", headers=HEADERS, json=dict(
@@ -286,8 +286,8 @@ def test_api_round_trips_group_dependencies_and_event_lists() -> None:
     assert [item["event_key"] for item in fetched["event_triggers"]] == ["ledger.ready", "fx.published"]
 
 
-def test_api_still_accepts_a_single_event_trigger() -> None:
-    client = api_client()
+def test_api_still_accepts_a_single_event_trigger(postgres_dsn) -> None:
+    client = api_client(postgres_dsn)
     api_job(client, "rollup")
 
     created = client.post("/projects/finance/jobs/rollup/schedule", headers=HEADERS, json=dict(
@@ -298,8 +298,8 @@ def test_api_still_accepts_a_single_event_trigger() -> None:
     assert [item["event_key"] for item in created.json()["event_triggers"]] == ["ledger.ready"]
 
 
-def test_api_rejects_a_schedule_depending_on_its_own_group() -> None:
-    client = api_client()
+def test_api_rejects_a_schedule_depending_on_its_own_group(postgres_dsn) -> None:
+    client = api_client(postgres_dsn)
     api_job(client, "rollup")
 
     rejected = client.post("/projects/finance/jobs/rollup/schedule", headers=HEADERS, json=dict(
@@ -313,8 +313,8 @@ def test_api_rejects_a_schedule_depending_on_its_own_group() -> None:
     assert "group it belongs to" in rejected.json()["detail"]
 
 
-def test_api_rejects_a_dependency_without_a_target() -> None:
-    client = api_client()
+def test_api_rejects_a_dependency_without_a_target(postgres_dsn) -> None:
+    client = api_client(postgres_dsn)
     api_job(client, "rollup")
 
     rejected = client.post("/projects/finance/jobs/rollup/schedule", headers=HEADERS, json=dict(

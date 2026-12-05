@@ -3,7 +3,7 @@ from datetime import date
 import pytest
 
 from artio_orchestra_calendar import BusinessCalendar
-from artio_orchestra_master.calendar_store import SQLiteCalendarStore
+from artio_orchestra_master.calendar_store import PostgresCalendarStore
 
 
 def calendar(calendar_id: str = "us-business-days") -> BusinessCalendar:
@@ -15,9 +15,8 @@ def calendar(calendar_id: str = "us-business-days") -> BusinessCalendar:
     )
 
 
-def test_calendar_store_persists_project_owned_rules_and_versions(tmp_path) -> None:
-    database = tmp_path / "master.db"
-    store = SQLiteCalendarStore(database)
+def test_calendar_store_persists_project_owned_rules_and_versions(postgres_dsn) -> None:
+    store = PostgresCalendarStore(postgres_dsn)
     created = store.create("finance", calendar())
 
     assert created.version == 1
@@ -41,12 +40,12 @@ def test_calendar_store_persists_project_owned_rules_and_versions(tmp_path) -> N
         store.update("finance", calendar(), expected_version=1)
 
     store.close()
-    reopened = SQLiteCalendarStore(database)
+    reopened = PostgresCalendarStore(postgres_dsn)
     assert reopened.get("finance", created.calendar_id) == updated
 
 
-def test_calendar_ids_are_globally_unique_for_scheduler_resolution() -> None:
-    store = SQLiteCalendarStore()
+def test_calendar_ids_are_globally_unique_for_scheduler_resolution(postgres_dsn) -> None:
+    store = PostgresCalendarStore(postgres_dsn)
     store.create("finance", calendar())
 
     with pytest.raises(ValueError, match="already exists"):

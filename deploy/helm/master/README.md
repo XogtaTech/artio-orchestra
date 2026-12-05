@@ -17,9 +17,47 @@ containers in one hardened control pod. Every durable Master store and consumer
 retry record lives in PostgreSQL: `master.postgres.secretName` and `secretKey`
 name the Secret entry holding the DSN, which every Master process reads as
 `ARTIO_ORCHESTRA_POSTGRES_DSN`. The pods keep no state volume, so control
-replicas roll and may run more than one, fenced by the durable leader lease
-plus dispatch claims. Backups follow the PostgreSQL chart or managed-service
-backup policy.
+replicas roll and may run more than one; the dispatch ledger's per-slot claims
+keep every due slot to one dispatch whatever the replicas do. Backups follow
+the PostgreSQL chart or managed-service backup policy.
+
+## Scheduler replicas and scheduling units
+
+Every control pod runs a scheduler, so `master.replicas` is the number of
+scheduler replicas, and each one schedules: the work is partitioned rather
+than fenced to one leader.
+
+The partition unit is the Agent. Every Agent is its own scheduling unit,
+unless an administrator puts several in a named group
+(`POST /projects/{project_id}/agent-groups`, admin role), which makes them one
+unit. Agents serving the same target environment are always one unit, since a
+job may run on any of them. A job belongs to the unit of its environment's
+Agents; a job whose environment is unknown belongs to a fallback unit, which
+some replica always holds.
+
+Each replica keeps a heartbeat and a lease per unit it holds
+(`scheduler_replicas` and `scheduler_leader_lease` in PostgreSQL), renewing all
+of them in one statement per poll. With U units and R live replicas, each
+holds floor(U/R) or floor(U/R)+1 of them; a replica that joins is given its
+share as the others release their surplus, and a replica that stops (or dies)
+loses its units to the others once its leases expire
+(`master.scheduler.leaderLeaseSeconds`; at once on a clean shutdown).
+
+What that means for sizing:
+
+- One replica holds every unit and schedules exactly as a single scheduler.
+- Replicas beyond the number of units add nothing: a unit is never split, so
+  an estate with three Agents gets at most three working schedulers, and one
+  large Agent is one replica's work however many replicas there are. Group
+  small Agents so units are of similar size; the split balances unit counts,
+  not jobs.
+- The dispatch-outbox publisher runs in every replica; its records are
+  claimed under a lease, so replicas never publish one twice. Retention purges
+  run in one replica only, whichever holds the `scheduler:coordinator` lease.
+- `master.scheduler.leaderLeaseSeconds` bounds how long a dead replica's units
+  go unscheduled; keep it a few poll intervals long, since a pass that
+  outlasts it lets another replica take the unit over mid-pass (harmless, as
+  claims still decide, but wasted work).
 
 Set `master.notifications.secretName` and `secretKey` to a Secret entry containing
 the `ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS` JSON channel-to-URL object. The value is exposed

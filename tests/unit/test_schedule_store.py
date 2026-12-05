@@ -15,18 +15,18 @@ from artio_orchestra_core import (
     MisfirePolicy,
     RuntimeType,
 )
+from artio_orchestra_master.postgres_registry import PostgresEnvironmentRegistry
 from artio_orchestra_master.registry import (
     EnvironmentKind,
-    EnvironmentRegistry,
     JobDefinition,
     TargetEnvironment,
 )
-from artio_orchestra_master.schedule_store import SQLiteScheduleStore
+from artio_orchestra_master.schedule_store import PostgresScheduleStore
 from artio_orchestra_master.scheduler import EventTrigger, ResourceRequirement, ScheduledJob, TimeTrigger
 
 
-def registry() -> EnvironmentRegistry:
-    value = EnvironmentRegistry()
+def registry(postgres_dsn) -> PostgresEnvironmentRegistry:
+    value = PostgresEnvironmentRegistry(postgres_dsn)
     value.register(
         TargetEnvironment(
             environment_id="finance-prod",
@@ -95,25 +95,24 @@ def schedule(job: JobDefinition) -> ScheduledJob:
     )
 
 
-def test_schedule_configuration_survives_reopen(tmp_path) -> None:
-    jobs = registry()
+def test_schedule_configuration_survives_reopen(postgres_dsn) -> None:
+    jobs = registry(postgres_dsn)
     expected = schedule(jobs.get_job("finance", "daily-ledger"))
-    database = tmp_path / "schedules.db"
-    store = SQLiteScheduleStore(jobs, database)
+    store = PostgresScheduleStore(jobs, postgres_dsn)
     store.register(expected)
     store.close()
 
-    reopened = SQLiteScheduleStore(jobs, database)
+    reopened = PostgresScheduleStore(jobs, postgres_dsn)
     assert reopened.get("finance", "daily-ledger") == expected
     assert reopened.scheduled_jobs() == [expected]
     assert reopened.version("finance", "daily-ledger") == 1
     reopened.close()
 
 
-def test_schedule_update_versions_and_resolves_current_job() -> None:
-    jobs = registry()
+def test_schedule_update_versions_and_resolves_current_job(postgres_dsn) -> None:
+    jobs = registry(postgres_dsn)
     current_job = jobs.get_job("finance", "daily-ledger")
-    store = SQLiteScheduleStore(jobs)
+    store = PostgresScheduleStore(jobs, postgres_dsn)
     store.register(schedule(current_job))
 
     updated_schedule = replace(schedule(current_job), group_id="month-end")
@@ -130,9 +129,9 @@ def test_schedule_update_versions_and_resolves_current_job() -> None:
     assert loaded.group_id == "month-end"
 
 
-def test_schedule_delete_requires_current_version() -> None:
-    jobs = registry()
-    store = SQLiteScheduleStore(jobs)
+def test_schedule_delete_requires_current_version(postgres_dsn) -> None:
+    jobs = registry(postgres_dsn)
+    store = PostgresScheduleStore(jobs, postgres_dsn)
     store.register(schedule(jobs.get_job("finance", "daily-ledger")))
 
     with pytest.raises(ValueError, match="version conflict"):
@@ -145,23 +144,23 @@ def test_schedule_delete_requires_current_version() -> None:
         store.delete("finance", "daily-ledger", expected_version=1)
 
 
-def test_schedule_rejects_stale_or_unknown_job_definition() -> None:
-    jobs = registry()
+def test_schedule_rejects_stale_or_unknown_job_definition(postgres_dsn) -> None:
+    jobs = registry(postgres_dsn)
     current = jobs.get_job("finance", "daily-ledger")
-    store = SQLiteScheduleStore(jobs)
+    store = PostgresScheduleStore(jobs, postgres_dsn)
 
     with pytest.raises(ValueError, match="current job definition"):
         store.register(schedule(replace(current, priority=10)))
 
 
-def test_scheduled_jobs_reads_each_schedule_with_the_list() -> None:
+def test_scheduled_jobs_reads_each_schedule_with_the_list(postgres_dsn) -> None:
     # A re-registration replaces a schedule by deleting it and creating it
     # again. The scheduler's pass listed the keys and then read each one, so
     # a schedule replaced in between was "unknown", the KeyError escaped, and
     # the scheduler process died. The list and the configurations are one
     # read now: a per-key read in the pass is the race, so it must not happen.
-    jobs = registry()
-    store = SQLiteScheduleStore(jobs)
+    jobs = registry(postgres_dsn)
+    store = PostgresScheduleStore(jobs, postgres_dsn)
     expected = schedule(jobs.get_job("finance", "daily-ledger"))
     store.register(expected)
 

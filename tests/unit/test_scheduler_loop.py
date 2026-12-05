@@ -15,14 +15,14 @@ from artio_orchestra_master.scheduler import (
     SchedulerState,
     TimeTrigger,
 )
-from artio_orchestra_master.run_requests import RunRequest, SQLiteRunRequestStore
+from artio_orchestra_master.run_requests import RunRequest, PostgresRunRequestStore
 from artio_orchestra_master.scheduler_loop import (
     ManualRunProcessor,
     SchedulerLoop,
-    SQLiteDispatchLedger,
-    SQLiteSchedulerLeaderLease,
+    PostgresDispatchLedger,
 )
-from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
+from artio_orchestra_master.scheduler_partitions import PostgresSchedulerLeases
+from artio_orchestra_master.state_store import PostgresSchedulerStateStore
 
 
 class Schedules:
@@ -84,17 +84,16 @@ def loop(dispatcher, ledger, candidate=None):
     )
 
 
-def test_dispatch_slot_survives_ledger_reopen(tmp_path) -> None:
-    database = tmp_path / "scheduler.db"
+def test_dispatch_slot_survives_ledger_reopen(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 13, 0, 45, tzinfo=timezone.utc)
     first_dispatcher = Dispatcher()
-    first_ledger = SQLiteDispatchLedger(database)
+    first_ledger = PostgresDispatchLedger(postgres_dsn)
 
     assert loop(first_dispatcher, first_ledger).run_once(at).dispatched == 1
     first_ledger.close()
 
     second_dispatcher = Dispatcher()
-    reopened = SQLiteDispatchLedger(database)
+    reopened = PostgresDispatchLedger(postgres_dsn)
     result = loop(second_dispatcher, reopened).run_once(at.replace(second=5))
 
     assert result.evaluated == 1
@@ -103,10 +102,10 @@ def test_dispatch_slot_survives_ledger_reopen(tmp_path) -> None:
     reopened.close()
 
 
-def test_failed_dispatch_releases_claim_for_retry() -> None:
+def test_failed_dispatch_releases_claim_for_retry(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
     dispatcher = Dispatcher(failures=1)
-    ledger = SQLiteDispatchLedger()
+    ledger = PostgresDispatchLedger(postgres_dsn)
     scheduler_loop = loop(dispatcher, ledger)
 
     with pytest.raises(RuntimeError, match="Kafka unavailable"):
@@ -116,9 +115,9 @@ def test_failed_dispatch_releases_claim_for_retry() -> None:
     assert len(dispatcher.work) == 1
 
 
-def test_higher_priority_jobs_evaluate_first_within_a_tick(tmp_path) -> None:
+def test_higher_priority_jobs_evaluate_first_within_a_tick(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
-    ledger = SQLiteDispatchLedger()
+    ledger = PostgresDispatchLedger(postgres_dsn)
 
     def priority_job(job_id: str, priority: int):
         base = scheduled()
@@ -155,12 +154,12 @@ def test_higher_priority_jobs_evaluate_first_within_a_tick(tmp_path) -> None:
     assert evaluated_order.index("also-high") < evaluated_order.index("medium")
 
 
-def test_sla_deadline_breach_raises_one_notification_per_deadline(tmp_path) -> None:
-    from artio_orchestra_master.notifications import SQLiteNotificationOutbox
+def test_sla_deadline_breach_raises_one_notification_per_deadline(postgres_dsn, postgres_schema) -> None:
+    from artio_orchestra_master.notifications import PostgresNotificationOutbox
     from artio_orchestra_master.scheduler_loop import NotificationSlaEscalation
 
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
-    outbox = SQLiteNotificationOutbox()
+    outbox = PostgresNotificationOutbox(postgres_dsn)
     escalation = NotificationSlaEscalation(outbox)
     candidate = replace(scheduled(), must_complete_by=at - timedelta(minutes=5))
     states = States(SchedulerState(running_jobs={("finance", "daily-ledger"): 1}))
@@ -168,7 +167,7 @@ def test_sla_deadline_breach_raises_one_notification_per_deadline(tmp_path) -> N
         MasterScheduler(CalendarRegistry(), Dispatcher()),
         Schedules(candidate),
         states,
-        SQLiteDispatchLedger(),
+        PostgresDispatchLedger(postgres_dsn),
         sla_escalation=escalation,
     )
 
@@ -184,7 +183,7 @@ def test_sla_deadline_breach_raises_one_notification_per_deadline(tmp_path) -> N
         MasterScheduler(CalendarRegistry(), Dispatcher()),
         Schedules(candidate),
         States(),
-        SQLiteDispatchLedger(),
+        PostgresDispatchLedger(postgres_schema()),
         sla_escalation=escalation,
     )
     idle.run_once(at)
@@ -192,13 +191,12 @@ def test_sla_deadline_breach_raises_one_notification_per_deadline(tmp_path) -> N
     assert len(outbox.list_for_project("finance")) == 1
 
 
-def test_expired_scheduler_claim_is_recovered(tmp_path) -> None:
-    database = tmp_path / "scheduler.db"
+def test_expired_scheduler_claim_is_recovered(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
-    ledger = SQLiteDispatchLedger(database)
+    ledger = PostgresDispatchLedger(postgres_dsn)
     assert ledger.claim("finance", "daily-ledger", at)
     ledger._connection.execute(
-        "UPDATE scheduler_dispatches SET claimed_at = ?",
+        "UPDATE scheduler_dispatches SET claimed_at = %s",
         ((datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),),
     )
     ledger._connection.commit()
@@ -206,48 +204,49 @@ def test_expired_scheduler_claim_is_recovered(tmp_path) -> None:
     assert ledger.claim("finance", "daily-ledger", at)
 
 
-def test_scheduler_leader_lease_fences_second_owner_and_recovers_after_expiry(tmp_path) -> None:
-    database = tmp_path / "leader.db"
-    first = SQLiteSchedulerLeaderLease(database)
-    second = SQLiteSchedulerLeaderLease(database)
+def test_scheduler_coordinator_lease_fences_second_owner_and_recovers_after_expiry(postgres_dsn) -> None:
+    first = PostgresSchedulerLeases(postgres_dsn)
+    second = PostgresSchedulerLeases(postgres_dsn)
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
 
-    assert first.acquire("scheduler-a", at, lease_seconds=60)
-    assert second.acquire("scheduler-b", at + timedelta(seconds=30), lease_seconds=60) is False
-    assert second.acquire("scheduler-b", at + timedelta(seconds=61), lease_seconds=60)
+    assert first.balance("scheduler-a", at, ["fallback"], lease_seconds=60).coordinator
+    assert second.balance("scheduler-b", at + timedelta(seconds=30), ["fallback"], lease_seconds=60).coordinator is False
+    assert second.balance("scheduler-b", at + timedelta(seconds=61), ["fallback"], lease_seconds=60).coordinator
     first.release("scheduler-a")
     second.close()
     first.close()
 
 
-def test_scheduler_leader_lease_rejects_invalid_configuration() -> None:
-    lease = SQLiteSchedulerLeaderLease()
+def test_scheduler_leases_reject_invalid_configuration(postgres_dsn) -> None:
+    lease = PostgresSchedulerLeases(postgres_dsn)
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
 
-    with pytest.raises(ValueError, match="owner_id"):
-        lease.acquire("", at)
+    with pytest.raises(ValueError, match="replica_id"):
+        lease.balance("", at, ["fallback"])
     with pytest.raises(ValueError, match="timezone-aware"):
-        lease.acquire("scheduler-a", datetime(2026, 7, 31, 13, 0))
+        lease.balance("scheduler-a", datetime(2026, 7, 31, 13, 0), ["fallback"])
     with pytest.raises(ValueError, match="lease seconds"):
-        lease.acquire("scheduler-a", at, lease_seconds=0)
+        lease.balance("scheduler-a", at, ["fallback"], lease_seconds=0)
     lease.close()
 
 
-def test_scheduled_dispatch_identity_is_stable_across_retries() -> None:
+def test_scheduled_dispatch_identity_is_stable_across_retries(postgres_schema) -> None:
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
     first = Dispatcher()
     second = Dispatcher()
 
-    assert loop(first, SQLiteDispatchLedger()).run_once(at).dispatched == 1
-    assert loop(second, SQLiteDispatchLedger()).run_once(at).dispatched == 1
+    # Two ledgers that share nothing, so the second dispatch is a retry from
+    # scratch rather than a slot the first already claimed.
+    assert loop(first, PostgresDispatchLedger(postgres_schema())).run_once(at).dispatched == 1
+    assert loop(second, PostgresDispatchLedger(postgres_schema())).run_once(at).dispatched == 1
 
     assert first.work[0].envelope.message_id == second.work[0].envelope.message_id
     assert first.work[0].envelope.correlation_id == second.work[0].envelope.correlation_id
 
 
-def test_manual_run_retries_with_stable_identity_and_bypasses_trigger_time() -> None:
+def test_manual_run_retries_with_stable_identity_and_bypasses_trigger_time(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 14, 17, tzinfo=timezone.utc)
-    requests = SQLiteRunRequestStore()
+    requests = PostgresRunRequestStore(postgres_dsn)
     requests.enqueue(RunRequest("request-1", "finance", "daily-ledger", "alice", at))
     dispatcher = Dispatcher(failures=1)
     schedules = Schedules(scheduled())
@@ -269,12 +268,12 @@ def test_manual_run_retries_with_stable_identity_and_bypasses_trigger_time() -> 
     assert processor.run_once(at.replace(minute=18)) == 0
 
 
-def test_manual_run_waits_for_and_reserves_global_resource() -> None:
+def test_manual_run_waits_for_and_reserves_global_resource(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 14, 17, tzinfo=timezone.utc)
-    requests = SQLiteRunRequestStore()
+    requests = PostgresRunRequestStore(postgres_dsn)
     requests.enqueue(RunRequest("request-1", "finance", "daily-ledger", "alice", at))
     dispatcher = Dispatcher()
-    states = SQLiteSchedulerStateStore()
+    states = PostgresSchedulerStateStore(postgres_dsn)
     candidate = replace(
         scheduled(),
         global_resource=ResourceRequirement("finance-slots", 2),
@@ -292,9 +291,9 @@ def test_manual_run_waits_for_and_reserves_global_resource() -> None:
     assert states.current_state().project_resources == {("finance", "finance-slots"): 0}
 
 
-def test_manual_run_waits_for_successful_job_dependencies() -> None:
+def test_manual_run_waits_for_successful_job_dependencies(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 14, 17, tzinfo=timezone.utc)
-    requests = SQLiteRunRequestStore()
+    requests = PostgresRunRequestStore(postgres_dsn)
     requests.enqueue(RunRequest("request-1", "finance", "daily-ledger", "alice", at))
     dispatcher = Dispatcher()
     candidate = replace(
@@ -316,9 +315,9 @@ def test_manual_run_waits_for_successful_job_dependencies() -> None:
     assert processor.run_once(at + timedelta(seconds=1)) == 1
 
 
-def test_manual_run_with_dependencies_fails_closed_without_state_source() -> None:
+def test_manual_run_with_dependencies_fails_closed_without_state_source(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 14, 17, tzinfo=timezone.utc)
-    requests = SQLiteRunRequestStore()
+    requests = PostgresRunRequestStore(postgres_dsn)
     requests.enqueue(RunRequest("request-1", "finance", "daily-ledger", "alice", at))
     dispatcher = Dispatcher()
     candidate = replace(
@@ -333,20 +332,20 @@ def test_manual_run_with_dependencies_fails_closed_without_state_source() -> Non
     assert dispatcher.work == []
 
 
-def test_blocked_job_is_evaluated_without_claiming_slot() -> None:
+def test_blocked_job_is_evaluated_without_claiming_slot(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
     dispatcher = Dispatcher()
-    ledger = SQLiteDispatchLedger()
+    ledger = PostgresDispatchLedger(postgres_dsn)
     scheduler_loop = loop(dispatcher, ledger, scheduled(cron="30 13 * * *"))
 
     assert scheduler_loop.run_once(at).dispatched == 0
     assert scheduler_loop.run_once(at.replace(minute=30)).dispatched == 1
 
 
-def test_project_event_dispatches_once_then_is_consumed() -> None:
+def test_project_event_dispatches_once_then_is_consumed(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
     dispatcher = Dispatcher()
-    states = SQLiteSchedulerStateStore()
+    states = PostgresSchedulerStateStore(postgres_dsn)
     states.record_event("finance", "ledger.requested", "request-1", at)
     candidate = ScheduledJob(
         tenant_id="xogta",
@@ -359,7 +358,7 @@ def test_project_event_dispatches_once_then_is_consumed() -> None:
         MasterScheduler(CalendarRegistry(), dispatcher),
         Schedules(candidate),
         states,
-        SQLiteDispatchLedger(),
+        PostgresDispatchLedger(postgres_dsn),
     )
 
     assert scheduler_loop.run_once(at).dispatched == 1
@@ -367,10 +366,10 @@ def test_project_event_dispatches_once_then_is_consumed() -> None:
     assert scheduler_loop.run_once(at.replace(minute=1)).dispatched == 0
 
 
-def test_project_event_occurrences_are_consumed_one_per_cycle() -> None:
+def test_project_event_occurrences_are_consumed_one_per_cycle(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
     dispatcher = Dispatcher()
-    states = SQLiteSchedulerStateStore()
+    states = PostgresSchedulerStateStore(postgres_dsn)
     states.record_event("finance", "ledger.requested", "request-1", at.replace(minute=58, hour=12))
     states.record_event("finance", "ledger.requested", "request-2", at.replace(minute=59, hour=12))
     candidate = ScheduledJob(
@@ -384,7 +383,7 @@ def test_project_event_occurrences_are_consumed_one_per_cycle() -> None:
         MasterScheduler(CalendarRegistry(), dispatcher),
         Schedules(candidate),
         states,
-        SQLiteDispatchLedger(),
+        PostgresDispatchLedger(postgres_dsn),
     )
 
     assert scheduler_loop.run_once(at).dispatched == 1
@@ -393,10 +392,10 @@ def test_project_event_occurrences_are_consumed_one_per_cycle() -> None:
     assert states.list_active_events("finance") == []
 
 
-def test_failed_resource_dispatch_restores_capacity() -> None:
+def test_failed_resource_dispatch_restores_capacity(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
     dispatcher = Dispatcher(failures=1)
-    states = SQLiteSchedulerStateStore()
+    states = PostgresSchedulerStateStore(postgres_dsn)
     states.set_resource_capacity("finance", "finance-slots", 1)
     candidate = ScheduledJob(
         tenant_id="xogta",
@@ -409,7 +408,7 @@ def test_failed_resource_dispatch_restores_capacity() -> None:
         MasterScheduler(CalendarRegistry(), dispatcher),
         Schedules(candidate),
         states,
-        SQLiteDispatchLedger(),
+        PostgresDispatchLedger(postgres_dsn),
     )
 
     with pytest.raises(RuntimeError, match="Kafka unavailable"):
@@ -428,10 +427,10 @@ def test_failed_resource_dispatch_restores_capacity() -> None:
         (MisfirePolicy.CATCH_UP, ("13:00", "13:01", "13:02", "13:03", "13:04")),
     ),
 )
-def test_misfire_policy_selects_expected_due_slots(policy, expected_slots) -> None:
+def test_misfire_policy_selects_expected_due_slots(postgres_dsn, policy, expected_slots) -> None:
     first = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
     dispatcher = Dispatcher()
-    ledger = SQLiteDispatchLedger()
+    ledger = PostgresDispatchLedger(postgres_dsn)
     candidate = replace(scheduled(cron="* * * * *"), misfire_policy=policy)
     scheduler_loop = SchedulerLoop(
         MasterScheduler(CalendarRegistry(), dispatcher),
@@ -455,15 +454,14 @@ def test_misfire_policy_selects_expected_due_slots(policy, expected_slots) -> No
     assert actual == expected_slots
 
 
-def test_first_observation_does_not_backfill_and_cursor_survives_reopen(tmp_path) -> None:
-    database = tmp_path / "misfire.db"
+def test_first_observation_does_not_backfill_and_cursor_survives_reopen(postgres_dsn) -> None:
     at = datetime(2026, 7, 31, 13, 4, tzinfo=timezone.utc)
     candidate = replace(
         scheduled(cron="* * * * *"),
         misfire_policy=MisfirePolicy.CATCH_UP,
     )
     dispatcher = Dispatcher()
-    ledger = SQLiteDispatchLedger(database)
+    ledger = PostgresDispatchLedger(postgres_dsn)
 
     assert SchedulerLoop(
         MasterScheduler(CalendarRegistry(), dispatcher),
@@ -473,7 +471,7 @@ def test_first_observation_does_not_backfill_and_cursor_survives_reopen(tmp_path
     ).run_once(at).dispatched == 1
     ledger.close()
 
-    reopened = SQLiteDispatchLedger(database)
+    reopened = PostgresDispatchLedger(postgres_dsn)
     later = at.replace(minute=6)
     assert SchedulerLoop(
         MasterScheduler(CalendarRegistry(), dispatcher),
@@ -485,9 +483,9 @@ def test_first_observation_does_not_backfill_and_cursor_survives_reopen(tmp_path
     reopened.close()
 
 
-def test_cron_slot_matching_matches_minute_scan_across_long_window() -> None:
+def test_cron_slot_matching_matches_minute_scan_across_long_window(postgres_dsn) -> None:
     trigger = TimeTrigger(time_zone="Asia/Kolkata", cron="30 9 * * 1-5")
-    scheduler_loop = loop(Dispatcher(), SQLiteDispatchLedger())
+    scheduler_loop = loop(Dispatcher(), PostgresDispatchLedger(postgres_dsn))
     reference = MasterScheduler(CalendarRegistry(), Dispatcher())
     start = datetime(2026, 7, 1, tzinfo=timezone.utc)
     current = datetime(2026, 7, 20, tzinfo=timezone.utc)
@@ -505,9 +503,9 @@ def test_cron_slot_matching_matches_minute_scan_across_long_window() -> None:
     assert len(expected) == 13
 
 
-def test_cron_slot_matching_honours_calendar_exclusions() -> None:
+def test_cron_slot_matching_honours_calendar_exclusions(postgres_dsn) -> None:
     trigger = TimeTrigger(time_zone="UTC", cron="0 12 * * 1-5")
-    scheduler_loop = loop(Dispatcher(), SQLiteDispatchLedger())
+    scheduler_loop = loop(Dispatcher(), PostgresDispatchLedger(postgres_dsn))
     start = datetime(2026, 7, 27, tzinfo=timezone.utc)
     current = datetime(2026, 7, 31, 23, 59, tzinfo=timezone.utc)
 
@@ -522,7 +520,7 @@ def test_cron_slot_matching_honours_calendar_exclusions() -> None:
     ]
 
 
-def test_disabled_dependent_job_does_not_fire_when_enabled_again() -> None:
+def test_disabled_dependent_job_does_not_fire_when_enabled_again(postgres_dsn) -> None:
     """A job that only waits on others keeps the slot of their last
     completion; while the job is disabled that slot is settled as skipped,
     so enabling it later does not run it on what happened meanwhile."""
@@ -539,7 +537,7 @@ def test_disabled_dependent_job_does_not_fire_when_enabled_again() -> None:
         outcome_times={("finance", "extract"): finished},
     )
     dispatcher = Dispatcher()
-    ledger = SQLiteDispatchLedger()
+    ledger = PostgresDispatchLedger(postgres_dsn)
     schedules = Schedules(dependent)
     scheduler_loop = SchedulerLoop(MasterScheduler(CalendarRegistry(), dispatcher), schedules, States(state), ledger)
     # Disabled when the extract finished: the slot is settled, nothing runs.
@@ -558,3 +556,26 @@ def test_disabled_dependent_job_does_not_fire_when_enabled_again() -> None:
     )
     assert scheduler_loop.run_once(again + timedelta(minutes=1)).dispatched == 1
     assert scheduler_loop.run_once(again + timedelta(minutes=2)).dispatched == 0
+
+
+def test_manual_run_already_in_the_outbox_is_recorded_not_sent_again(postgres_dsn) -> None:
+    # A scheduler that crashed after writing the dispatch, but before marking
+    # the request dispatched, finds it in the outbox on the retry. That is the
+    # request already dispatched, not an error that should stop the scheduler.
+    from artio_orchestra_master.dispatch_outbox import DuplicateDispatchError
+
+    at = datetime(2026, 7, 31, 14, 17, tzinfo=timezone.utc)
+    requests = PostgresRunRequestStore(postgres_dsn)
+    requests.enqueue(RunRequest("request-1", "finance", "daily-ledger", "alice", at))
+    schedules = Schedules(scheduled())
+    schedules.get = lambda project_id, job_id: schedules.items[0]
+
+    class AlreadySent:
+        def dispatch(self, work, preferred_agent=None):
+            raise DuplicateDispatchError(existing=None)
+
+    assert ManualRunProcessor(schedules, requests, AlreadySent()).run_once(at) == 1
+    assert requests.pending() == []
+    record = requests.list_for_project("finance")[0]
+    assert record.status == "DISPATCHED"
+    assert record.message_id is not None

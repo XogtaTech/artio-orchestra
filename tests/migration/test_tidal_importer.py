@@ -10,8 +10,9 @@ from artio_orchestra_migration.tidal import (
     import_tidal_json,
     import_tidal_xml,
 )
-from artio_orchestra_master.registry import EnvironmentKind, EnvironmentRegistry, TargetEnvironment
-from artio_orchestra_master.schedule_store import SQLiteScheduleStore
+from artio_orchestra_master.postgres_registry import PostgresEnvironmentRegistry
+from artio_orchestra_master.registry import EnvironmentKind, TargetEnvironment
+from artio_orchestra_master.schedule_store import PostgresScheduleStore
 
 
 def context() -> TidalImportContext:
@@ -173,7 +174,7 @@ def test_imports_top_level_manual_job_with_agent_binding() -> None:
     assert imported.schedule is None
 
 
-def test_imported_schedule_survives_registry_persistence(tmp_path) -> None:
+def test_imported_schedule_survives_registry_persistence(postgres_dsn) -> None:
     imported = import_tidal_json(
         json.dumps(
             {
@@ -197,9 +198,7 @@ def test_imported_schedule_survives_registry_persistence(tmp_path) -> None:
         context(),
     )[0]
     assert imported.schedule is not None
-    registry_database = tmp_path / "registry.db"
-    schedule_database = tmp_path / "schedules.db"
-    registry = EnvironmentRegistry(registry_database)
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
     registry.register(
         TargetEnvironment(
             environment_id="finance-default",
@@ -212,11 +211,11 @@ def test_imported_schedule_survives_registry_persistence(tmp_path) -> None:
         )
     )
     registry.register_job(imported.job)
-    store = SQLiteScheduleStore(registry, schedule_database)
+    store = PostgresScheduleStore(registry, postgres_dsn)
     store.register(imported.schedule)
     store.close()
 
-    reopened = SQLiteScheduleStore(registry, schedule_database)
+    reopened = PostgresScheduleStore(registry, postgres_dsn)
     assert reopened.get("finance", "file_arrival") == imported.schedule
     reopened.close()
 

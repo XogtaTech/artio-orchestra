@@ -76,12 +76,10 @@ def test_azure_function_client_reports_http_error() -> None:
     )
 
 
-def test_azure_function_result_survives_agent_restart_through_durable_store(tmp_path) -> None:
-    from artio_orchestra_agent.managed_results import SQLiteManagedResultStore
-
-    database = tmp_path / "agent.db"
+def test_azure_function_result_survives_agent_restart_through_durable_store(postgres_dsn) -> None:
+    from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
     service = FakeAzureFunctionsClient()
-    store = SQLiteManagedResultStore(database)
+    store = PostgresManagedResultStore(postgres_dsn)
     client = AzureFunctionManagedClient(service, result_store=store)
     handle = client.submit(
         {
@@ -93,7 +91,7 @@ def test_azure_function_result_survives_agent_restart_through_durable_store(tmp_
     )
     store.close()
 
-    reopened = SQLiteManagedResultStore(database)
+    reopened = PostgresManagedResultStore(postgres_dsn)
     restarted = AzureFunctionManagedClient(service, result_store=reopened)
 
     assert restarted.poll_status(handle) is RemoteStatus.SUCCEEDED

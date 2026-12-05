@@ -11,7 +11,7 @@ from artio_orchestra_agent import (
     RemoteStatus,
     WorkConsumer,
 )
-from artio_orchestra_agent.execution_store import SQLiteExecutionStore
+from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
 from artio_orchestra_core import (
     ContractCodec,
     Envelope,
@@ -104,12 +104,12 @@ def test_remote_work_resumes_without_resubmission_and_acknowledges_on_completion
     assert agent.process_once() is None
 
 
-def test_completed_remote_work_is_acknowledged_after_agent_restart(tmp_path) -> None:
+def test_completed_remote_work_is_acknowledged_after_agent_restart(postgres_dsn) -> None:
     bus = InMemoryBus()
     codec = ContractCodec(REPOSITORY_ROOT)
     work = remote_work()
     bus.publish(TopicNames.work("xogta", "finance"), "finance", codec.encode(work))
-    store = SQLiteExecutionStore(tmp_path / "agent.db")
+    store = PostgresExecutionStore(postgres_dsn)
     store.start(work.envelope.message_id, "run-1", RuntimeType.DATABRICKS, NOW)
     store.complete(work.envelope.message_id, NOW)
     agent = WorkConsumer(
@@ -127,15 +127,14 @@ def test_completed_remote_work_is_acknowledged_after_agent_restart(tmp_path) -> 
     assert agent.process_once() is None
 
 
-def test_agent_restart_restores_run_and_remote_handle_without_resubmission(tmp_path) -> None:
+def test_agent_restart_restores_run_and_remote_handle_without_resubmission(postgres_dsn) -> None:
     bus = InMemoryBus()
     codec = ContractCodec(REPOSITORY_ROOT)
     work = remote_work()
     bus.publish(TopicNames.work("xogta", "finance"), "finance", codec.encode(work))
-    database = tmp_path / "agent.db"
     client = RemoteClient()
 
-    first_store = SQLiteExecutionStore(database)
+    first_store = PostgresExecutionStore(postgres_dsn)
     first_remote = ManagedServiceDriver({RuntimeType.DATABRICKS: client}, first_store)
     first_drivers = DriverRegistry()
     first_drivers.register(first_remote.runtime_types, first_remote)
@@ -157,7 +156,7 @@ def test_agent_restart_restores_run_and_remote_handle_without_resubmission(tmp_p
     assert progress is not None
     first_store.close()
 
-    second_store = SQLiteExecutionStore(database)
+    second_store = PostgresExecutionStore(postgres_dsn)
     second_remote = ManagedServiceDriver({RuntimeType.DATABRICKS: client}, second_store)
     second_drivers = DriverRegistry()
     second_drivers.register(second_remote.runtime_types, second_remote)

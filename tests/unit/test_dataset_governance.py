@@ -6,9 +6,9 @@ from fastapi.testclient import TestClient
 
 from artio_orchestra_core import Dataset, DatasetLifecycleState, DatasetVersion
 from artio_orchestra_master.api import create_api
-from artio_orchestra_master.audit import SQLiteAuditStore
-from artio_orchestra_master.dataset_registry import SQLiteDatasetRegistry
-from artio_orchestra_master.evidence_store import SQLiteEvidenceStore
+from artio_orchestra_master.audit import PostgresAuditStore
+from artio_orchestra_master.dataset_registry import PostgresDatasetRegistry
+from artio_orchestra_master.evidence_store import PostgresEvidenceStore
 
 
 NOW = datetime(2026, 7, 31, 12, 0, tzinfo=timezone.utc)
@@ -62,8 +62,8 @@ def payload():
     }
 
 
-def test_dataset_registry_versions_metadata_and_keeps_produced_versions_immutable() -> None:
-    registry = SQLiteDatasetRegistry()
+def test_dataset_registry_versions_metadata_and_keeps_produced_versions_immutable(postgres_dsn) -> None:
+    registry = PostgresDatasetRegistry(postgres_dsn)
     original = registry.register(dataset())
 
     updated = registry.update(
@@ -90,9 +90,9 @@ def test_dataset_registry_versions_metadata_and_keeps_produced_versions_immutabl
     assert registry.list_for_project("another-project") == []
 
 
-def test_dataset_api_is_project_scoped_versioned_and_operator_audited() -> None:
-    registry = SQLiteDatasetRegistry()
-    audits = SQLiteAuditStore()
+def test_dataset_api_is_project_scoped_versioned_and_operator_audited(postgres_dsn) -> None:
+    registry = PostgresDatasetRegistry(postgres_dsn)
+    audits = PostgresAuditStore(postgres_dsn)
     client = TestClient(create_api(datasets=registry, audits=audits))
     collection = "/projects/finance/datasets"
 
@@ -152,10 +152,10 @@ def test_dataset_api_is_project_scoped_versioned_and_operator_audited() -> None:
     assert collection + "/finance.ledger/versions" in mutation_paths
 
 
-def test_evidence_api_requires_registered_artifacts_and_dataset_versions() -> None:
-    datasets = SQLiteDatasetRegistry()
-    evidence = SQLiteEvidenceStore()
-    audits = SQLiteAuditStore()
+def test_evidence_api_requires_registered_artifacts_and_dataset_versions(postgres_dsn) -> None:
+    datasets = PostgresDatasetRegistry(postgres_dsn)
+    evidence = PostgresEvidenceStore(postgres_dsn)
+    audits = PostgresAuditStore(postgres_dsn)
     client = TestClient(create_api(datasets=datasets, evidence=evidence, audits=audits))
 
     assert client.post(
@@ -234,9 +234,9 @@ def test_evidence_api_requires_registered_artifacts_and_dataset_versions() -> No
     assert evidence_path in mutation_paths
 
 
-def test_openlineage_api_preserves_standard_events_and_facets() -> None:
-    evidence = SQLiteEvidenceStore()
-    audits = SQLiteAuditStore()
+def test_openlineage_api_preserves_standard_events_and_facets(postgres_dsn) -> None:
+    evidence = PostgresEvidenceStore(postgres_dsn)
+    audits = PostgresAuditStore(postgres_dsn)
     client = TestClient(create_api(evidence=evidence, audits=audits))
     path = "/projects/finance/governance/openlineage"
     run_id = "019535d9-3df7-4a3d-8d2e-95c62f3cbe1a"
@@ -298,10 +298,10 @@ def test_openlineage_api_preserves_standard_events_and_facets() -> None:
     assert path in {record.path for record in audits.list_for_project("finance")}
 
 
-def test_ocds_profile_requires_governed_dataset_and_mapping_evidence() -> None:
-    datasets = SQLiteDatasetRegistry()
-    evidence = SQLiteEvidenceStore()
-    audits = SQLiteAuditStore()
+def test_ocds_profile_requires_governed_dataset_and_mapping_evidence(postgres_dsn) -> None:
+    datasets = PostgresDatasetRegistry(postgres_dsn)
+    evidence = PostgresEvidenceStore(postgres_dsn)
+    audits = PostgresAuditStore(postgres_dsn)
     client = TestClient(create_api(datasets=datasets, evidence=evidence, audits=audits))
 
     dataset_payload = payload()

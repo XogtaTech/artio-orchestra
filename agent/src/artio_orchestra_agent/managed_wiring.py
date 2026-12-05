@@ -11,7 +11,7 @@ from typing import Any, Dict, Iterable, Mapping, Optional
 from artio_orchestra_core import RuntimeType
 
 from artio_orchestra_agent.managed_aws_clients import GlueManagedClient, LambdaManagedClient
-from artio_orchestra_agent.managed_results import SQLiteManagedResultStore
+from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
 from artio_orchestra_agent.managed_spark_clients import EmrManagedClient
 
 ALIASES = (
@@ -36,7 +36,7 @@ def _import_boto3():
 
 def build_managed_clients(
     aliases: Iterable[str],
-    result_store: Optional[SQLiteManagedResultStore] = None,
+    result_store: Optional[PostgresManagedResultStore] = None,
     aws_client_factory: Optional[Any] = None,
     prebuilt: Optional[Mapping[str, Any]] = None,
 ) -> Mapping[RuntimeType, Any]:

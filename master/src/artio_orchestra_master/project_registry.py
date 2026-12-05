@@ -37,25 +37,12 @@ The audit columns exist for the same reason. When the first assertion is the
 unauthenticated one, the useful thing to keep is who made it and when.
 """
 
-import sqlite3
 from datetime import datetime, timezone
-from pathlib import Path
 from threading import RLock
-from typing import Optional, Union
+from typing import Optional
 
-from artio_orchestra_master.database import configure_sqlite
-
-
-PROJECT_SCHEMA = (
-    """
-    CREATE TABLE IF NOT EXISTS projects (
-        project_id TEXT PRIMARY KEY,
-        tenant_id TEXT NOT NULL,
-        bound_at TEXT NOT NULL,
-        bound_by TEXT NOT NULL
-    )
-    """,
-)
+from artio_orchestra_master.postgres import PostgresConnection
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
 
 class TenantMismatch(ValueError):
@@ -67,21 +54,17 @@ class TenantMismatch(ValueError):
     """
 
 
-class SQLiteProjectRegistry:
-    def __init__(self, database: Union[str, Path] = ":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        self._connection.row_factory = sqlite3.Row
-        configure_sqlite(self._connection)
+class PostgresProjectRegistry:
+    def __init__(self, dsn: str) -> None:
+        migrate_postgres_component(dsn, "projects")
+        self._connection = PostgresConnection(dsn)
         self._lock = RLock()
-        with self._connection:
-            for statement in PROJECT_SCHEMA:
-                self._connection.execute(statement)
 
     def tenant_of(self, project_id: str) -> Optional[str]:
         """The tenant this project is bound to, or None if it is not bound."""
         with self._lock:
             row = self._connection.execute(
-                "SELECT tenant_id FROM projects WHERE project_id = ?", (project_id,)
+                "SELECT tenant_id FROM projects WHERE project_id = %s", (project_id,)
             ).fetchone()
 
         return row["tenant_id"] if row else None
@@ -115,13 +98,13 @@ class SQLiteProjectRegistry:
                 self._connection.execute(
                     """
                     INSERT INTO projects (project_id, tenant_id, bound_at, bound_by)
-                    VALUES (?, ?, ?, ?)
+                    VALUES (%s, %s, %s, %s)
                     ON CONFLICT (project_id) DO NOTHING
                     """,
                     (project_id, tenant_id, now, bound_by),
                 )
             row = self._connection.execute(
-                "SELECT tenant_id FROM projects WHERE project_id = ?", (project_id,)
+                "SELECT tenant_id FROM projects WHERE project_id = %s", (project_id,)
             ).fetchone()
 
         bound = row["tenant_id"]

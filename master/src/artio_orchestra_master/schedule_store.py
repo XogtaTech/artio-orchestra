@@ -1,10 +1,10 @@
 import json
-import sqlite3
 from dataclasses import asdict
 from datetime import datetime, time
-from pathlib import Path
 from threading import RLock
-from typing import List, Mapping, Optional, Union
+from typing import List, Mapping, Optional
+
+import psycopg
 
 from artio_orchestra_core import (
     ActionEvent,
@@ -15,41 +15,18 @@ from artio_orchestra_core import (
     JobDependency,
     MisfirePolicy,
 )
-from artio_orchestra_master.database import SQLiteMigration, configure_sqlite, migrate_sqlite, require_columns
-from artio_orchestra_master.registry import EnvironmentRegistry
+from artio_orchestra_master.postgres_registry import PostgresEnvironmentRegistry
 from artio_orchestra_master.scheduler import EventTrigger, ResourceRequirement, ScheduledJob, TimeTrigger
+from artio_orchestra_master.postgres import PostgresConnection
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
 
-class SQLiteScheduleStore:
-    def __init__(
-        self,
-        registry: EnvironmentRegistry,
-        database: Union[str, Path] = ":memory:",
-    ) -> None:
+class PostgresScheduleStore:
+    def __init__(self, registry: PostgresEnvironmentRegistry, dsn: str) -> None:
         self._registry = registry
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        self._connection.row_factory = sqlite3.Row
-        configure_sqlite(self._connection)
+        migrate_postgres_component(dsn, "schedules")
+        self._connection = PostgresConnection(dsn)
         self._lock = RLock()
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS schedules (
-                    project_id TEXT NOT NULL,
-                    job_id TEXT NOT NULL,
-                    configuration_json TEXT NOT NULL,
-                    version INTEGER NOT NULL CHECK (version >= 1),
-                    PRIMARY KEY (project_id, job_id)
-                )
-                """
-            )
-        migrate_sqlite(
-            self._connection,
-            "schedules",
-            (SQLiteMigration(1, require_columns({
-                "schedules": ("project_id", "job_id", "configuration_json", "version"),
-            })),),
-        )
 
     def register(self, scheduled: ScheduledJob) -> None:
         self._validate_job(scheduled)
@@ -59,7 +36,7 @@ class SQLiteScheduleStore:
                     self._connection.execute(
                         """
                         INSERT INTO schedules (project_id, job_id, configuration_json, version)
-                        VALUES (?, ?, ?, 1)
+                        VALUES (%s, %s, %s, 1)
                         """,
                         (
                             scheduled.job.project_id,
@@ -67,7 +44,7 @@ class SQLiteScheduleStore:
                             self._encode(scheduled),
                         ),
                     )
-            except sqlite3.IntegrityError as error:
+            except psycopg.IntegrityError as error:
                 raise ValueError("schedule already exists") from error
 
     def update(self, scheduled: ScheduledJob, expected_version: int) -> int:
@@ -75,8 +52,8 @@ class SQLiteScheduleStore:
         with self._lock, self._connection:
             cursor = self._connection.execute(
                 """
-                UPDATE schedules SET configuration_json = ?, version = version + 1
-                WHERE project_id = ? AND job_id = ? AND version = ?
+                UPDATE schedules SET configuration_json = %s, version = version + 1
+                WHERE project_id = %s AND job_id = %s AND version = %s
                 """,
                 (
                     self._encode(scheduled),
@@ -96,7 +73,7 @@ class SQLiteScheduleStore:
             cursor = self._connection.execute(
                 """
                 DELETE FROM schedules
-                WHERE project_id = ? AND job_id = ? AND version = ?
+                WHERE project_id = %s AND job_id = %s AND version = %s
                 """,
                 (project_id, job_id, expected_version),
             )
@@ -108,7 +85,7 @@ class SQLiteScheduleStore:
     def get(self, project_id: str, job_id: str) -> ScheduledJob:
         with self._lock:
             row = self._connection.execute(
-                "SELECT configuration_json FROM schedules WHERE project_id = ? AND job_id = ?",
+                "SELECT configuration_json FROM schedules WHERE project_id = %s AND job_id = %s",
                 (project_id, job_id),
             ).fetchone()
         if row is None:
@@ -118,7 +95,7 @@ class SQLiteScheduleStore:
     def version(self, project_id: str, job_id: str) -> int:
         with self._lock:
             row = self._connection.execute(
-                "SELECT version FROM schedules WHERE project_id = ? AND job_id = ?",
+                "SELECT version FROM schedules WHERE project_id = %s AND job_id = %s",
                 (project_id, job_id),
             ).fetchone()
         if row is None:
@@ -155,7 +132,7 @@ class SQLiteScheduleStore:
 
     def _exists(self, project_id: str, job_id: str) -> bool:
         return self._connection.execute(
-            "SELECT 1 FROM schedules WHERE project_id = ? AND job_id = ?",
+            "SELECT 1 FROM schedules WHERE project_id = %s AND job_id = %s",
             (project_id, job_id),
         ).fetchone() is not None
 

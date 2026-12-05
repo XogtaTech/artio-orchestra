@@ -47,7 +47,7 @@ attempt linking remains the separate XG-12 requirement.
 ## Validation boundary
 
 Unit tests cover spot-first capacity selection, no early acknowledgement,
-checkpoint creation, on-demand resume, SQLite close/reopen, and consumer
+checkpoint creation, on-demand resume, journal close/reopen, and consumer
 restart. Deployment acceptance still requires each cloud adapter to translate
 its provider interruption signal into `PreemptionNotice` and a fault run that
 forces real spot reclamation while observing the configured checkpoint store.

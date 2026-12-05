@@ -6,27 +6,25 @@ import pytest
 
 from artio_orchestra_master.postgres import PostgresConnection
 from artio_orchestra_master.postgres_migrations import migrate_postgres_component
-from artio_orchestra_master.postgres_stores import (
-    PostgresActionExecutionStore,
-    PostgresAuditStore,
-    PostgresCalendarStore,
-    PostgresConsumerRetryStore,
-    PostgresDatasetRegistry,
-    PostgresEvidenceArchiveLedger,
-    PostgresEvidenceStore,
-    PostgresDispatchLedger,
-    PostgresDispatchOutbox,
-    PostgresHeartbeatStore,
-    PostgresNotificationOutbox,
-    PostgresReportStore,
-    PostgresRetentionMetrics,
-    PostgresRunRequestStore,
-    PostgresRunTrendStore,
-    PostgresScheduleStore,
-    PostgresSchedulerLeaderLease,
-    PostgresSchedulerStateStore,
-    PostgresWorkloadMeter,
-)
+from artio_orchestra_master.actions import PostgresActionExecutionStore
+from artio_orchestra_master.audit import PostgresAuditStore
+from artio_orchestra_master.calendar_store import PostgresCalendarStore
+from artio_orchestra_master.consumer_retries import PostgresConsumerRetryStore
+from artio_orchestra_master.dataset_registry import PostgresDatasetRegistry
+from artio_orchestra_master.dispatch_outbox import PostgresDispatchOutbox
+from artio_orchestra_master.evidence_archive import PostgresEvidenceArchiveLedger
+from artio_orchestra_master.evidence_store import PostgresEvidenceStore
+from artio_orchestra_master.heartbeats import PostgresHeartbeatStore
+from artio_orchestra_master.metering import PostgresWorkloadMeter
+from artio_orchestra_master.notifications import PostgresNotificationOutbox
+from artio_orchestra_master.reporting import PostgresReportStore
+from artio_orchestra_master.retention import PostgresRetentionMetrics
+from artio_orchestra_master.run_requests import PostgresRunRequestStore
+from artio_orchestra_master.run_trends import PostgresRunTrendStore
+from artio_orchestra_master.schedule_store import PostgresScheduleStore
+from artio_orchestra_master.scheduler_loop import PostgresDispatchLedger
+from artio_orchestra_master.scheduler_partitions import PostgresAgentGroupStore, PostgresSchedulerLeases
+from artio_orchestra_master.state_store import PostgresSchedulerStateStore
 from artio_orchestra_master.retention import RetentionReport
 from artio_orchestra_master.storage import MasterStorageConfiguration
 
@@ -48,7 +46,8 @@ def clean_master_tables() -> None:
         "operator_audit_records", "business_calendars",
         "post_run_action_executions", "post_run_action_reruns",
         "notification_outbox", "child_heartbeats", "retention_metrics",
-        "scheduler_leader_lease", "consumer_retries", "job_dependencies", "job_definitions",
+        "scheduler_leader_lease", "scheduler_replicas", "scheduler_event_consumptions",
+        "agent_group_members", "agent_groups", "consumer_retries", "job_dependencies", "job_definitions",
         "governed_ocds_profiles", "governed_dataset_versions", "governed_datasets", "delegation_grants",
         "governance_openlineage_events", "governance_evidence_events", "governance_artifacts",
         "environment_agents", "target_environments",
@@ -76,12 +75,13 @@ def test_postgres_factory_constructs_every_process_owned_store() -> None:
         configuration.notifications(),
         configuration.heartbeats(),
         configuration.retention_metrics(),
-        configuration.scheduler_leader(),
+        configuration.scheduler_leases(),
         configuration.consumer_retries(),
         configuration.run_trends(),
         configuration.reports(),
         configuration.workload_meter(),
         configuration.evidence_archive(),
+        configuration.agent_groups(),
     )
 
     assert isinstance(stores[0], PostgresDatasetRegistry)
@@ -97,19 +97,20 @@ def test_postgres_factory_constructs_every_process_owned_store() -> None:
     assert isinstance(stores[10], PostgresNotificationOutbox)
     assert isinstance(stores[11], PostgresHeartbeatStore)
     assert isinstance(stores[12], PostgresRetentionMetrics)
-    assert isinstance(stores[13], PostgresSchedulerLeaderLease)
+    assert isinstance(stores[13], PostgresSchedulerLeases)
     assert isinstance(stores[14], PostgresConsumerRetryStore)
     assert isinstance(stores[15], PostgresRunTrendStore)
     assert isinstance(stores[16], PostgresReportStore)
     assert isinstance(stores[17], PostgresWorkloadMeter)
     assert isinstance(stores[18], PostgresEvidenceArchiveLedger)
+    assert isinstance(stores[19], PostgresAgentGroupStore)
 
     for store in stores:
         store.close()
     registry.close()
 
 
-def test_bare_postgres_shim_read_leaves_backend_idle() -> None:
+def test_bare_postgres_connection_read_leaves_backend_idle() -> None:
     connection = PostgresConnection(DSN)
     try:
         backend_pid = connection.execute("SELECT pg_backend_pid()").fetchone()[0]
@@ -162,16 +163,16 @@ def test_postgres_claims_and_leases_are_atomic_across_connections() -> None:
     now = datetime(2026, 7, 30, 12, 0, tzinfo=timezone.utc)
     first_ledger = PostgresDispatchLedger(DSN)
     second_ledger = PostgresDispatchLedger(DSN)
-    first_leader = PostgresSchedulerLeaderLease(DSN)
-    second_leader = PostgresSchedulerLeaderLease(DSN)
+    first_leader = PostgresSchedulerLeases(DSN)
+    second_leader = PostgresSchedulerLeases(DSN)
     first_actions = PostgresActionExecutionStore(DSN)
     second_actions = PostgresActionExecutionStore(DSN)
 
     assert first_ledger.claim("finance", "daily", now)
     assert not second_ledger.claim("finance", "daily", now)
-    assert first_leader.acquire("scheduler-a", now, 60)
-    assert not second_leader.acquire("scheduler-b", now + timedelta(seconds=30), 60)
-    assert second_leader.acquire("scheduler-b", now + timedelta(seconds=61), 60)
+    assert first_leader.balance("scheduler-a", now, ["fallback"], 60).coordinator
+    assert not second_leader.balance("scheduler-b", now + timedelta(seconds=30), ["fallback"], 60).coordinator
+    assert second_leader.balance("scheduler-b", now + timedelta(seconds=61), ["fallback"], 60).coordinator
     assert first_actions.claim("finance", "correlation", 0)
     first_actions.complete("finance", "correlation", 0)
     assert not second_actions.claim("finance", "correlation", 0)

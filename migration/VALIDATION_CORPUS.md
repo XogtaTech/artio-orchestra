@@ -4,8 +4,8 @@ The checked-in corpus validates the commercial migration boundary without
 requiring licensed scheduler installations or customer exports. Each case runs:
 
 1. vendor export text into its source-specific importer;
-2. imported jobs into `EnvironmentRegistry` in dependency order;
-3. imported schedules into `SQLiteScheduleStore`;
+2. imported jobs into `PostgresEnvironmentRegistry` in dependency order;
+3. imported schedules into `PostgresScheduleStore`;
 4. both stores through close and reopen; and
 5. rehydrated `JobDefinition` and `ScheduledJob` objects against the imported
    objects for exact equality.
@@ -17,8 +17,11 @@ fail closed in the source-specific unit suites instead of being silently lost.
 Run the complete migration validation surface with:
 
 ```bash
-python -m pytest -q tests/migration
+ARTIO_ORCHESTRA_TEST_POSTGRES_DSN=postgresql://... python -m pytest -q tests/migration
 ```
+
+The round trip needs PostgreSQL; each test gets an empty schema of that
+database and drops it afterwards. Without the variable those tests skip.
 
 ## Corpus inventory
 

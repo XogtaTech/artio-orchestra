@@ -11,7 +11,7 @@ from artio_orchestra_master.evidence_archive import (
     EvidenceWormExporter,
     ProjectAnchorBlockExporter,
     ProjectAnchorBlockWorker,
-    SQLiteEvidenceArchiveLedger,
+    PostgresEvidenceArchiveLedger,
     verify_project_anchor_blocks,
 )
 
@@ -35,9 +35,9 @@ class WormSink:
         self.writes.append((uri, payload, options))
 
 
-def test_worm_export_is_content_addressed_and_idempotent() -> None:
+def test_worm_export_is_content_addressed_and_idempotent(postgres_dsn) -> None:
     evidence = Evidence()
-    ledger = SQLiteEvidenceArchiveLedger()
+    ledger = PostgresEvidenceArchiveLedger(postgres_dsn)
     sink = WormSink()
     exporter = EvidenceWormExporter(evidence, ledger, sink, "s3://evidence-archive")
     at = datetime(2026, 8, 1, tzinfo=timezone.utc)
@@ -52,12 +52,12 @@ def test_worm_export_is_content_addressed_and_idempotent() -> None:
     assert sink.writes[0][2] == {"sha256": first.sha256, "object_lock": True}
 
 
-def test_new_evidence_produces_new_immutable_archive() -> None:
+def test_new_evidence_produces_new_immutable_archive(postgres_dsn) -> None:
     evidence = Evidence()
     sink = WormSink()
     exporter = EvidenceWormExporter(
         evidence,
-        SQLiteEvidenceArchiveLedger(),
+        PostgresEvidenceArchiveLedger(postgres_dsn),
         sink,
         "worm://governance",
     )
@@ -73,8 +73,8 @@ def test_new_evidence_produces_new_immutable_archive() -> None:
     assert len(sink.writes) == 2
 
 
-def test_chain_heads_are_anchored_to_object_lock_idempotently() -> None:
-    ledger = SQLiteEvidenceArchiveLedger()
+def test_chain_heads_are_anchored_to_object_lock_idempotently(postgres_dsn) -> None:
+    ledger = PostgresEvidenceArchiveLedger(postgres_dsn)
     sink = WormSink()
     exporter = ChainHeadWormExporter(ledger, sink, "s3://evidence/chain-heads")
     at = datetime(2026, 8, 2, 12, 0, tzinfo=timezone.utc)
@@ -96,7 +96,7 @@ def test_chain_heads_are_anchored_to_object_lock_idempotently() -> None:
     }
 
 
-def test_anchor_worker_writes_only_changed_heads() -> None:
+def test_anchor_worker_writes_only_changed_heads(postgres_dsn) -> None:
     class Source:
         heads = [("finance", "ledger", "a" * 64)]
 
@@ -108,7 +108,7 @@ def test_anchor_worker_writes_only_changed_heads() -> None:
     worker = ChainHeadAnchorWorker(
         source,
         ChainHeadWormExporter(
-            SQLiteEvidenceArchiveLedger(), sink, "worm://chain-heads"
+            PostgresEvidenceArchiveLedger(postgres_dsn), sink, "worm://chain-heads"
         ),
     )
 
@@ -123,10 +123,10 @@ def test_anchor_worker_writes_only_changed_heads() -> None:
     ("stream_id", "value"),
     (("../escape", "a" * 64), ("ledger", "A" * 64), ("ledger", "short")),
 )
-def test_invalid_chain_heads_never_reach_worm(stream_id, value) -> None:
+def test_invalid_chain_heads_never_reach_worm(stream_id, value, postgres_dsn) -> None:
     sink = WormSink()
     exporter = ChainHeadWormExporter(
-        SQLiteEvidenceArchiveLedger(), sink, "worm://chain-heads"
+        PostgresEvidenceArchiveLedger(postgres_dsn), sink, "worm://chain-heads"
     )
 
     with pytest.raises(ValueError):
@@ -134,8 +134,8 @@ def test_invalid_chain_heads_never_reach_worm(stream_id, value) -> None:
     assert sink.writes == []
 
 
-def test_project_anchor_blocks_chain_independently_and_skip_unchanged_heads() -> None:
-    ledger = SQLiteEvidenceArchiveLedger()
+def test_project_anchor_blocks_chain_independently_and_skip_unchanged_heads(postgres_dsn) -> None:
+    ledger = PostgresEvidenceArchiveLedger(postgres_dsn)
     sink = WormSink()
     exporter = ProjectAnchorBlockExporter(ledger, sink, "worm://project-anchors")
     first_at = datetime(2026, 8, 2, 12, 0, tzinfo=timezone.utc)
@@ -173,10 +173,10 @@ def test_project_anchor_blocks_chain_independently_and_skip_unchanged_heads() ->
     verify_project_anchor_blocks(marketing_documents)
 
 
-def test_project_anchor_replay_rejects_head_and_predecessor_tampering() -> None:
+def test_project_anchor_replay_rejects_head_and_predecessor_tampering(postgres_dsn) -> None:
     sink = WormSink()
     exporter = ProjectAnchorBlockExporter(
-        SQLiteEvidenceArchiveLedger(), sink, "worm://project-anchors"
+        PostgresEvidenceArchiveLedger(postgres_dsn), sink, "worm://project-anchors"
     )
     exporter.export("finance", {"ledger": "a" * 64})
     exporter.export("finance", {"ledger": "b" * 64})
@@ -203,7 +203,7 @@ def test_project_anchor_replay_rejects_head_and_predecessor_tampering() -> None:
         verify_project_anchor_blocks(extra_field)
 
 
-def test_periodic_project_worker_groups_streams_and_writes_changed_projects_only() -> None:
+def test_periodic_project_worker_groups_streams_and_writes_changed_projects_only(postgres_dsn) -> None:
     class Source:
         heads = [
             ("finance", "ledger", "a" * 64),
@@ -219,7 +219,7 @@ def test_periodic_project_worker_groups_streams_and_writes_changed_projects_only
     worker = ProjectAnchorBlockWorker(
         source,
         ProjectAnchorBlockExporter(
-            SQLiteEvidenceArchiveLedger(), sink, "worm://project-anchors"
+            PostgresEvidenceArchiveLedger(postgres_dsn), sink, "worm://project-anchors"
         ),
     )
 
@@ -230,16 +230,15 @@ def test_periodic_project_worker_groups_streams_and_writes_changed_projects_only
     assert len(sink.writes) == 3
 
 
-def test_project_anchor_chain_continues_after_ledger_reopen(tmp_path) -> None:
-    database = tmp_path / "evidence-archive.db"
+def test_project_anchor_chain_continues_after_ledger_reopen(postgres_dsn) -> None:
     sink = WormSink()
-    first_ledger = SQLiteEvidenceArchiveLedger(database)
+    first_ledger = PostgresEvidenceArchiveLedger(postgres_dsn)
     first = ProjectAnchorBlockExporter(
         first_ledger, sink, "worm://project-anchors"
     ).export("finance", {"ledger": "a" * 64})
     first_ledger.close()
 
-    reopened = SQLiteEvidenceArchiveLedger(database)
+    reopened = PostgresEvidenceArchiveLedger(postgres_dsn)
     second = ProjectAnchorBlockExporter(
         reopened, sink, "worm://project-anchors"
     ).export("finance", {"ledger": "b" * 64})

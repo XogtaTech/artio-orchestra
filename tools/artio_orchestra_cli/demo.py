@@ -49,6 +49,9 @@ HELLO_WORLD_JOBS: List[Dict[str, Any]] = [
         "name": "Hello world (SQL)",
         "runtime_type": "SQL",
         "image": "ghcr.io/xogtatech/artio-orchestra-sql-runner:0.1.0",
+        # The job's own database, inside the runner container, not Orchestra's
+        # storage: an in-memory one lets the demo execute real SQL with no
+        # server to provision on the Child.
         "command": [
             "python",
             "-c",

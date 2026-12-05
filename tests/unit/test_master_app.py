@@ -203,6 +203,53 @@ def test_scheduler_application_stops_after_cycle_closes_and_marks_ready(tmp_path
     assert (tmp_path / "ready").exists()
 
 
+def test_scheduler_runs_retention_only_while_it_holds_the_coordinator_lease(tmp_path) -> None:
+    at = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
+
+    class Assignment:
+        def __init__(self, coordinator):
+            self.coordinator = coordinator
+
+    class Partitioner:
+        def __init__(self, coordinator):
+            self.coordinator = coordinator
+
+        def assign(self, now):
+            return Assignment(self.coordinator)
+
+    class Loop:
+        def __init__(self):
+            self.assignments = []
+
+        def run_once(self, now, assignment):
+            self.assignments.append(assignment)
+            application.stop()
+
+    class Retention:
+        purge_interval_seconds = 3600
+
+        def __init__(self):
+            self.runs = 0
+
+        def run_once(self, now):
+            self.runs += 1
+
+    for coordinator in (False, True):
+        loop, retention = Loop(), Retention()
+        application = SchedulerApplication(
+            MasterSettings.from_environment(environment()),
+            scheduler_loop=loop,
+            clock=lambda: at,
+            retention_coordinator=retention,
+            ready_file=tmp_path / "ready",
+            partitioner=Partitioner(coordinator),
+        )
+        application.run()
+
+        assert loop.assignments[0].coordinator is coordinator
+        assert retention.runs == (1 if coordinator else 0)
+
+
 def test_notification_delivery_settings_are_independent_of_kafka() -> None:
     settings = NotificationDeliverySettings.from_environment({
         "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS": '{"finance-ops":"https://hooks.example.test/artio-orchestra"}',

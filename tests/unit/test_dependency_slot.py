@@ -9,7 +9,7 @@ from artio_orchestra_core import (
 from artio_orchestra_master.registry import JobDefinition
 from artio_orchestra_master.scheduler import ScheduledJob
 from artio_orchestra_master.scheduler_loop import SchedulerLoop
-from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
+from artio_orchestra_master.state_store import PostgresSchedulerStateStore
 
 
 def _outcome(job_id, at, project="retail"):
@@ -38,8 +38,8 @@ class _Loop(SchedulerLoop):
         self._states = states
 
 
-def test_a_dependency_only_job_has_the_upstreams_completion_as_its_slot():
-    store = SQLiteSchedulerStateStore()
+def test_a_dependency_only_job_has_the_upstreams_completion_as_its_slot(postgres_dsn):
+    store = PostgresSchedulerStateStore(postgres_dsn)
     loop = _Loop(store)
     now = datetime(2026, 9, 2, 7, 0, tzinfo=timezone.utc)
     scd2 = _scheduled("etl-customer-dim-scd2", ["ingest-customer-profile"])
@@ -72,13 +72,13 @@ def test_a_dependency_only_job_has_the_upstreams_completion_as_its_slot():
     assert loop._evaluation_slots(watch, now)[0] == [now]
 
 
-def test_dependencies_that_disagree_on_a_parameter_are_not_one_slot():
+def test_dependencies_that_disagree_on_a_parameter_are_not_one_slot(postgres_dsn):
     """The estate's close waits for both gold tables. The branch performance
     was re-run by hand for yesterday after the close; today the customer
     summary completes first. Both are newer than the close's last run and
     they are not the same day: no slot until the branch performance has
     completed for today too."""
-    store = SQLiteSchedulerStateStore()
+    store = PostgresSchedulerStateStore(postgres_dsn)
     loop = _Loop(store)
     t = datetime(2026, 9, 3, 12, 0, tzinfo=timezone.utc)
     close = _scheduled("estate-phase-5", ["etl-customer-txn-summary", "etl-branch-performance"])
@@ -110,10 +110,10 @@ def _running(job_id, at, project="retail"):
                    envelope=replace(o.envelope, message_type=MessageType.OUTCOME_PROGRESS))
 
 
-def test_a_dependency_that_has_started_again_has_not_finished():
+def test_a_dependency_that_has_started_again_has_not_finished(postgres_dsn):
     # Day 2: the card feed starts again. Its start is not a completion, and
     # the estate that waits for it must not move on until it has finished.
-    store = SQLiteSchedulerStateStore()
+    store = PostgresSchedulerStateStore(postgres_dsn)
     loop = _Loop(store)
     day1 = datetime(2026, 9, 1, 22, 1, tzinfo=timezone.utc)
     phase4 = _scheduled("estate-phase-4", ["ingest-card-txn"])
@@ -126,11 +126,11 @@ def test_a_dependency_that_has_started_again_has_not_finished():
     assert loop._evaluation_slots(phase4, day1 + timedelta(minutes=4))[0] == [done]
 
 
-def test_the_slot_is_read_from_the_passs_own_snapshot():
+def test_the_slot_is_read_from_the_passs_own_snapshot(postgres_dsn):
     # The pass checks conditions against the state it read when it began. A
     # slot computed from a later read let an outcome that arrived in between
     # make a slot whose SUCCESS condition was checked against the older state.
-    store = SQLiteSchedulerStateStore()
+    store = PostgresSchedulerStateStore(postgres_dsn)
     loop = _Loop(store)
     day1 = datetime(2026, 9, 1, 22, 1, tzinfo=timezone.utc)
     phase4 = _scheduled("estate-phase-4", ["ingest-card-txn"])

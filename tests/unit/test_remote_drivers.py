@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 
 from artio_orchestra_agent import DriverResult, GenericDagInterpreter, ManagedServiceDriver, RemoteStatus
-from artio_orchestra_agent.execution_store import SQLiteExecutionStore
+from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
 from artio_orchestra_core import (
     Envelope,
     ExecutionMode,
@@ -113,10 +113,9 @@ def test_remote_driver_submits_once_and_resumes_until_terminal() -> None:
     assert client.fetches == ["remote-run-42"]
 
 
-def test_remote_driver_restores_persisted_handle_without_resubmitting(tmp_path) -> None:
-    database = tmp_path / "agent.db"
+def test_remote_driver_restores_persisted_handle_without_resubmitting(postgres_dsn) -> None:
     plan = remote_plan()
-    first_store = SQLiteExecutionStore(database)
+    first_store = PostgresExecutionStore(postgres_dsn)
     first_store.start(plan.message_id, "run-1", plan.runtime_type, NOW)
     first_client = FakeManagedClient([RemoteStatus.RUNNING])
     assert ManagedServiceDriver(
@@ -124,7 +123,7 @@ def test_remote_driver_restores_persisted_handle_without_resubmitting(tmp_path) 
     ).advance(plan) is None
     first_store.close()
 
-    second_store = SQLiteExecutionStore(database)
+    second_store = PostgresExecutionStore(postgres_dsn)
     second_client = FakeManagedClient([RemoteStatus.SUCCEEDED])
     result = ManagedServiceDriver(
         {RuntimeType.DATABRICKS: second_client}, second_store
@@ -135,13 +134,12 @@ def test_remote_driver_restores_persisted_handle_without_resubmitting(tmp_path) 
     assert second_client.polls == ["remote-run-42"]
 
 
-def test_remote_driver_reuses_request_id_when_handle_persistence_crashes(tmp_path) -> None:
-    database = tmp_path / "agent.db"
+def test_remote_driver_reuses_request_id_when_handle_persistence_crashes(postgres_dsn) -> None:
     plan = remote_plan()
 
-    class FailOnceExecutionStore(SQLiteExecutionStore):
-        def __init__(self, path):
-            super().__init__(path)
+    class FailOnceExecutionStore(PostgresExecutionStore):
+        def __init__(self, dsn):
+            super().__init__(dsn)
             self.fail_attachment = True
 
         def attach_remote_handle(self, message_id, runtime_type, handle):
@@ -150,7 +148,7 @@ def test_remote_driver_reuses_request_id_when_handle_persistence_crashes(tmp_pat
                 raise RuntimeError("simulated crash before handle persistence")
             return super().attach_remote_handle(message_id, runtime_type, handle)
 
-    store = FailOnceExecutionStore(database)
+    store = FailOnceExecutionStore(postgres_dsn)
     store.start(plan.message_id, "run-1", plan.runtime_type, NOW)
     client = FakeManagedClient([RemoteStatus.RUNNING, RemoteStatus.RUNNING])
 

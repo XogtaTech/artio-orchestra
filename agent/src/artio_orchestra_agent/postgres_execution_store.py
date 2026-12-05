@@ -1,8 +1,7 @@
 """PostgreSQL execution journal for multi-replica agents.
 
-Mirrors the ``SQLiteExecutionStore`` contract on a shared database so every
-replica of an agent (same ``agent_id``, competing consumers of the same
-topics) observes and advances the same run identity, remote handles, and
+It lives in a shared database so every replica of an agent (same
+``agent_id``, competing consumers of the same topics) observes and advances the same run identity, remote handles, and
 deduplication state across pod restarts and failovers.
 """
 

@@ -9,8 +9,8 @@ class PostgresMigrationError(RuntimeError):
     pass
 
 
-# Every process-owned Master store has one schema component. The statements are
-# deliberately separate because PostgreSQL has no SQLite executescript equivalent.
+# Every process-owned Master store has one schema component: its statements,
+# run in order, each idempotent.
 COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
     "governance-evidence": (
         """
@@ -324,6 +324,20 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
         "CREATE INDEX IF NOT EXISTS idx_scheduler_events_active ON scheduler_events (project_id, event_key, consumed_at)",
         "CREATE INDEX IF NOT EXISTS idx_scheduler_events_consumed_at ON scheduler_events (consumed_at) WHERE consumed_at IS NOT NULL",
         "CREATE INDEX IF NOT EXISTS idx_scheduler_reservations_released_at ON scheduler_resource_reservations (released_at) WHERE released_at IS NOT NULL",
+        # Which scheduling units have consumed an event occurrence. Units held
+        # by different scheduler replicas evaluate at different moments, so
+        # one replica consuming an occurrence must not hide it from a unit
+        # another replica has yet to evaluate.
+        """
+        CREATE TABLE IF NOT EXISTS scheduler_event_consumptions (
+            project_id TEXT NOT NULL,
+            occurrence_id TEXT NOT NULL,
+            unit_id TEXT NOT NULL,
+            consumed_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, occurrence_id, unit_id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_scheduler_event_consumptions_consumed_at ON scheduler_event_consumptions (consumed_at)",
     ),
     "dispatch-outbox": (
         """
@@ -360,6 +374,9 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
         """,
         """
         ALTER TABLE run_requests ADD COLUMN IF NOT EXISTS parameters TEXT
+        """,
+        """
+        ALTER TABLE run_requests ADD COLUMN IF NOT EXISTS claimed_at TEXT
         """,
     ),
     "audit": (
@@ -464,6 +481,35 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
             expires_at TEXT NOT NULL
         )
         """,
+        # Scheduler replicas alive now, so each can work out its fair share of
+        # the scheduling units; a row whose expiry has passed is a replica
+        # that has stopped.
+        """
+        CREATE TABLE IF NOT EXISTS scheduler_replicas (
+            replica_id TEXT PRIMARY KEY,
+            expires_at TEXT NOT NULL
+        )
+        """,
+    ),
+    "agent-groups": (
+        """
+        CREATE TABLE IF NOT EXISTS agent_groups (
+            group_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            version INTEGER NOT NULL CHECK (version >= 1)
+        )
+        """,
+        # agent_id is the key: an Agent belongs to at most one group, so two
+        # groups can never both claim it.
+        """
+        CREATE TABLE IF NOT EXISTS agent_group_members (
+            agent_id TEXT PRIMARY KEY,
+            group_id TEXT NOT NULL REFERENCES agent_groups(group_id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            UNIQUE (group_id, position)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_agent_groups_project ON agent_groups (project_id)",
     ),
     "consumer-retries": (
         """
@@ -582,8 +628,9 @@ COMPONENT_VERSIONS["registry"] = 2
 # A component's statements are applied only when its recorded version is
 # behind; every statement is idempotent, so a bump re-applies the list and
 # a database created before a table or column existed gains it.
-COMPONENT_VERSIONS["scheduler-state"] = 3   # scheduler_inflight; scheduler_job_outcomes.outputs_json
-COMPONENT_VERSIONS["run-requests"] = 2      # run_requests.parameters
+COMPONENT_VERSIONS["scheduler-state"] = 4   # scheduler_inflight; scheduler_job_outcomes.outputs_json; scheduler_event_consumptions
+COMPONENT_VERSIONS["scheduler-leader"] = 2  # scheduler_replicas
+COMPONENT_VERSIONS["run-requests"] = 3      # run_requests.parameters; run_requests.claimed_at
 COMPONENT_VERSIONS["dispatch-ledger"] = 2   # scheduler_skipped_slots
 
 

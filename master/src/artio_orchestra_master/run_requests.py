@@ -1,44 +1,11 @@
-import sqlite3
 import json
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from pathlib import Path
+from datetime import datetime, timedelta, timezone
 from threading import RLock
-from typing import List, Optional, Union, Mapping
+from typing import Iterable, List, Mapping, Optional, Tuple
 
-from artio_orchestra_master.database import SQLiteMigration, configure_sqlite, migrate_sqlite, require_columns
-
-
-def _add_cancelled_status(connection: sqlite3.Connection) -> None:
-    connection.execute(
-        """
-        CREATE TABLE run_requests_v2 (
-            request_id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            job_id TEXT NOT NULL,
-            requested_by TEXT NOT NULL,
-            requested_at TEXT NOT NULL,
-            status TEXT NOT NULL CHECK (
-                status IN ('PENDING', 'CLAIMED', 'DISPATCHED', 'REJECTED', 'CANCELLED')
-            ),
-            message_id TEXT,
-            correlation_id TEXT,
-            dispatched_at TEXT,
-            parameters TEXT
-        )
-        """
-    )
-    connection.execute(
-        """
-        INSERT INTO run_requests_v2 (request_id, project_id, job_id, requested_by, requested_at,
-                                     status, message_id, correlation_id, dispatched_at)
-        SELECT request_id, project_id, job_id, requested_by, requested_at,
-               status, message_id, correlation_id, dispatched_at
-        FROM run_requests
-        """
-    )
-    connection.execute("DROP TABLE run_requests")
-    connection.execute("ALTER TABLE run_requests_v2 RENAME TO run_requests")
+from artio_orchestra_master.postgres import PostgresConnection
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
 
 @dataclass(frozen=True)
@@ -68,63 +35,22 @@ class RunRequestStatus:
     dispatched_at: Optional[datetime]
 
 
-class SQLiteRunRequestStore:
-    def __init__(self, database: Union[str, Path] = ":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        configure_sqlite(self._connection)
+class PostgresRunRequestStore:
+    def __init__(self, dsn: str) -> None:
+        migrate_postgres_component(dsn, "run-requests")
+        self._connection = PostgresConnection(dsn)
         self._lock = RLock()
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS run_requests (
-                    request_id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    job_id TEXT NOT NULL,
-                    requested_by TEXT NOT NULL,
-                    requested_at TEXT NOT NULL,
-                    status TEXT NOT NULL CHECK (status IN ('PENDING', 'CLAIMED', 'DISPATCHED', 'REJECTED', 'CANCELLED')),
-                    message_id TEXT,
-                    correlation_id TEXT,
-                    dispatched_at TEXT
-                    , parameters TEXT
-                )
-                """
-            )
-        migrate_sqlite(
-            self._connection,
-            "run-requests",
-            (
-                SQLiteMigration(1, require_columns({
-                    "run_requests": (
-                        "request_id", "project_id", "job_id", "requested_by",
-                        "requested_at", "status", "message_id", "correlation_id",
-                    ),
-                })),
-                SQLiteMigration(2, _add_cancelled_status),
-            ),
-        )
-
-    def _ensure_parameters_column(self) -> None:
-        """A SQLite file created before run parameters existed gains the
-        column here. PostgreSQL gets it from its migration; PRAGMA is not
-        its language, and a failed statement there poisons the transaction."""
-        if not type(self._connection).__module__.startswith("sqlite3"):
-            return
-        columns = {row[1] for row in self._connection.execute("PRAGMA table_info(run_requests)")}
-        if "parameters" not in columns:
-            with self._lock, self._connection:
-                self._connection.execute("ALTER TABLE run_requests ADD COLUMN parameters TEXT")
 
     def enqueue(self, request: RunRequest) -> RunRequest:
-        self._ensure_parameters_column()
         if request.requested_at.tzinfo is None:
             raise ValueError("run request timestamp must be timezone-aware")
         with self._lock, self._connection:
             cursor = self._connection.execute(
                 """
-                INSERT OR IGNORE INTO run_requests (
+                INSERT INTO run_requests (
                     request_id, project_id, job_id, requested_by, requested_at, status, parameters
-                ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?)
+                ) VALUES (%s, %s, %s, %s, %s, 'PENDING', %s)
+                ON CONFLICT DO NOTHING
                 """,
                 (
                     request.request_id,
@@ -151,7 +77,7 @@ class SQLiteRunRequestStore:
             row = self._connection.execute(
                 """
                 SELECT request_id, project_id, job_id, requested_by, requested_at, parameters
-                FROM run_requests WHERE request_id = ?
+                FROM run_requests WHERE request_id = %s
                 """,
                 (request_id,),
             ).fetchone()
@@ -159,15 +85,60 @@ class SQLiteRunRequestStore:
             raise KeyError("unknown run request")
         return _request_from_row(row)
 
-    def pending(self, limit: int = 100) -> List[RunRequest]:
+    def pending(
+        self,
+        limit: int = 100,
+        jobs: Optional[Iterable[Tuple[str, str]]] = None,
+        known: Optional[Iterable[Tuple[str, str]]] = None,
+    ) -> List[RunRequest]:
+        """Requests still to dispatch, oldest first.
+
+        A scheduler holding only some scheduling units names their jobs as
+        (project, job) pairs, and gets only requests for those. It passes
+        ``known``, every scheduled job, when it also holds the fallback unit:
+        a request for a job outside that list then comes to it too, to be
+        rejected as unknown. The filter is in the query, not applied to what
+        it returns, so a replica is never handed a page of other replicas'
+        requests while its own wait behind them.
+        """
+        if jobs is None:
+            with self._lock:
+                rows = self._connection.execute(
+                    """
+                    SELECT request_id, project_id, job_id, requested_by, requested_at, parameters
+                    FROM run_requests WHERE status IN ('PENDING', 'CLAIMED')
+                    ORDER BY requested_at, request_id LIMIT %s
+                    """,
+                    (limit,),
+                ).fetchall()
+            return [_request_from_row(row) for row in rows]
+        jobs = list(jobs)
+        known = list(known) if known is not None else None
         with self._lock:
             rows = self._connection.execute(
                 """
                 SELECT request_id, project_id, job_id, requested_by, requested_at, parameters
-                FROM run_requests WHERE status IN ('PENDING', 'CLAIMED')
-                ORDER BY requested_at, request_id LIMIT ?
+                FROM run_requests r
+                WHERE status IN ('PENDING', 'CLAIMED') AND (
+                    (r.project_id, r.job_id) IN (
+                        SELECT * FROM unnest(%s::text[], %s::text[])
+                    )
+                    OR (
+                        %s AND (r.project_id, r.job_id) NOT IN (
+                            SELECT * FROM unnest(%s::text[], %s::text[])
+                        )
+                    )
+                )
+                ORDER BY requested_at, request_id LIMIT %s
                 """,
-                (limit,),
+                (
+                    [project for project, _ in jobs],
+                    [job for _, job in jobs],
+                    known is not None,
+                    [project for project, _ in known or ()],
+                    [job for _, job in known or ()],
+                    limit,
+                ),
             ).fetchall()
         return [_request_from_row(row) for row in rows]
 
@@ -177,8 +148,8 @@ class SQLiteRunRequestStore:
                 """
                 SELECT request_id, project_id, job_id, requested_by, requested_at,
                        status, message_id, correlation_id, dispatched_at
-                FROM run_requests WHERE project_id = ?
-                ORDER BY requested_at DESC, request_id DESC LIMIT ?
+                FROM run_requests WHERE project_id = %s
+                ORDER BY requested_at DESC, request_id DESC LIMIT %s
                 """,
                 (project_id, limit),
             ).fetchall()
@@ -190,11 +161,26 @@ class SQLiteRunRequestStore:
             for row in rows
         ]
 
-    def claim(self, request_id: str) -> bool:
-        with self._lock, self._connection:
-            cursor = self._connection.execute(
-                "UPDATE run_requests SET status = 'CLAIMED' WHERE request_id = ? AND status IN ('PENDING', 'CLAIMED')",
-                (request_id,),
+    def claim(self, request_id: str, lease_seconds: int = 60) -> bool:
+        """Take a pending request, or one whose claim has outlived its lease.
+
+        A claim held by a live scheduler is not taken: with schedulers
+        partitioned by Agent, two can briefly evaluate the same unit during a
+        hand-over, and a claim that could be taken from a live holder let both
+        dispatch the same request. The lease is what still lets a request
+        claimed by a scheduler that died be picked up again. A claim recorded
+        before claimed_at existed counts as expired."""
+        now = datetime.now(timezone.utc)
+        expired = now - timedelta(seconds=lease_seconds)
+        with self._lock:
+            cursor = self._connection.execute_atomic(
+                """
+                UPDATE run_requests SET status = 'CLAIMED', claimed_at = %s
+                WHERE request_id = %s
+                  AND (status = 'PENDING'
+                       OR (status = 'CLAIMED' AND (claimed_at IS NULL OR claimed_at <= %s)))
+                """,
+                (now.isoformat(), request_id, expired.isoformat()),
             )
         return cursor.rowcount == 1
 
@@ -203,8 +189,8 @@ class SQLiteRunRequestStore:
             cursor = self._connection.execute(
                 """
                 UPDATE run_requests
-                SET status = 'DISPATCHED', message_id = ?, correlation_id = ?, dispatched_at = ?
-                WHERE request_id = ? AND status = 'CLAIMED'
+                SET status = 'DISPATCHED', message_id = %s, correlation_id = %s, dispatched_at = %s
+                WHERE request_id = %s AND status = 'CLAIMED'
                 """,
                 (message_id, correlation_id, datetime.now(timezone.utc).isoformat(), request_id),
             )
@@ -214,14 +200,14 @@ class SQLiteRunRequestStore:
     def release(self, request_id: str) -> None:
         with self._lock, self._connection:
             self._connection.execute(
-                "UPDATE run_requests SET status = 'PENDING' WHERE request_id = ? AND status = 'CLAIMED'",
+                "UPDATE run_requests SET status = 'PENDING' WHERE request_id = %s AND status = 'CLAIMED'",
                 (request_id,),
             )
 
     def reject(self, request_id: str) -> None:
         with self._lock, self._connection:
             cursor = self._connection.execute(
-                "UPDATE run_requests SET status = 'REJECTED' WHERE request_id = ? AND status = 'CLAIMED'",
+                "UPDATE run_requests SET status = 'REJECTED' WHERE request_id = %s AND status = 'CLAIMED'",
                 (request_id,),
             )
             if cursor.rowcount != 1:
@@ -232,14 +218,14 @@ class SQLiteRunRequestStore:
             cursor = self._connection.execute(
                 """
                 UPDATE run_requests SET status = 'CANCELLED'
-                WHERE project_id = ? AND request_id = ? AND status = 'PENDING'
+                WHERE project_id = %s AND request_id = %s AND status = 'PENDING'
                 """,
                 (project_id, request_id),
             )
             if cursor.rowcount == 1:
                 return
             row = self._connection.execute(
-                "SELECT status FROM run_requests WHERE project_id = ? AND request_id = ?",
+                "SELECT status FROM run_requests WHERE project_id = %s AND request_id = %s",
                 (project_id, request_id),
             ).fetchone()
             if row is None:

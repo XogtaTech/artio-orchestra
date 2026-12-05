@@ -1,8 +1,10 @@
-import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from threading import RLock
 from typing import Dict, Optional
+
+from artio_orchestra_master.postgres import PostgresConnection
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
 
 @dataclass(frozen=True)
@@ -29,20 +31,11 @@ class RetentionReport:
         return sum(self.purged.values())
 
 
-class SQLiteRetentionMetrics:
-    def __init__(self, database=":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
+class PostgresRetentionMetrics:
+    def __init__(self, dsn: str) -> None:
+        migrate_postgres_component(dsn, "retention-metrics")
+        self._connection = PostgresConnection(dsn)
         self._lock = RLock()
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS retention_metrics (
-                    metric TEXT PRIMARY KEY,
-                    value REAL NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-                """
-            )
 
     def record(self, report: RetentionReport, at: datetime) -> None:
         timestamp = at.astimezone(timezone.utc).isoformat()
@@ -106,7 +99,7 @@ class SQLiteRetentionMetrics:
         self._connection.execute(
             """
             INSERT INTO retention_metrics (metric, value, updated_at)
-            VALUES (?, ?, ?)
+            VALUES (%s, %s, %s)
             ON CONFLICT(metric) DO UPDATE SET
                 value = retention_metrics.value + excluded.value,
                 updated_at = excluded.updated_at
@@ -118,7 +111,7 @@ class SQLiteRetentionMetrics:
         self._connection.execute(
             """
             INSERT INTO retention_metrics (metric, value, updated_at)
-            VALUES (?, ?, ?)
+            VALUES (%s, %s, %s)
             ON CONFLICT(metric) DO UPDATE SET
                 value = excluded.value,
                 updated_at = excluded.updated_at

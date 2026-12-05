@@ -1,11 +1,10 @@
-import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from threading import RLock
-from typing import Optional, Union
+from typing import Optional
 
-from artio_orchestra_master.database import SQLiteMigration, configure_sqlite, migrate_sqlite, require_columns
+from artio_orchestra_master.postgres import PostgresConnection
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
 
 @dataclass(frozen=True)
@@ -24,48 +23,24 @@ class DispatchRecord:
     last_error: Optional[str] = None
 
 
-class SQLiteDispatchOutbox:
-    def __init__(self, database: Union[str, Path] = ":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        configure_sqlite(self._connection)
+class DuplicateDispatchError(ValueError):
+    """A dispatch whose ID is already in the outbox with a different payload.
+
+    IDs that are derived from what is being dispatched (a manual run's request
+    ID, say) make this mean "already dispatched": a retry after a crash builds
+    the same work again with a newer timestamp. ``existing`` is the record that
+    was sent."""
+
+    def __init__(self, existing: "DispatchRecord") -> None:
+        super().__init__("dispatch ID already exists")
+        self.existing = existing
+
+
+class PostgresDispatchOutbox:
+    def __init__(self, dsn: str) -> None:
+        migrate_postgres_component(dsn, "dispatch-outbox")
+        self._connection = PostgresConnection(dsn)
         self._lock = RLock()
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS dispatch_outbox (
-                    dispatch_id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    topic TEXT NOT NULL,
-                    message_key TEXT NOT NULL,
-                    message_value BLOB NOT NULL,
-                    created_at TEXT NOT NULL,
-                    status TEXT NOT NULL CHECK (status IN ('PENDING', 'CLAIMED', 'SENT')),
-                    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
-                    available_at TEXT,
-                    claimed_at TEXT,
-                    sent_at TEXT,
-                    last_error TEXT
-                )
-                """
-            )
-        migrate_sqlite(
-            self._connection,
-            "dispatch-outbox",
-            (SQLiteMigration(1, require_columns({
-                "dispatch_outbox": (
-                    "dispatch_id", "project_id", "topic", "message_key",
-                    "message_value", "created_at", "status", "attempt_count",
-                ),
-            })),),
-        )
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_dispatch_outbox_sent_at
-                ON dispatch_outbox (sent_at)
-                WHERE status = 'SENT'
-                """
-            )
 
     def enqueue(self, record: DispatchRecord) -> DispatchRecord:
         if record.created_at.tzinfo is None:
@@ -86,11 +61,12 @@ class SQLiteDispatchOutbox:
         with self._lock, self._connection:
             cursor = self._connection.execute(
                 """
-                INSERT OR IGNORE INTO dispatch_outbox (
+                INSERT INTO dispatch_outbox (
                     dispatch_id, project_id, topic, message_key, message_value,
                     created_at, status, attempt_count, available_at, claimed_at,
                     sent_at, last_error
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
                 """,
                 (
                     record.dispatch_id,
@@ -110,7 +86,7 @@ class SQLiteDispatchOutbox:
             if cursor.rowcount != 1:
                 existing = self.get(record.dispatch_id)
                 if self._payload(existing) != self._payload(record):
-                    raise ValueError("dispatch ID already exists")
+                    raise DuplicateDispatchError(existing)
                 return existing
         return record
 
@@ -129,13 +105,13 @@ class SQLiteDispatchOutbox:
         normalized = at.astimezone(timezone.utc)
         expired = normalized - timedelta(seconds=lease_seconds)
         with self._lock:
-            self._connection.execute("BEGIN IMMEDIATE")
+            self._connection.begin_serialized()
             try:
                 row = self._connection.execute(
                     """
                     SELECT dispatch_id FROM dispatch_outbox
-                    WHERE (status = 'PENDING' AND (available_at IS NULL OR available_at <= ?))
-                       OR (status = 'CLAIMED' AND claimed_at <= ?)
+                    WHERE (status = 'PENDING' AND (available_at IS NULL OR available_at <= %s))
+                       OR (status = 'CLAIMED' AND claimed_at <= %s)
                     ORDER BY created_at, dispatch_id LIMIT 1
                     """,
                     (normalized.isoformat(), expired.isoformat()),
@@ -147,8 +123,8 @@ class SQLiteDispatchOutbox:
                     """
                     UPDATE dispatch_outbox SET
                         status = 'CLAIMED', attempt_count = attempt_count + 1,
-                        available_at = NULL, claimed_at = ?, last_error = NULL
-                    WHERE dispatch_id = ?
+                        available_at = NULL, claimed_at = %s, last_error = NULL
+                    WHERE dispatch_id = %s
                     """,
                     (normalized.isoformat(), row[0]),
                 )
@@ -166,8 +142,8 @@ class SQLiteDispatchOutbox:
             cursor = self._connection.execute(
                 """
                 UPDATE dispatch_outbox SET
-                    status = 'SENT', claimed_at = NULL, sent_at = ?, last_error = NULL
-                WHERE dispatch_id = ? AND status = 'CLAIMED' AND claimed_at = ?
+                    status = 'SENT', claimed_at = NULL, sent_at = %s, last_error = NULL
+                WHERE dispatch_id = %s AND status = 'CLAIMED' AND claimed_at = %s
                 """,
                 (
                     sent_at.astimezone(timezone.utc).isoformat(),
@@ -195,9 +171,9 @@ class SQLiteDispatchOutbox:
             cursor = self._connection.execute(
                 """
                 UPDATE dispatch_outbox SET
-                    status = 'PENDING', available_at = ?, claimed_at = NULL,
-                    last_error = ?
-                WHERE dispatch_id = ? AND status = 'CLAIMED' AND claimed_at = ?
+                    status = 'PENDING', available_at = %s, claimed_at = NULL,
+                    last_error = %s
+                WHERE dispatch_id = %s AND status = 'CLAIMED' AND claimed_at = %s
                 """,
                 (
                     available_at.isoformat(),
@@ -218,11 +194,11 @@ class SQLiteDispatchOutbox:
             cursor = self._connection.execute(
                 """
                 DELETE FROM dispatch_outbox
-                WHERE rowid IN (
-                    SELECT rowid FROM dispatch_outbox
-                    WHERE status = 'SENT' AND sent_at < ?
+                WHERE ctid IN (
+                    SELECT ctid FROM dispatch_outbox
+                    WHERE status = 'SENT' AND sent_at < %s
                     ORDER BY sent_at ASC
-                    LIMIT ?
+                    LIMIT %s
                 )
                 """,
                 (before.astimezone(timezone.utc).isoformat(), limit),
@@ -238,7 +214,7 @@ class SQLiteDispatchOutbox:
             SELECT dispatch_id, project_id, topic, message_key, message_value,
                    created_at, status, attempt_count, available_at, claimed_at,
                    sent_at, last_error
-            FROM dispatch_outbox WHERE dispatch_id = ?
+            FROM dispatch_outbox WHERE dispatch_id = %s
             """,
             (dispatch_id,),
         ).fetchone()

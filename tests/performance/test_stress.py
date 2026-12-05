@@ -16,7 +16,8 @@ from artio_orchestra_agent.provider_retry import call_with_retries, is_transient
 from artio_orchestra_core import ExecutionMode, LaunchSpec, MisfirePolicy, RuntimeType
 from artio_orchestra_master.registry import JobDefinition
 from artio_orchestra_master.scheduler import MasterScheduler, ScheduledJob, SchedulerState, TimeTrigger
-from artio_orchestra_master.scheduler_loop import SchedulerLoop, SQLiteDispatchLedger, SQLiteSchedulerLeaderLease
+from artio_orchestra_master.scheduler_loop import SchedulerLoop, PostgresDispatchLedger
+from artio_orchestra_master.scheduler_partitions import PostgresSchedulerLeases
 
 
 NOW = datetime(2026, 8, 24, 13, 0, tzinfo=timezone.utc)
@@ -65,7 +66,7 @@ def scheduled_job(job_id: str, cron: str) -> ScheduledJob:
     )
 
 
-def test_ten_thousand_schedules_catch_up_within_budget(tmp_path) -> None:
+def test_ten_thousand_schedules_catch_up_within_budget(postgres_dsn) -> None:
     count = 10_000
     schedules = [
         scheduled_job("job-{}".format(index), "{} * * * *".format(index % 60))
@@ -74,7 +75,7 @@ def test_ten_thousand_schedules_catch_up_within_budget(tmp_path) -> None:
     schedules = [
         replace(item, misfire_policy=MisfirePolicy.CATCH_UP) for item in schedules
     ]
-    ledger = SQLiteDispatchLedger(tmp_path / "load.db")
+    ledger = PostgresDispatchLedger(postgres_dsn)
     dispatcher = Dispatcher()
     loop = SchedulerLoop(
         MasterScheduler(CalendarRegistry(), dispatcher),
@@ -115,9 +116,8 @@ def test_ten_thousand_schedules_catch_up_within_budget(tmp_path) -> None:
     assert catchup_seconds < 240.0, "catch-up took {:.1f}s".format(catchup_seconds)
 
 
-def test_concurrent_leaders_never_double_dispatch_one_slot(tmp_path) -> None:
-    database = tmp_path / "contention.db"
-    ledger = SQLiteDispatchLedger(database)
+def test_concurrent_leaders_never_double_dispatch_one_slot(postgres_dsn) -> None:
+    ledger = PostgresDispatchLedger(postgres_dsn)
     dispatcher = Dispatcher()
     scheduler = MasterScheduler(CalendarRegistry(), dispatcher)
     loop_a = SchedulerLoop(
@@ -144,8 +144,8 @@ def test_concurrent_leaders_never_double_dispatch_one_slot(tmp_path) -> None:
         outcomes = list(pool.map(drive, [loop_a, loop_b]))
 
     errors = [item for item in outcomes if isinstance(item, Exception)]
-    # BEGIN IMMEDIATE claim contention may surface sqlite busy errors under
-    # extreme timing; double dispatch is the only forbidden outcome.
+    # Claim contention may surface a lock error under extreme timing;
+    # double dispatch is the only forbidden outcome.
     assert all(
         "locked" in str(error).lower() or "busy" in str(error).lower()
         for error in errors
@@ -154,32 +154,26 @@ def test_concurrent_leaders_never_double_dispatch_one_slot(tmp_path) -> None:
     ledger.close()
 
 
-def test_leader_lease_fencing_under_contention(tmp_path) -> None:
-    lease = SQLiteSchedulerLeaderLease(tmp_path / "lease.db")
+def test_coordinator_lease_fencing_under_contention(postgres_dsn) -> None:
     contenders = ["leader-a", "leader-b", "leader-c"]
+    leases = {name: PostgresSchedulerLeases(postgres_dsn) for name in contenders}
     at = NOW
 
+    def contend(name, when):
+        return leases[name].balance(name, when, ["fallback"], 30).coordinator
+
     with ThreadPoolExecutor(max_workers=len(contenders)) as pool:
-        winners = [
-            future.result()
-            for future in [
-                pool.submit(lease.acquire, name, at, 30) for name in contenders
-            ]
-        ]
+        winners = list(pool.map(contend, contenders, [at] * len(contenders)))
 
     assert sum(1 for won in winners if won) == 1
 
     # After expiry any single contender may take over, still only one.
     later = at + timedelta(seconds=31)
     with ThreadPoolExecutor(max_workers=len(contenders)) as pool:
-        takeover = [
-            future.result()
-            for future in [
-                pool.submit(lease.acquire, name, later, 30) for name in contenders
-            ]
-        ]
+        takeover = list(pool.map(contend, contenders, [later] * len(contenders)))
     assert sum(1 for won in takeover if won) == 1
-    lease.close()
+    for lease in leases.values():
+        lease.close()
 
 
 def test_provider_rate_limit_storm_recovers_and_fails_fast_on_client_errors():

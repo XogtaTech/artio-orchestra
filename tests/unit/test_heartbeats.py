@@ -7,10 +7,10 @@ from artio_orchestra_kafka import (
     ConsumerRetryCoordinator,
     ConsumerRetrySettings,
     InMemoryBus,
-    SQLiteConsumerRetryStore,
     TopicNames,
 )
-from artio_orchestra_master import ChildHealthStatus, HeartbeatConsumer, SQLiteHeartbeatStore
+from artio_orchestra_master.consumer_retries import PostgresConsumerRetryStore
+from artio_orchestra_master import ChildHealthStatus, HeartbeatConsumer, PostgresHeartbeatStore
 
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
@@ -32,10 +32,10 @@ def reporter(bus, codec):
     )
 
 
-def test_heartbeat_flows_from_agent_to_master_projection() -> None:
+def test_heartbeat_flows_from_agent_to_master_projection(postgres_dsn) -> None:
     bus = InMemoryBus()
     codec = ContractCodec(REPOSITORY_ROOT)
-    store = SQLiteHeartbeatStore()
+    store = PostgresHeartbeatStore(postgres_dsn)
     consumer = HeartbeatConsumer("xogta", bus, codec, store)
 
     published = reporter(bus, codec).publish(NOW)
@@ -56,10 +56,10 @@ def test_heartbeat_flows_from_agent_to_master_projection() -> None:
     assert consumer.process_once() is None
 
 
-def test_heartbeat_projection_ignores_out_of_order_reports() -> None:
+def test_heartbeat_projection_ignores_out_of_order_reports(postgres_dsn) -> None:
     bus = InMemoryBus()
     codec = ContractCodec(REPOSITORY_ROOT)
-    store = SQLiteHeartbeatStore()
+    store = PostgresHeartbeatStore(postgres_dsn)
     consumer = HeartbeatConsumer("xogta", bus, codec, store)
     heartbeat_reporter = reporter(bus, codec)
 
@@ -71,10 +71,10 @@ def test_heartbeat_projection_ignores_out_of_order_reports() -> None:
     assert store.list_for_project("finance")[0].reported_at == NOW
 
 
-def test_heartbeat_projection_classifies_routed_children() -> None:
+def test_heartbeat_projection_classifies_routed_children(postgres_dsn) -> None:
     bus = InMemoryBus()
     codec = ContractCodec(REPOSITORY_ROOT)
-    store = SQLiteHeartbeatStore()
+    store = PostgresHeartbeatStore(postgres_dsn)
     heartbeat_reporter = reporter(bus, codec)
     heartbeat_reporter.publish(NOW)
     HeartbeatConsumer("xogta", bus, codec, store).process_once()
@@ -100,11 +100,11 @@ def test_heartbeat_projection_classifies_routed_children() -> None:
     assert stale[0].status == ChildHealthStatus.STALE
 
 
-def test_heartbeat_projection_treats_naive_persisted_times_as_utc() -> None:
-    store = SQLiteHeartbeatStore()
+def test_heartbeat_projection_treats_naive_persisted_times_as_utc(postgres_dsn) -> None:
+    store = PostgresHeartbeatStore(postgres_dsn)
     store._connection.execute(
         """
-        INSERT INTO child_heartbeats VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO child_heartbeats VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         """,
         ("finance", "legacy-child", "agent-a", NOW.replace(tzinfo=None).isoformat(),
          "3.2.2", "KubernetesExecutor", 1, "1.0.0"),
@@ -118,10 +118,10 @@ def test_heartbeat_projection_treats_naive_persisted_times_as_utc() -> None:
     assert health[0].reported_at == NOW
 
 
-def test_heartbeat_consumer_quarantines_project_key_mismatch() -> None:
+def test_heartbeat_consumer_quarantines_project_key_mismatch(postgres_dsn) -> None:
     bus = InMemoryBus()
     codec = ContractCodec(REPOSITORY_ROOT)
-    store = SQLiteHeartbeatStore()
+    store = PostgresHeartbeatStore(postgres_dsn)
     heartbeat = reporter(bus, codec).publish(NOW)
     topic = "artio-orchestra.xogta.child-heartbeats"
     encoded = codec.encode(heartbeat)
@@ -138,7 +138,7 @@ def test_heartbeat_consumer_quarantines_project_key_mismatch() -> None:
     assert consumer.process_once() is None
 
 
-def test_heartbeat_consumer_quarantines_after_retry_exhaustion() -> None:
+def test_heartbeat_consumer_quarantines_after_retry_exhaustion(postgres_dsn) -> None:
     bus = InMemoryBus()
     codec = ContractCodec(REPOSITORY_ROOT)
     source_heartbeat = reporter(bus, codec).publish(NOW)
@@ -147,7 +147,7 @@ def test_heartbeat_consumer_quarantines_after_retry_exhaustion() -> None:
         def record(self, heartbeat):
             raise RuntimeError("database unavailable")
 
-    retry_store = SQLiteConsumerRetryStore()
+    retry_store = PostgresConsumerRetryStore(postgres_dsn)
     retries = ConsumerRetryCoordinator(
         retry_store, ConsumerRetrySettings(max_attempts=1)
     )

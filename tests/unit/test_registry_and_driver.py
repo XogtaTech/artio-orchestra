@@ -21,14 +21,14 @@ from artio_orchestra_core import (
     TriggerType,
     WorkDispatch,
 )
-from artio_orchestra_master import EnvironmentKind, EnvironmentRegistry, TargetEnvironment
+from artio_orchestra_master import EnvironmentKind, PostgresEnvironmentRegistry, TargetEnvironment
 
 
 NOW = datetime(2026, 7, 28, tzinfo=timezone.utc)
 
 
-def test_registry_resolves_reusable_environment_to_serving_agent() -> None:
-    registry = EnvironmentRegistry()
+def test_registry_resolves_reusable_environment_to_serving_agent(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
     environment = TargetEnvironment(
         environment_id="prod-eks",
         name="Finance production",

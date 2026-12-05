@@ -1,51 +1,20 @@
 import json
-import sqlite3
 from datetime import date
-from pathlib import Path
 from threading import RLock
-from typing import List, Union
+from typing import List
+
+import psycopg
 
 from artio_orchestra_calendar import BusinessCalendar
-from artio_orchestra_master.database import SQLiteMigration, configure_sqlite, migrate_sqlite, require_columns
+from artio_orchestra_master.postgres import PostgresConnection, PostgresRow
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
 
-class SQLiteCalendarStore:
-    def __init__(self, database: Union[str, Path] = ":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        self._connection.row_factory = sqlite3.Row
-        configure_sqlite(self._connection)
+class PostgresCalendarStore:
+    def __init__(self, dsn: str) -> None:
+        migrate_postgres_component(dsn, "calendars")
+        self._connection = PostgresConnection(dsn)
         self._lock = RLock()
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS business_calendars (
-                    calendar_id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    time_zone TEXT NOT NULL,
-                    working_weekdays_json TEXT NOT NULL,
-                    holidays_json TEXT NOT NULL,
-                    additional_business_days_json TEXT NOT NULL,
-                    version INTEGER NOT NULL CHECK (version >= 1)
-                )
-                """
-            )
-        migrate_sqlite(
-            self._connection,
-            "calendars",
-            (SQLiteMigration(1, require_columns({
-                "business_calendars": (
-                    "calendar_id", "project_id", "time_zone", "working_weekdays_json",
-                    "holidays_json", "additional_business_days_json", "version",
-                ),
-            })),),
-        )
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_business_calendars_project
-                ON business_calendars (project_id, calendar_id)
-                """
-            )
 
     def create(self, project_id: str, calendar: BusinessCalendar) -> BusinessCalendar:
         if not project_id.strip():
@@ -57,11 +26,11 @@ class SQLiteCalendarStore:
                     INSERT INTO business_calendars (
                         calendar_id, project_id, time_zone, working_weekdays_json,
                         holidays_json, additional_business_days_json, version
-                    ) VALUES (?, ?, ?, ?, ?, ?, 1)
+                    ) VALUES (%s, %s, %s, %s, %s, %s, 1)
                     """,
                     self._values(project_id, calendar),
                 )
-        except sqlite3.IntegrityError as error:
+        except psycopg.IntegrityError as error:
             raise ValueError("calendar {} already exists".format(calendar.calendar_id)) from error
         return BusinessCalendar(
             calendar_id=calendar.calendar_id,
@@ -75,7 +44,7 @@ class SQLiteCalendarStore:
     def get(self, project_id: str, calendar_id: str) -> BusinessCalendar:
         with self._lock:
             row = self._connection.execute(
-                "SELECT * FROM business_calendars WHERE project_id = ? AND calendar_id = ?",
+                "SELECT * FROM business_calendars WHERE project_id = %s AND calendar_id = %s",
                 (project_id, calendar_id),
             ).fetchone()
         if row is None:
@@ -85,7 +54,7 @@ class SQLiteCalendarStore:
     def list_for_project(self, project_id: str) -> List[BusinessCalendar]:
         with self._lock:
             rows = self._connection.execute(
-                "SELECT * FROM business_calendars WHERE project_id = ? ORDER BY calendar_id",
+                "SELECT * FROM business_calendars WHERE project_id = %s ORDER BY calendar_id",
                 (project_id,),
             ).fetchall()
         return [self._decode(row) for row in rows]
@@ -108,9 +77,9 @@ class SQLiteCalendarStore:
             cursor = self._connection.execute(
                 """
                 UPDATE business_calendars SET
-                    time_zone = ?, working_weekdays_json = ?, holidays_json = ?,
-                    additional_business_days_json = ?, version = version + 1
-                WHERE calendar_id = ? AND project_id = ? AND version = ?
+                    time_zone = %s, working_weekdays_json = %s, holidays_json = %s,
+                    additional_business_days_json = %s, version = version + 1
+                WHERE calendar_id = %s AND project_id = %s AND version = %s
                 """,
                 (values[2], values[3], values[4], values[5], calendar.calendar_id,
                  project_id, expected_version),
@@ -138,7 +107,7 @@ class SQLiteCalendarStore:
         )
 
     @staticmethod
-    def _decode(row: sqlite3.Row) -> BusinessCalendar:
+    def _decode(row: PostgresRow) -> BusinessCalendar:
         return BusinessCalendar(
             calendar_id=row["calendar_id"],
             time_zone=row["time_zone"],

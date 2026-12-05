@@ -6,7 +6,7 @@ from artio_orchestra_master.dispatch_outbox import (
     DispatchPublisher,
     DispatchPublisherRun,
     DispatchRecord,
-    SQLiteDispatchOutbox,
+    PostgresDispatchOutbox,
 )
 
 
@@ -24,9 +24,8 @@ def dispatch(value: bytes = b"work", dispatch_id: str = "message-1") -> Dispatch
     )
 
 
-def test_dispatch_outbox_is_durable_and_idempotent(tmp_path) -> None:
-    database = tmp_path / "master.db"
-    outbox = SQLiteDispatchOutbox(database)
+def test_dispatch_outbox_is_durable_and_idempotent(postgres_dsn) -> None:
+    outbox = PostgresDispatchOutbox(postgres_dsn)
 
     assert outbox.enqueue(dispatch()) == dispatch()
     assert outbox.enqueue(dispatch()) == dispatch()
@@ -34,13 +33,12 @@ def test_dispatch_outbox_is_durable_and_idempotent(tmp_path) -> None:
         outbox.enqueue(dispatch(b"different"))
     outbox.close()
 
-    assert SQLiteDispatchOutbox(database).get("message-1") == dispatch()
+    assert PostgresDispatchOutbox(postgres_dsn).get("message-1") == dispatch()
 
 
-def test_expired_dispatch_claim_is_recovered_by_another_connection(tmp_path) -> None:
-    database = tmp_path / "master.db"
-    first = SQLiteDispatchOutbox(database)
-    second = SQLiteDispatchOutbox(database)
+def test_expired_dispatch_claim_is_recovered_by_another_connection(postgres_dsn) -> None:
+    first = PostgresDispatchOutbox(postgres_dsn)
+    second = PostgresDispatchOutbox(postgres_dsn)
     first.enqueue(dispatch())
 
     claimed = first.claim_next(NOW)
@@ -55,7 +53,7 @@ def test_expired_dispatch_claim_is_recovered_by_another_connection(tmp_path) -> 
         first.mark_sent(claimed.dispatch_id, claimed.claimed_at, NOW)
 
 
-def test_publisher_retries_failure_then_marks_broker_delivery_sent() -> None:
+def test_publisher_retries_failure_then_marks_broker_delivery_sent(postgres_dsn) -> None:
     class Bus:
         attempts = 0
 
@@ -64,7 +62,7 @@ def test_publisher_retries_failure_then_marks_broker_delivery_sent() -> None:
             if self.attempts == 1:
                 raise RuntimeError("Kafka unavailable")
 
-    outbox = SQLiteDispatchOutbox()
+    outbox = PostgresDispatchOutbox(postgres_dsn)
     outbox.enqueue(dispatch())
     publisher = DispatchPublisher(outbox, Bus(), retry_after_seconds=15)
 
@@ -80,8 +78,8 @@ def test_publisher_retries_failure_then_marks_broker_delivery_sent() -> None:
     assert sent.sent_at == NOW + timedelta(seconds=15)
 
 
-def test_purge_sent_removes_old_rows_in_bounded_batches() -> None:
-    outbox = SQLiteDispatchOutbox()
+def test_purge_sent_removes_old_rows_in_bounded_batches(postgres_dsn) -> None:
+    outbox = PostgresDispatchOutbox(postgres_dsn)
     old = dispatch(dispatch_id="old")
     recent = dispatch(dispatch_id="recent")
     outbox.enqueue(old)
@@ -97,8 +95,8 @@ def test_purge_sent_removes_old_rows_in_bounded_batches() -> None:
     assert outbox.get("recent").status == "SENT"
 
 
-def test_purge_sent_preserves_pending_and_claimed_rows() -> None:
-    outbox = SQLiteDispatchOutbox()
+def test_purge_sent_preserves_pending_and_claimed_rows(postgres_dsn) -> None:
+    outbox = PostgresDispatchOutbox(postgres_dsn)
     outbox.enqueue(dispatch())
     outbox.claim_next(NOW)
 

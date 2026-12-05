@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 
-from artio_orchestra_master import EnvironmentKind, EnvironmentRegistry, TargetEnvironment
+from artio_orchestra_master import EnvironmentKind, PostgresEnvironmentRegistry, TargetEnvironment
 
 
 def environment() -> TargetEnvironment:
@@ -18,13 +18,12 @@ def environment() -> TargetEnvironment:
     )
 
 
-def test_environment_survives_registry_reopen(tmp_path) -> None:
-    database = tmp_path / "registry.db"
-    first_registry = EnvironmentRegistry(database)
+def test_environment_survives_registry_reopen(postgres_dsn) -> None:
+    first_registry = PostgresEnvironmentRegistry(postgres_dsn)
     first_registry.register(environment())
     first_registry.close()
 
-    reopened = EnvironmentRegistry(database)
+    reopened = PostgresEnvironmentRegistry(postgres_dsn)
 
     assert reopened.get("prod-eks") == environment()
     assert reopened.resolve_for_agent("prod-eks", "finance", "finance-agent-b") == (
@@ -35,8 +34,8 @@ def test_environment_survives_registry_reopen(tmp_path) -> None:
     reopened.close()
 
 
-def test_environment_update_increments_version_and_rejects_stale_writer(tmp_path) -> None:
-    registry = EnvironmentRegistry(tmp_path / "registry.db")
+def test_environment_update_increments_version_and_rejects_stale_writer(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
     registry.register(environment())
 
     updated = registry.update(
@@ -57,8 +56,8 @@ def test_environment_update_increments_version_and_rejects_stale_writer(tmp_path
     registry.close()
 
 
-def test_duplicate_environment_is_idempotent_but_conflicting_create_fails() -> None:
-    registry = EnvironmentRegistry()
+def test_duplicate_environment_is_idempotent_but_conflicting_create_fails(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
     registry.register(environment())
     registry.register(environment())
 
@@ -67,9 +66,8 @@ def test_duplicate_environment_is_idempotent_but_conflicting_create_fails() -> N
     registry.close()
 
 
-def test_delegation_grants_persist_and_are_project_scoped(tmp_path) -> None:
-    database = tmp_path / "registry.db"
-    registry = EnvironmentRegistry(database)
+def test_delegation_grants_persist_and_are_project_scoped(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
     registry.register(environment())
 
     assert registry.is_identity_granted("prod-eks", "finance", "irsa:finance-runner")
@@ -77,7 +75,7 @@ def test_delegation_grants_persist_and_are_project_scoped(tmp_path) -> None:
     registry.grant_identity("prod-eks", "finance", "irsa:ledger-runner")
     registry.close()
 
-    reopened = EnvironmentRegistry(database)
+    reopened = PostgresEnvironmentRegistry(postgres_dsn)
     assert reopened.is_identity_granted("prod-eks", "finance", "irsa:ledger-runner")
     assert not reopened.is_identity_granted("prod-eks", "marketing", "irsa:ledger-runner")
     reopened.revoke_identity("prod-eks", "irsa:ledger-runner")

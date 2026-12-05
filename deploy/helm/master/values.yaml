@@ -1,5 +1,8 @@
 master:
   tenantId: xogta
+  # Control pods, and so scheduler replicas. More than one splits scheduling
+  # by Agent between them; see "Scheduler replicas and scheduling units" in
+  # the chart README for how replicas relate to units.
   replicas: 1
   # RollingUpdate or Recreate. Empty means RollingUpdate: state is in
   # PostgreSQL, so a second replica can come up beside the first. A small
@@ -66,6 +69,8 @@ master:
     egressRules: []
   scheduler:
     pollSeconds: 15
+    # Lease on each scheduling unit a replica holds, and on its heartbeat:
+    # how long a dead replica's units wait before the others take them.
     leaderLeaseSeconds: 60
     maxCatchupDispatches: 100
     maxCatchupMinutes: 10080

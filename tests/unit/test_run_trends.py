@@ -2,7 +2,7 @@ from datetime import date, datetime, timezone
 from uuid import uuid4
 
 from artio_orchestra_core import Envelope, MessageType, Outcome, OutcomeStatus
-from artio_orchestra_master.run_trends import SQLiteRunTrendStore
+from artio_orchestra_master.run_trends import PostgresRunTrendStore
 
 
 def outcome(
@@ -23,8 +23,8 @@ def outcome(
     )
 
 
-def test_terminal_run_trends_are_idempotent_and_queryable(tmp_path) -> None:
-    store = SQLiteRunTrendStore(tmp_path / "trends.db")
+def test_terminal_run_trends_are_idempotent_and_queryable(postgres_dsn) -> None:
+    store = PostgresRunTrendStore(postgres_dsn)
     value = outcome()
 
     assert store.record_outcome(value)
@@ -38,19 +38,18 @@ def test_terminal_run_trends_are_idempotent_and_queryable(tmp_path) -> None:
     store.close()
 
 
-def test_trend_store_survives_independently_of_operational_state(tmp_path) -> None:
-    database = tmp_path / "trend-archive.db"
-    first = SQLiteRunTrendStore(database)
+def test_trend_store_survives_independently_of_operational_state(postgres_dsn) -> None:
+    first = PostgresRunTrendStore(postgres_dsn)
     first.record_outcome(outcome())
     first.close()
 
-    reopened = SQLiteRunTrendStore(database)
+    reopened = PostgresRunTrendStore(postgres_dsn)
     assert reopened.daily("finance", date(2026, 8, 2), date(2026, 8, 2))[0].run_count == 1
     reopened.close()
 
 
-def test_sla_observations_require_both_non_clock_features() -> None:
-    store = SQLiteRunTrendStore()
+def test_sla_observations_require_both_non_clock_features(postgres_dsn) -> None:
+    store = PostgresRunTrendStore(postgres_dsn)
     store.record_outcome(outcome(metrics={
         "input_volume": 250000,
         "upstream_completion_ms": 90000,

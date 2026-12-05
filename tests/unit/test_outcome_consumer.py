@@ -10,9 +10,9 @@ from artio_orchestra_kafka import (
     ConsumerRetryCoordinator,
     ConsumerRetrySettings,
     InMemoryBus,
-    SQLiteConsumerRetryStore,
     TopicNames,
 )
+from artio_orchestra_master.consumer_retries import PostgresConsumerRetryStore
 from artio_orchestra_master.outcomes import OutcomeConsumer
 from artio_orchestra_master.governance import GovernanceEvidenceRejected, RemoteAttestationMissing
 
@@ -217,7 +217,7 @@ def test_outcome_consumer_preserves_missing_attestation_category() -> None:
     assert consumer.process_once() is None
 
 
-def test_outcome_consumer_quarantines_after_durable_retry_exhaustion() -> None:
+def test_outcome_consumer_quarantines_after_durable_retry_exhaustion(postgres_dsn) -> None:
     bus = InMemoryBus()
     codec = ContractCodec(ROOT)
     at = datetime(2026, 7, 31, 13, 5, tzinfo=timezone.utc)
@@ -235,7 +235,7 @@ def test_outcome_consumer_quarantines_after_durable_retry_exhaustion() -> None:
         def record_outcome(self, outcome):
             raise RuntimeError("database unavailable")
 
-    retry_store = SQLiteConsumerRetryStore()
+    retry_store = PostgresConsumerRetryStore(postgres_dsn)
     retries = ConsumerRetryCoordinator(
         retry_store,
         ConsumerRetrySettings(max_attempts=2, base_backoff_seconds=1),

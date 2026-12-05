@@ -23,17 +23,17 @@ from artio_orchestra_core import (
     WorkDispatch,
 )
 from artio_orchestra_master.api import create_api
-from artio_orchestra_master.audit import SQLiteAuditStore
-from artio_orchestra_master.dispatch_outbox import DispatchRecord, SQLiteDispatchOutbox
-from artio_orchestra_master.heartbeats import SQLiteHeartbeatStore
-from artio_orchestra_master.registry import EnvironmentRegistry
-from artio_orchestra_master.notifications import Notification, SQLiteNotificationOutbox
-from artio_orchestra_master.run_requests import SQLiteRunRequestStore
-from artio_orchestra_master.schedule_store import SQLiteScheduleStore
-from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
-from artio_orchestra_master.retention import RetentionReport, SQLiteRetentionMetrics
-from artio_orchestra_master.reporting import SQLiteReportStore
-from artio_orchestra_master.metering import SQLiteWorkloadMeter
+from artio_orchestra_master.audit import PostgresAuditStore
+from artio_orchestra_master.dispatch_outbox import DispatchRecord, PostgresDispatchOutbox
+from artio_orchestra_master.heartbeats import PostgresHeartbeatStore
+from artio_orchestra_master.postgres_registry import PostgresEnvironmentRegistry
+from artio_orchestra_master.notifications import Notification, PostgresNotificationOutbox
+from artio_orchestra_master.run_requests import PostgresRunRequestStore
+from artio_orchestra_master.schedule_store import PostgresScheduleStore
+from artio_orchestra_master.state_store import PostgresSchedulerStateStore
+from artio_orchestra_master.retention import RetentionReport, PostgresRetentionMetrics
+from artio_orchestra_master.reporting import PostgresReportStore
+from artio_orchestra_master.metering import PostgresWorkloadMeter
 from artio_orchestra_master.impact_analysis import ImpactReport, ImpactedConsumer, ImpactedDataset
 from artio_orchestra_master.sla_prediction import SlaBacktest, SlaPrediction
 
@@ -164,8 +164,8 @@ def test_api_uses_configured_repository_root_for_contracts(monkeypatch) -> None:
     assert application.title == "Artio Orchestra Master API"
 
 
-def test_metrics_endpoint_exposes_retention_counters() -> None:
-    metrics = SQLiteRetentionMetrics()
+def test_metrics_endpoint_exposes_retention_counters(postgres_dsn) -> None:
+    metrics = PostgresRetentionMetrics(postgres_dsn)
     metrics.record(
         RetentionReport({"scheduler_runs": 4}),
         datetime(2026, 7, 30, 12, 0, tzinfo=timezone.utc),
@@ -230,8 +230,8 @@ def calendar_payload():
     }
 
 
-def test_environment_crud_and_optimistic_versioning() -> None:
-    client = TestClient(create_api(EnvironmentRegistry()))
+def test_environment_crud_and_optimistic_versioning(postgres_dsn) -> None:
+    client = TestClient(create_api(PostgresEnvironmentRegistry(postgres_dsn)))
     collection = "/projects/finance/environments"
     item = collection + "/finance-prod"
 
@@ -261,8 +261,8 @@ def test_environment_crud_and_optimistic_versioning() -> None:
     assert conflict.json()["detail"] == "environment version conflict"
 
 
-def test_environment_api_enforces_project_scope_and_path_identity() -> None:
-    client = TestClient(create_api(EnvironmentRegistry()))
+def test_environment_api_enforces_project_scope_and_path_identity(postgres_dsn) -> None:
+    client = TestClient(create_api(PostgresEnvironmentRegistry(postgres_dsn)))
     collection = "/projects/finance/environments"
     item = collection + "/finance-prod"
     assert client.post(collection, headers=headers(), json=payload()).status_code == 201
@@ -281,8 +281,8 @@ def test_environment_api_enforces_project_scope_and_path_identity() -> None:
     assert response.json()["detail"] == "environment ID mismatch"
 
 
-def test_child_heartbeat_api_reads_kafka_projection_by_project() -> None:
-    store = SQLiteHeartbeatStore()
+def test_child_heartbeat_api_reads_kafka_projection_by_project(postgres_dsn) -> None:
+    store = PostgresHeartbeatStore(postgres_dsn)
     store.record(ChildHeartbeat(
         envelope=Envelope(
             message_id=str(uuid4()),
@@ -300,7 +300,7 @@ def test_child_heartbeat_api_reads_kafka_projection_by_project() -> None:
         triggerer_enabled=True,
         generic_dag_version="1.0.0",
     ))
-    client = TestClient(create_api(EnvironmentRegistry(), heartbeats=store))
+    client = TestClient(create_api(PostgresEnvironmentRegistry(postgres_dsn), heartbeats=store))
 
     response = client.get(
         "/projects/finance/child-airflows/heartbeats",
@@ -324,9 +324,9 @@ def test_child_heartbeat_api_reads_kafka_projection_by_project() -> None:
     ).json() == []
 
 
-def test_child_airflow_health_summarizes_routed_children(monkeypatch) -> None:
+def test_child_airflow_health_summarizes_routed_children(monkeypatch, postgres_dsn) -> None:
     now = datetime.now(timezone.utc)
-    store = SQLiteHeartbeatStore()
+    store = PostgresHeartbeatStore(postgres_dsn)
     for child_ref, reported_at in (
         ("healthy-child", now - timedelta(seconds=30)),
         ("stale-child", now - timedelta(seconds=120)),
@@ -361,7 +361,7 @@ def test_child_airflow_health_summarizes_routed_children(monkeypatch) -> None:
 
     monkeypatch.setenv("ARTIO_ORCHESTRA_HEARTBEAT_STALE_SECONDS", "90")
     client = TestClient(create_api(
-        EnvironmentRegistry(),
+        PostgresEnvironmentRegistry(postgres_dsn),
         schedules=ScheduleProjection(),
         heartbeats=store,
     ))
@@ -386,18 +386,18 @@ def test_child_airflow_health_summarizes_routed_children(monkeypatch) -> None:
     ).status_code == 403
 
 
-def test_child_airflow_health_rejects_invalid_stale_threshold(monkeypatch) -> None:
+def test_child_airflow_health_rejects_invalid_stale_threshold(monkeypatch, postgres_dsn) -> None:
     monkeypatch.setenv("ARTIO_ORCHESTRA_HEARTBEAT_STALE_SECONDS", "0")
 
     try:
-        create_api(EnvironmentRegistry())
+        create_api(PostgresEnvironmentRegistry(postgres_dsn))
         raise AssertionError("expected invalid heartbeat threshold")
     except ValueError as error:
         assert str(error) == "ARTIO_ORCHESTRA_HEARTBEAT_STALE_SECONDS must be positive"
 
 
-def test_job_crud_preserves_opaque_tail_and_rolls_back_cycles() -> None:
-    client = TestClient(create_api(EnvironmentRegistry()))
+def test_job_crud_preserves_opaque_tail_and_rolls_back_cycles(postgres_dsn) -> None:
+    client = TestClient(create_api(PostgresEnvironmentRegistry(postgres_dsn)))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     collection = "/projects/finance/jobs"
 
@@ -455,8 +455,8 @@ def test_job_crud_preserves_opaque_tail_and_rolls_back_cycles() -> None:
     ]
 
 
-def test_job_domain_validation_is_returned_to_the_client() -> None:
-    client = TestClient(create_api(EnvironmentRegistry()))
+def test_job_domain_validation_is_returned_to_the_client(postgres_dsn) -> None:
+    client = TestClient(create_api(PostgresEnvironmentRegistry(postgres_dsn)))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     invalid = job_payload("missing-image")
     invalid["launch_spec"]["image"] = None
@@ -469,8 +469,8 @@ def test_job_domain_validation_is_returned_to_the_client() -> None:
     assert response.json()["detail"] == "local-pod execution requires an image"
 
 
-def test_v1_job_definition_fixture_remains_compatible() -> None:
-    client = TestClient(create_api(EnvironmentRegistry()))
+def test_v1_job_definition_fixture_remains_compatible(postgres_dsn) -> None:
+    client = TestClient(create_api(PostgresEnvironmentRegistry(postgres_dsn)))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     fixture_path = Path(__file__).parents[1] / "fixtures" / "job-definition-v1.json"
     definition = json.loads(fixture_path.read_text(encoding="utf-8"))
@@ -490,8 +490,8 @@ def test_v1_job_definition_fixture_remains_compatible() -> None:
     assert persisted["extra_attributes_base64"] == definition["extra_attributes_base64"]
 
 
-def test_job_api_rejects_invalid_tail_and_cross_project_access() -> None:
-    client = TestClient(create_api(EnvironmentRegistry()))
+def test_job_api_rejects_invalid_tail_and_cross_project_access(postgres_dsn) -> None:
+    client = TestClient(create_api(PostgresEnvironmentRegistry(postgres_dsn)))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     job = job_payload("daily-ledger")
     job["extra_attributes_base64"] = "not base64!"
@@ -502,8 +502,8 @@ def test_job_api_rejects_invalid_tail_and_cross_project_access() -> None:
     assert client.get("/projects/finance/jobs", headers=headers("marketing")).status_code == 403
 
 
-def test_delegation_grants_are_project_scoped_and_revocable() -> None:
-    registry = EnvironmentRegistry()
+def test_delegation_grants_are_project_scoped_and_revocable(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
     client = TestClient(create_api(registry))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     endpoint = "/projects/finance/environments/finance-prod/delegation-grants"
@@ -531,9 +531,9 @@ def test_delegation_grants_are_project_scoped_and_revocable() -> None:
     assert default_identity.status_code == 409
 
 
-def test_schedule_crud_is_project_scoped_and_versioned() -> None:
-    registry = EnvironmentRegistry()
-    schedules = SQLiteScheduleStore(registry)
+def test_schedule_crud_is_project_scoped_and_versioned(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    schedules = PostgresScheduleStore(registry, postgres_dsn)
     client = TestClient(create_api(registry, schedules))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     client.post("/projects/finance/calendars", headers=headers(), json=calendar_payload())
@@ -580,9 +580,9 @@ def test_schedule_crud_is_project_scoped_and_versioned() -> None:
     assert client.delete(endpoint + "?expected_version=2", headers=headers("marketing")).status_code == 403
 
 
-def test_schedule_rejects_unknown_business_calendar() -> None:
-    registry = EnvironmentRegistry()
-    schedules = SQLiteScheduleStore(registry)
+def test_schedule_rejects_unknown_business_calendar(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    schedules = PostgresScheduleStore(registry, postgres_dsn)
     client = TestClient(create_api(registry, schedules))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     client.post("/projects/finance/jobs", headers=headers(), json=job_payload("daily-ledger"))
@@ -597,9 +597,9 @@ def test_schedule_rejects_unknown_business_calendar() -> None:
     assert "unknown business calendar" in rejected.json()["detail"]
 
 
-def test_schedule_validates_same_project_job_dependencies() -> None:
-    registry = EnvironmentRegistry()
-    schedules = SQLiteScheduleStore(registry)
+def test_schedule_validates_same_project_job_dependencies(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    schedules = PostgresScheduleStore(registry, postgres_dsn)
     client = TestClient(create_api(registry, schedules))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     client.post("/projects/finance/jobs", headers=headers(), json=job_payload("daily-ledger"))
@@ -642,9 +642,9 @@ def test_schedule_validates_same_project_job_dependencies() -> None:
     assert rejected.json()["detail"] == "schedule cannot depend on its own job"
 
 
-def test_schedule_rejects_incoherent_guard_window() -> None:
-    registry = EnvironmentRegistry()
-    schedules = SQLiteScheduleStore(registry)
+def test_schedule_rejects_incoherent_guard_window(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    schedules = PostgresScheduleStore(registry, postgres_dsn)
     client = TestClient(create_api(registry, schedules))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     client.post("/projects/finance/jobs", headers=headers(), json=job_payload("daily-ledger"))
@@ -666,9 +666,9 @@ def test_schedule_rejects_incoherent_guard_window() -> None:
     assert rejected.json()["detail"] == "earliest_start cannot be after latest_start"
 
 
-def test_schedule_accepts_event_trigger_and_resource_guard() -> None:
-    registry = EnvironmentRegistry()
-    schedules = SQLiteScheduleStore(registry)
+def test_schedule_accepts_event_trigger_and_resource_guard(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    schedules = PostgresScheduleStore(registry, postgres_dsn)
     client = TestClient(create_api(registry, schedules))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     client.post(
@@ -710,9 +710,9 @@ def test_schedule_accepts_event_trigger_and_resource_guard() -> None:
     }]
 
 
-def test_schedule_rejects_set_signal_action_without_signal_name() -> None:
-    registry = EnvironmentRegistry()
-    schedules = SQLiteScheduleStore(registry)
+def test_schedule_rejects_set_signal_action_without_signal_name(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    schedules = PostgresScheduleStore(registry, postgres_dsn)
     client = TestClient(create_api(registry, schedules))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     client.post("/projects/finance/jobs", headers=headers(), json=job_payload("daily-ledger"))
@@ -733,9 +733,9 @@ def test_schedule_rejects_set_signal_action_without_signal_name() -> None:
     assert rejected.json()["detail"] == "SET_SIGNAL action requires signal parameter"
 
 
-def test_schedule_rejects_notify_action_without_channel() -> None:
-    registry = EnvironmentRegistry()
-    schedules = SQLiteScheduleStore(registry)
+def test_schedule_rejects_notify_action_without_channel(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    schedules = PostgresScheduleStore(registry, postgres_dsn)
     client = TestClient(create_api(registry, schedules))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     client.post("/projects/finance/jobs", headers=headers(), json=job_payload("daily-ledger"))
@@ -756,8 +756,8 @@ def test_schedule_rejects_notify_action_without_channel() -> None:
     assert rejected.json()["detail"] == "NOTIFY action requires channel parameter"
 
 
-def test_notification_outbox_reads_are_project_scoped() -> None:
-    outbox = SQLiteNotificationOutbox()
+def test_notification_outbox_reads_are_project_scoped(postgres_dsn) -> None:
+    outbox = PostgresNotificationOutbox(postgres_dsn)
     outbox.enqueue(Notification(
         "notification-1",
         "finance",
@@ -780,9 +780,9 @@ def test_notification_outbox_reads_are_project_scoped() -> None:
     ).status_code == 403
 
 
-def test_schedule_accepts_failure_rerun_action_without_parameters() -> None:
-    registry = EnvironmentRegistry()
-    schedules = SQLiteScheduleStore(registry)
+def test_schedule_accepts_failure_rerun_action_without_parameters(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    schedules = PostgresScheduleStore(registry, postgres_dsn)
     client = TestClient(create_api(registry, schedules))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     client.post("/projects/finance/jobs", headers=headers(), json=job_payload("daily-ledger"))
@@ -805,9 +805,9 @@ def test_schedule_accepts_failure_rerun_action_without_parameters() -> None:
     ]
 
 
-def test_schedule_validates_force_downstream_target() -> None:
-    registry = EnvironmentRegistry()
-    schedules = SQLiteScheduleStore(registry)
+def test_schedule_validates_force_downstream_target(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    schedules = PostgresScheduleStore(registry, postgres_dsn)
     client = TestClient(create_api(registry, schedules))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     client.post("/projects/finance/jobs", headers=headers(), json=job_payload("daily-ledger"))
@@ -838,9 +838,9 @@ def test_schedule_validates_force_downstream_target() -> None:
     assert "cannot target its own job" in rejected.json()["detail"]
 
 
-def test_manual_run_without_execution_configuration_is_actionable() -> None:
-    registry = EnvironmentRegistry()
-    schedules = SQLiteScheduleStore(registry)
+def test_manual_run_without_execution_configuration_is_actionable(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    schedules = PostgresScheduleStore(registry, postgres_dsn)
     client = TestClient(create_api(registry, schedules))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     client.post("/projects/finance/jobs", headers=headers(), json=job_payload("daily-ledger"))
@@ -856,10 +856,10 @@ def test_manual_run_without_execution_configuration_is_actionable() -> None:
     )
 
 
-def test_manual_run_enqueues_audited_idempotent_request() -> None:
-    registry = EnvironmentRegistry()
-    schedules = SQLiteScheduleStore(registry)
-    requests = SQLiteRunRequestStore()
+def test_manual_run_enqueues_audited_idempotent_request(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    schedules = PostgresScheduleStore(registry, postgres_dsn)
+    requests = PostgresRunRequestStore(postgres_dsn)
     client = TestClient(create_api(registry, schedules, run_requests=requests))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     client.post("/projects/finance/jobs", headers=headers(), json=job_payload("daily-ledger"))
@@ -911,9 +911,9 @@ def test_manual_run_enqueues_audited_idempotent_request() -> None:
     ).status_code == 404
 
 
-def test_manual_run_requires_scheduled_enabled_job() -> None:
-    registry = EnvironmentRegistry()
-    schedules = SQLiteScheduleStore(registry)
+def test_manual_run_requires_scheduled_enabled_job(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    schedules = PostgresScheduleStore(registry, postgres_dsn)
     client = TestClient(create_api(registry, schedules))
     client.post("/projects/finance/environments", headers=headers(), json=payload())
     value = job_payload("daily-ledger")
@@ -973,10 +973,10 @@ def test_business_calendar_crud_is_project_scoped_and_versioned() -> None:
     assert rejected.status_code == 422
 
 
-def test_event_ingestion_is_idempotent_and_project_scoped() -> None:
-    registry = EnvironmentRegistry()
-    schedules = SQLiteScheduleStore(registry)
-    states = SQLiteSchedulerStateStore()
+def test_event_ingestion_is_idempotent_and_project_scoped(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    schedules = PostgresScheduleStore(registry, postgres_dsn)
+    states = PostgresSchedulerStateStore(postgres_dsn)
     client = TestClient(create_api(registry, schedules, states))
     endpoint = "/projects/finance/events/ledger.requested"
     body = {
@@ -1005,10 +1005,10 @@ def test_event_ingestion_is_idempotent_and_project_scoped() -> None:
     assert client.post(endpoint, headers=headers("marketing"), json=body).status_code == 403
 
 
-def test_resource_capacity_api_is_project_scoped() -> None:
-    registry = EnvironmentRegistry()
-    schedules = SQLiteScheduleStore(registry)
-    states = SQLiteSchedulerStateStore()
+def test_resource_capacity_api_is_project_scoped(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    schedules = PostgresScheduleStore(registry, postgres_dsn)
+    states = PostgresSchedulerStateStore(postgres_dsn)
     client = TestClient(create_api(registry, schedules, states))
     endpoint = "/projects/finance/resources/close-slots"
 
@@ -1039,11 +1039,11 @@ def test_resource_capacity_api_is_project_scoped() -> None:
     ).json() == []
 
 
-def test_mutations_require_operator_identity_and_are_audited() -> None:
-    registry = EnvironmentRegistry()
-    schedules = SQLiteScheduleStore(registry)
-    states = SQLiteSchedulerStateStore()
-    audits = SQLiteAuditStore()
+def test_mutations_require_operator_identity_and_are_audited(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    schedules = PostgresScheduleStore(registry, postgres_dsn)
+    states = PostgresSchedulerStateStore(postgres_dsn)
+    audits = PostgresAuditStore(postgres_dsn)
     client = TestClient(create_api(registry, schedules, states, audits))
     endpoint = "/projects/finance/environments"
 
@@ -1076,11 +1076,11 @@ def test_mutations_require_operator_identity_and_are_audited() -> None:
     ).status_code == 403
 
 
-def test_run_history_and_detail_are_project_scoped() -> None:
-    registry = EnvironmentRegistry()
-    schedules = SQLiteScheduleStore(registry)
-    states = SQLiteSchedulerStateStore()
-    audits = SQLiteAuditStore()
+def test_run_history_and_detail_are_project_scoped(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    schedules = PostgresScheduleStore(registry, postgres_dsn)
+    states = PostgresSchedulerStateStore(postgres_dsn)
+    audits = PostgresAuditStore(postgres_dsn)
     client = TestClient(create_api(registry, schedules, states, audits))
     at = datetime(2026, 7, 31, 13, 5, tzinfo=timezone.utc)
     value = Outcome(
@@ -1136,11 +1136,11 @@ def test_run_history_and_detail_are_project_scoped() -> None:
     ).status_code == 403
 
 
-def test_custom_run_report_is_project_scoped_and_exports_csv() -> None:
-    states = SQLiteSchedulerStateStore()
-    reports = SQLiteReportStore()
+def test_custom_run_report_is_project_scoped_and_exports_csv(postgres_dsn) -> None:
+    states = PostgresSchedulerStateStore(postgres_dsn)
+    reports = PostgresReportStore(postgres_dsn)
     client = TestClient(create_api(
-        EnvironmentRegistry(),
+        PostgresEnvironmentRegistry(postgres_dsn),
         states=states,
         reports=reports,
     ))
@@ -1197,15 +1197,15 @@ def test_custom_run_report_is_project_scoped_and_exports_csv() -> None:
     ).status_code == 403
 
 
-def test_workload_usage_api_exports_project_meter() -> None:
-    meter = SQLiteWorkloadMeter()
+def test_workload_usage_api_exports_project_meter(postgres_dsn) -> None:
+    meter = PostgresWorkloadMeter(postgres_dsn)
     meter.set_allowance("finance", 500)
     meter.reserve(
         "finance",
         "dispatch-1",
         datetime(2026, 8, 1, tzinfo=timezone.utc),
     )
-    client = TestClient(create_api(EnvironmentRegistry(), workload_meter=meter))
+    client = TestClient(create_api(PostgresEnvironmentRegistry(postgres_dsn), workload_meter=meter))
     endpoint = "/projects/finance/metering/workloads?period=2026-08"
 
     usage = client.get(endpoint, headers=headers())
@@ -1223,11 +1223,11 @@ def test_workload_usage_api_exports_project_meter() -> None:
     assert client.get(endpoint, headers=headers("marketing")).status_code == 403
 
 
-def test_running_execution_cancellation_queues_typed_command_from_dispatch_owner() -> None:
+def test_running_execution_cancellation_queues_typed_command_from_dispatch_owner(postgres_dsn) -> None:
     repository_root = Path(__file__).parents[2]
     codec = ContractCodec(repository_root)
-    states = SQLiteSchedulerStateStore()
-    outbox = SQLiteDispatchOutbox()
+    states = PostgresSchedulerStateStore(postgres_dsn)
+    outbox = PostgresDispatchOutbox(postgres_dsn)
     dispatch_id = str(uuid4())
     at = datetime.now(timezone.utc) - timedelta(minutes=1)
     work = WorkDispatch(

@@ -13,10 +13,10 @@ from artio_orchestra_kafka import (
     ConsumerRetrySettings,
     KafkaBus,
     KafkaClientConfig,
-    SQLiteConsumerRetryStore,
     TopicNames,
 )
-from artio_orchestra_master.heartbeats import HeartbeatConsumer, SQLiteHeartbeatStore
+from artio_orchestra_master.consumer_retries import PostgresConsumerRetryStore
+from artio_orchestra_master.heartbeats import HeartbeatConsumer, PostgresHeartbeatStore
 
 
 BOOTSTRAP = os.environ.get("ARTIO_ORCHESTRA_TEST_KAFKA_BOOTSTRAP", "").strip()
@@ -79,12 +79,12 @@ def process_until_dead_letter(consumer, bus, topic: str, group: str):
     raise AssertionError("timed out waiting for Kafka record on {}".format(topic))
 
 
-def test_real_kafka_quarantines_malformed_heartbeat() -> None:
+def test_real_kafka_quarantines_malformed_heartbeat(postgres_dsn) -> None:
     tenant = "g15-{}".format(uuid4().hex[:12])
     project = "finance"
     bus = KafkaBus(kafka_config(), poll_timeout_seconds=0.2)
     codec = ContractCodec(REPOSITORY_ROOT)
-    store = SQLiteHeartbeatStore()
+    store = PostgresHeartbeatStore(postgres_dsn)
     consumer_group = "g15-malformed-{}".format(uuid4().hex)
     dead_letter_group = "g15-malformed-dlq-{}".format(uuid4().hex)
     topic = TopicNames.heartbeats(tenant)
@@ -108,12 +108,12 @@ def test_real_kafka_quarantines_malformed_heartbeat() -> None:
             store.close()
 
 
-def test_real_kafka_quarantines_after_durable_retry_exhaustion(tmp_path) -> None:
+def test_real_kafka_quarantines_after_durable_retry_exhaustion(postgres_dsn) -> None:
     tenant = "g15-{}".format(uuid4().hex[:12])
     project = "finance"
     bus = KafkaBus(kafka_config(), poll_timeout_seconds=0.2)
     codec = ContractCodec(REPOSITORY_ROOT)
-    retry_store = SQLiteConsumerRetryStore(tmp_path / "retries.db")
+    retry_store = PostgresConsumerRetryStore(postgres_dsn)
     retries = ConsumerRetryCoordinator(
         retry_store,
         ConsumerRetrySettings(max_attempts=1),

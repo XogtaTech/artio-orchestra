@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from artio_orchestra_core import Envelope, MessageType, Outcome, OutcomeStatus
-from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
+from artio_orchestra_master.state_store import PostgresSchedulerStateStore
 
 
 def _outcome(message_id, correlation_id, status, job="feed"):
@@ -14,8 +14,8 @@ def _outcome(message_id, correlation_id, status, job="feed"):
     )
 
 
-def test_a_dispatch_holds_its_slot_until_its_final_outcome(tmp_path):
-    store = SQLiteSchedulerStateStore(str(tmp_path / "state.db"))
+def test_a_dispatch_holds_its_slot_until_its_final_outcome(postgres_dsn):
+    store = PostgresSchedulerStateStore(postgres_dsn)
     now = datetime.now(timezone.utc)
     dispatch = str(uuid4())
     store.record_dispatch("p", "feed", dispatch, now)
@@ -29,8 +29,8 @@ def test_a_dispatch_holds_its_slot_until_its_final_outcome(tmp_path):
     assert store.current_state().outcomes[("p", "feed")] is OutcomeStatus.SUCCESS
 
 
-def test_a_skipped_watch_releases_the_slot_but_leaves_the_last_outcome_standing(tmp_path):
-    store = SQLiteSchedulerStateStore(str(tmp_path / "state.db"))
+def test_a_skipped_watch_releases_the_slot_but_leaves_the_last_outcome_standing(postgres_dsn):
+    store = PostgresSchedulerStateStore(postgres_dsn)
     now = datetime.now(timezone.utc)
     first = str(uuid4())
     store.record_dispatch("p", "feed", first, now)

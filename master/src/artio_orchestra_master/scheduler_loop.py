@@ -1,18 +1,19 @@
-import sqlite3
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from threading import RLock
 import os
-from typing import Dict, Iterable, List, Optional, Protocol, Sequence, Tuple, Union
+from typing import Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
 from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo
 
 from croniter import croniter
 
 from artio_orchestra_core import MisfirePolicy, OutcomeStatus, WorkDispatch
-from artio_orchestra_master.database import SQLiteMigration, configure_sqlite, migrate_sqlite, require_columns
 from artio_orchestra_master.scheduler import MasterScheduler, ScheduledJob, SchedulerState, TimeTrigger, build_work_dispatch, scheduled_trigger_type
+from artio_orchestra_master.dispatch_outbox import DuplicateDispatchError
+from artio_orchestra_master.postgres import PostgresConnection
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
+from artio_orchestra_master.scheduler_partitions import FALLBACK_UNIT
 
 
 class ScheduleSource(Protocol):
@@ -78,7 +79,7 @@ class NotificationSlaEscalation:
         )
         # Every field is derived from the breach identity so repeated
         # evaluations produce byte-identical records that the outbox can
-        # deduplicate through its INSERT OR IGNORE contract.
+        # deduplicate on notification_id (ON CONFLICT DO NOTHING).
         self._outbox.enqueue(
             Notification(
                 notification_id=notification_id,
@@ -134,123 +135,72 @@ class DispatchLedger(Protocol):
         ...
 
 
-class SQLiteDispatchLedger:
-    def __init__(self, database: Union[str, Path] = ":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        configure_sqlite(self._connection)
+class PostgresDispatchLedger:
+    def __init__(self, dsn: str) -> None:
+        migrate_postgres_component(dsn, "dispatch-ledger")
+        self._connection = PostgresConnection(dsn)
         self._lock = RLock()
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS scheduler_dispatches (
-                    project_id TEXT NOT NULL,
-                    job_id TEXT NOT NULL,
-                    slot TEXT NOT NULL,
-                    status TEXT NOT NULL CHECK (status IN ('CLAIMED', 'DISPATCHED')),
-                    message_id TEXT,
-                    claimed_at TEXT NOT NULL,
-                    dispatched_at TEXT,
-                    PRIMARY KEY (project_id, job_id, slot)
-                )
-                """
-            )
-            # Slots that came due while the job was disabled, settled
-            # without a run; a claim on one of them is refused.
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS scheduler_skipped_slots (
-                    project_id TEXT NOT NULL,
-                    job_id TEXT NOT NULL,
-                    slot TEXT NOT NULL,
-                    skipped_at TEXT NOT NULL,
-                    PRIMARY KEY (project_id, job_id, slot)
-                )
-                """
-            )
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS scheduler_cursors (
-                    project_id TEXT NOT NULL,
-                    job_id TEXT NOT NULL,
-                    last_evaluated TEXT NOT NULL,
-                    PRIMARY KEY (project_id, job_id)
-                )
-                """
-            )
-        migrate_sqlite(
-            self._connection,
-            "dispatch-ledger",
-            (SQLiteMigration(1, require_columns({
-                "scheduler_dispatches": ("project_id", "job_id", "slot", "status", "message_id"),
-                "scheduler_cursors": ("project_id", "job_id", "last_evaluated"),
-            })),),
-        )
 
     def claim(self, project_id: str, job_id: str, slot: datetime, lease_seconds: int = 60) -> bool:
         normalized = self._normalize(slot)
         claimed_at = datetime.now(timezone.utc)
         expired = claimed_at - timedelta(seconds=lease_seconds)
+        # One statement, so one round trip and atomic on its own: a slot is
+        # claimed when it is new, or when an earlier claim on it is still
+        # CLAIMED and its lease has run out; never when it was skipped or has
+        # been dispatched. The row's primary key is what keeps two schedulers
+        # from both claiming it, so no Master-wide lock is taken.
         with self._lock:
-            self._connection.execute("BEGIN IMMEDIATE")
-            try:
-                skipped = self._connection.execute(
-                    """
-                    SELECT 1 FROM scheduler_skipped_slots
-                    WHERE project_id = ? AND job_id = ? AND slot = ?
-                    """,
-                    (project_id, job_id, normalized),
-                ).fetchone()
-                if skipped is not None:
-                    self._connection.rollback()
-                    return False
-                cursor = self._connection.execute(
-                    """
-                    INSERT OR IGNORE INTO scheduler_dispatches (
+            row = self._connection.execute_atomic(
+                """
+                WITH claimed AS (
+                    INSERT INTO scheduler_dispatches (
                         project_id, job_id, slot, status, claimed_at
-                    ) VALUES (?, ?, ?, 'CLAIMED', ?)
-                    """,
-                    (project_id, job_id, normalized, claimed_at.isoformat()),
-                )
-                if cursor.rowcount != 1:
-                    cursor = self._connection.execute(
-                        """
-                        UPDATE scheduler_dispatches SET claimed_at = ?
-                        WHERE project_id = ? AND job_id = ? AND slot = ?
-                          AND status = 'CLAIMED' AND claimed_at <= ?
-                        """,
-                        (
-                            claimed_at.isoformat(), project_id, job_id,
-                            normalized, expired.isoformat(),
-                        ),
                     )
-                self._connection.commit()
-                return cursor.rowcount == 1
-            except Exception:
-                self._connection.rollback()
-                raise
+                    SELECT %s, %s, %s, 'CLAIMED', %s
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM scheduler_skipped_slots
+                        WHERE project_id = %s AND job_id = %s AND slot = %s
+                    )
+                    ON CONFLICT (project_id, job_id, slot) DO UPDATE
+                        SET claimed_at = EXCLUDED.claimed_at
+                        WHERE scheduler_dispatches.status = 'CLAIMED'
+                          AND scheduler_dispatches.claimed_at <= %s
+                    RETURNING 1
+                )
+                SELECT count(*) FROM claimed
+                """,
+                (
+                    project_id, job_id, normalized, claimed_at.isoformat(),
+                    project_id, job_id, normalized,
+                    expired.isoformat(),
+                ),
+            ).fetchone()
+        return row[0] == 1
 
     def skip(self, project_id: str, job_id: str, slot: datetime) -> None:
         """Settle a slot without dispatching it: the job was disabled when it
         came due. The row keeps a later claim from firing it."""
         normalized = self._normalize(slot)
-        with self._lock, self._connection:
-            self._connection.execute(
+        with self._lock:
+            self._connection.execute_atomic(
                 """
-                INSERT OR IGNORE INTO scheduler_skipped_slots (
+                INSERT INTO scheduler_skipped_slots (
                     project_id, job_id, slot, skipped_at
-                ) VALUES (?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
                 """,
                 (project_id, job_id, normalized, datetime.now(timezone.utc).isoformat()),
             )
 
     def complete(self, project_id: str, job_id: str, slot: datetime, work: WorkDispatch) -> None:
         normalized = self._normalize(slot)
-        with self._lock, self._connection:
-            cursor = self._connection.execute(
+        with self._lock:
+            cursor = self._connection.execute_atomic(
                 """
                 UPDATE scheduler_dispatches
-                SET status = 'DISPATCHED', message_id = ?, dispatched_at = ?
-                WHERE project_id = ? AND job_id = ? AND slot = ? AND status = 'CLAIMED'
+                SET status = 'DISPATCHED', message_id = %s, dispatched_at = %s
+                WHERE project_id = %s AND job_id = %s AND slot = %s AND status = 'CLAIMED'
                 """,
                 (
                     work.envelope.message_id,
@@ -264,38 +214,75 @@ class SQLiteDispatchLedger:
                 raise ValueError("scheduler dispatch claim is not active")
 
     def release(self, project_id: str, job_id: str, slot: datetime) -> None:
-        with self._lock, self._connection:
-            self._connection.execute(
+        with self._lock:
+            self._connection.execute_atomic(
                 """
                 DELETE FROM scheduler_dispatches
-                WHERE project_id = ? AND job_id = ? AND slot = ? AND status = 'CLAIMED'
+                WHERE project_id = %s AND job_id = %s AND slot = %s AND status = 'CLAIMED'
                 """,
                 (project_id, job_id, self._normalize(slot)),
             )
 
     def last_evaluated(self, project_id: str, job_id: str) -> Optional[datetime]:
         with self._lock:
-            row = self._connection.execute(
+            row = self._connection.execute_atomic(
                 """
                 SELECT last_evaluated FROM scheduler_cursors
-                WHERE project_id = ? AND job_id = ?
+                WHERE project_id = %s AND job_id = %s
                 """,
                 (project_id, job_id),
             ).fetchone()
         return datetime.fromisoformat(row[0]) if row is not None else None
 
+    def last_evaluated_many(
+        self, keys: Iterable[Tuple[str, str]]
+    ) -> Dict[Tuple[str, str], datetime]:
+        """Every listed job's cursor in one query: a pass reads them all at
+        its start rather than one round trip per job."""
+        keys = list(keys)
+        if not keys:
+            return {}
+        with self._lock:
+            rows = self._connection.execute_atomic(
+                """
+                SELECT c.project_id, c.job_id, c.last_evaluated
+                FROM scheduler_cursors c
+                JOIN unnest(%s::text[], %s::text[]) AS k(project_id, job_id)
+                  ON c.project_id = k.project_id AND c.job_id = k.job_id
+                """,
+                ([project for project, _ in keys], [job for _, job in keys]),
+            ).fetchall()
+        return {(row[0], row[1]): datetime.fromisoformat(row[2]) for row in rows}
+
     def advance(self, project_id: str, job_id: str, slot: datetime) -> None:
-        normalized = self._normalize(slot)
-        with self._lock, self._connection:
-            self._connection.execute(
+        self.advance_many([(project_id, job_id, slot)])
+
+    def advance_many(self, cursors: Iterable[Tuple[str, str, datetime]]) -> None:
+        """Move many jobs' cursors in one statement. A cursor only moves
+        forward, and a slot it has passed is still guarded by its claim, so
+        writing them together at the end of a pass loses nothing: a pass
+        that stops early leaves the cursors behind, and the next one finds
+        those slots already claimed."""
+        cursors = list(cursors)
+        if not cursors:
+            return
+        with self._lock:
+            self._connection.execute_atomic(
                 """
                 INSERT INTO scheduler_cursors (project_id, job_id, last_evaluated)
-                VALUES (?, ?, ?)
+                SELECT DISTINCT ON (project_id, job_id) project_id, job_id, last_evaluated
+                FROM unnest(%s::text[], %s::text[], %s::text[])
+                     AS c(project_id, job_id, last_evaluated)
+                ORDER BY project_id, job_id, last_evaluated DESC
                 ON CONFLICT(project_id, job_id) DO UPDATE SET
                     last_evaluated = excluded.last_evaluated
                 WHERE excluded.last_evaluated > scheduler_cursors.last_evaluated
                 """,
-                (project_id, job_id, normalized),
+                (
+                    [project for project, _, _ in cursors],
+                    [job for _, job, _ in cursors],
+                    [self._normalize(slot) for _, _, slot in cursors],
+                ),
             )
 
     def close(self) -> None:
@@ -307,74 +294,6 @@ class SQLiteDispatchLedger:
         if slot.tzinfo is None:
             raise ValueError("scheduler slot must be timezone-aware")
         return slot.astimezone(timezone.utc).replace(second=0, microsecond=0).isoformat()
-
-
-class SQLiteSchedulerLeaderLease:
-    """Durable single-owner lease used to fence scheduler evaluation."""
-
-    def __init__(self, database: Union[str, Path] = ":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        self._lock = RLock()
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS scheduler_leader_lease (
-                    lease_name TEXT PRIMARY KEY,
-                    owner_id TEXT NOT NULL,
-                    acquired_at TEXT NOT NULL,
-                    expires_at TEXT NOT NULL
-                )
-                """
-            )
-
-    def acquire(self, owner_id: str, at: datetime, lease_seconds: int = 60) -> bool:
-        if not owner_id.strip():
-            raise ValueError("scheduler leader owner_id is required")
-        if at.tzinfo is None:
-            raise ValueError("scheduler leader timestamp must be timezone-aware")
-        if lease_seconds < 1:
-            raise ValueError("scheduler leader lease seconds must be positive")
-        normalized = at.astimezone(timezone.utc)
-        expires = normalized + timedelta(seconds=lease_seconds)
-        with self._lock:
-            self._connection.execute("BEGIN IMMEDIATE")
-            try:
-                row = self._connection.execute(
-                    "SELECT owner_id, expires_at FROM scheduler_leader_lease WHERE lease_name = ?",
-                    ("scheduler",),
-                ).fetchone()
-                if row is not None and row[0] != owner_id:
-                    current_expiry = datetime.fromisoformat(row[1])
-                    if current_expiry > normalized:
-                        self._connection.rollback()
-                        return False
-                self._connection.execute(
-                    """
-                    INSERT INTO scheduler_leader_lease (lease_name, owner_id, acquired_at, expires_at)
-                    VALUES (?, ?, ?, ?)
-                    ON CONFLICT(lease_name) DO UPDATE SET
-                        owner_id = excluded.owner_id,
-                        acquired_at = excluded.acquired_at,
-                        expires_at = excluded.expires_at
-                    """,
-                    ("scheduler", owner_id, normalized.isoformat(), expires.isoformat()),
-                )
-                self._connection.commit()
-                return True
-            except Exception:
-                self._connection.rollback()
-                raise
-
-    def release(self, owner_id: str) -> None:
-        with self._lock, self._connection:
-            self._connection.execute(
-                "DELETE FROM scheduler_leader_lease WHERE lease_name = ? AND owner_id = ?",
-                ("scheduler", owner_id),
-            )
-
-    def close(self) -> None:
-        with self._lock:
-            self._connection.close()
 
 
 @dataclass(frozen=True)
@@ -391,9 +310,21 @@ class ManualRunProcessor:
         self._states = states
         self._limit = limit
 
-    def run_once(self, at: datetime) -> int:
+    def run_once(
+        self,
+        at: datetime,
+        jobs: Optional[Sequence[Tuple[str, str]]] = None,
+        known: Optional[Sequence[Tuple[str, str]]] = None,
+    ) -> int:
+        """Dispatch pending run requests; with ``jobs``, only those for the
+        jobs this scheduler replica holds (see PostgresRunRequestStore.pending)."""
         dispatched = 0
-        for request in self._requests.pending(self._limit):
+        pending = (
+            self._requests.pending(self._limit)
+            if jobs is None
+            else self._requests.pending(self._limit, jobs=jobs, known=known)
+        )
+        for request in pending:
             if not self._requests.claim(request.request_id):
                 continue
             reservation_id = None
@@ -447,7 +378,16 @@ class ManualRunProcessor:
                     correlation_id=str(uuid5(NAMESPACE_URL, key + ":correlation")),
                     source="master.manual-runs",
                 )
-                resolved = self._dispatcher.dispatch(work)
+                try:
+                    resolved = self._dispatcher.dispatch(work)
+                except DuplicateDispatchError:
+                    # The message ID comes from the request ID, so this
+                    # request was already dispatched: by this scheduler
+                    # before a crash cut it short of recording that, or by
+                    # another during a hand-over. Record it as dispatched
+                    # rather than stopping the scheduler; sending it again
+                    # would run the job twice.
+                    resolved = work
                 if reservation_id is not None:
                     self._states.confirm_resource(reservation_id, resolved.envelope.message_id)
                 record_dispatch = getattr(self._states, "record_dispatch", None)
@@ -495,54 +435,153 @@ class SchedulerLoop:
         self._max_catchup_dispatches = max_catchup_dispatches
         self._max_catchup_minutes = max_catchup_minutes
         self._sla_escalation = sla_escalation
+        self._cursors: Optional[Dict[Tuple[str, str], datetime]] = None
 
-    def run_once(self, at: datetime) -> SchedulerRun:
+    def run_once(self, at: datetime, assignment=None) -> SchedulerRun:
+        """One pass over the due work.
+
+        With an ``assignment`` (a SchedulerAssignment) the pass evaluates
+        only the jobs, and the run requests, of the scheduling units this
+        replica holds. Without one it evaluates everything, as a single
+        scheduler does.
+        """
         if at.tzinfo is None:
             raise ValueError("scheduler evaluation time must be timezone-aware")
+        # The outbox publisher runs in every replica rather than under the
+        # coordinator lease: it claims each record under a lease before
+        # sending it, so concurrent publishers never send one record twice
+        # (short of a lease expiring mid-send, as with one publisher across
+        # a restart), and publishing keeps pace with the replicas producing.
         if self._dispatch_publisher is not None:
             self._dispatch_publisher.run_once(at)
         state = self._states.current_state()
         evaluated = 0
-        dispatched = self._manual_runs.run_once(at) if self._manual_runs is not None else 0
-        consumed_events = set()
-        current = at.astimezone(timezone.utc).replace(second=0, microsecond=0)
         schedules = list(self._schedules.scheduled_jobs())
         # Group membership comes from the schedules themselves, so it is
         # resolved here and handed to the scheduler as part of world state.
+        # From all of them: a group's members may sit in other units.
         state = replace(state, group_members=_group_members(schedules))
+        unit_states = None
+        if assignment is not None:
+            dispatched = self._manual_runs_for(at, assignment, schedules)
+            schedules = [scheduled for scheduled in schedules if assignment.holds(scheduled)]
+            unit_states = self._unit_states(state, assignment, at)
+        else:
+            dispatched = self._manual_runs.run_once(at) if self._manual_runs is not None else 0
+        consumed_events = set()
+        current = at.astimezone(timezone.utc).replace(second=0, microsecond=0)
         # Higher-priority jobs claim resources and dispatch slots first;
         # the stable sort preserves registration order within a priority.
         schedules.sort(key=lambda scheduled: -scheduled.job.priority)
-        for scheduled in schedules:
-            evaluated += 1
-            job = scheduled.job
-            if (
-                self._sla_escalation is not None
-                and scheduled.must_complete_by is not None
-                and state.running_jobs.get((job.project_id, job.job_id), 0) > 0
-            ):
-                self._sla_escalation.sla_deadline_breached(
-                    scheduled, scheduled.must_complete_by, at
+        # Every cursor is read in one query and every advance written in one
+        # statement at the end: per job, these were two of the four database
+        # round trips a pass spent, and nothing between them depends on the
+        # cursors' stored values.
+        self._cursors = self._read_cursors(schedules)
+        advances: List[Tuple[str, str, datetime]] = []
+        try:
+            for scheduled in schedules:
+                evaluated += 1
+                job_state = (
+                    unit_states.get(assignment.unit_of(scheduled), state)
+                    if unit_states else state
                 )
-            slots, cursor_target = self._evaluation_slots(scheduled, current, state)
-            for slot in slots:
-                settled, was_dispatched = self._dispatch_slot(scheduled, slot, state)
-                if was_dispatched:
-                    dispatched += 1
-                    for trigger in scheduled.event_triggers:
-                        consumed_events.add((job.project_id, trigger.event_key))
-                if not settled and scheduled.misfire_policy is not MisfirePolicy.SKIP:
-                    cursor_target = slot - timedelta(minutes=1)
-                    break
-            if scheduled.time_trigger:
-                self._ledger.advance(job.project_id, job.job_id, cursor_target)
+                dispatched += self._evaluate(scheduled, current, job_state, at, consumed_events, advances)
+        finally:
+            self._write_cursors(advances)
+            self._cursors = None
         consume = getattr(self._states, "consume_event", None)
         if consume is not None:
             for project_id, event_key in consumed_events:
-                consume(project_id, event_key)
+                if assignment is None:
+                    consume(project_id, event_key)
+                else:
+                    consume(
+                        project_id,
+                        event_key,
+                        units=sorted(assignment.held),
+                        visible_since=at - assignment.event_visibility,
+                    )
         if self._dispatch_publisher is not None:
             self._dispatch_publisher.run_once(at)
         return SchedulerRun(evaluated=evaluated, dispatched=dispatched)
+
+    def _manual_runs_for(self, at: datetime, assignment, schedules) -> int:
+        """Run requests for the jobs this replica holds, and, when it holds
+        the fallback unit, for jobs no schedule knows, which it rejects."""
+        if self._manual_runs is None or not assignment.held:
+            return 0
+        owned = [
+            (scheduled.job.project_id, scheduled.job.job_id)
+            for scheduled in schedules if assignment.holds(scheduled)
+        ]
+        known = (
+            [(scheduled.job.project_id, scheduled.job.job_id) for scheduled in schedules]
+            if FALLBACK_UNIT in assignment.held else None
+        )
+        return self._manual_runs.run_once(at, jobs=owned, known=known)
+
+    def _unit_states(self, state: SchedulerState, assignment, at: datetime) -> Dict[str, SchedulerState]:
+        """Each held unit's view of the events: what nobody has consumed,
+        plus what another unit consumed recently and this one has not yet
+        (see PostgresSchedulerStateStore.unit_events)."""
+        unit_events = getattr(self._states, "unit_events", None)
+        if unit_events is None or not assignment.held:
+            return {}
+        recent = unit_events(sorted(assignment.held), at - assignment.event_visibility)
+        return {
+            unit: replace(state, project_events=state.project_events | events)
+            for unit, events in recent.items()
+        }
+
+    def _read_cursors(self, schedules) -> Optional[Dict[Tuple[str, str], datetime]]:
+        many = getattr(self._ledger, "last_evaluated_many", None)
+        if many is None:
+            return None
+        return many(
+            (scheduled.job.project_id, scheduled.job.job_id)
+            for scheduled in schedules if scheduled.time_trigger
+        )
+
+    def _write_cursors(self, advances: List[Tuple[str, str, datetime]]) -> None:
+        if not advances:
+            return
+        many = getattr(self._ledger, "advance_many", None)
+        if many is not None:
+            many(advances)
+            return
+        for project_id, job_id, slot in advances:
+            self._ledger.advance(project_id, job_id, slot)
+
+    def _last_evaluated(self, project_id: str, job_id: str) -> Optional[datetime]:
+        if self._cursors is not None:
+            return self._cursors.get((project_id, job_id))
+        return self._ledger.last_evaluated(project_id, job_id)
+
+    def _evaluate(self, scheduled, current, state, at, consumed_events, advances) -> int:
+        dispatched = 0
+        job = scheduled.job
+        if (
+            self._sla_escalation is not None
+            and scheduled.must_complete_by is not None
+            and state.running_jobs.get((job.project_id, job.job_id), 0) > 0
+        ):
+            self._sla_escalation.sla_deadline_breached(
+                scheduled, scheduled.must_complete_by, at
+            )
+        slots, cursor_target = self._evaluation_slots(scheduled, current, state)
+        for slot in slots:
+            settled, was_dispatched = self._dispatch_slot(scheduled, slot, state)
+            if was_dispatched:
+                dispatched += 1
+                for trigger in scheduled.event_triggers:
+                    consumed_events.add((job.project_id, trigger.event_key))
+            if not settled and scheduled.misfire_policy is not MisfirePolicy.SKIP:
+                cursor_target = slot - timedelta(minutes=1)
+                break
+        if scheduled.time_trigger:
+            advances.append((job.project_id, job.job_id, cursor_target))
+        return dispatched
 
     def _dispatch_slot(
         self,
@@ -624,7 +663,7 @@ class SchedulerLoop:
                 return ([slot] if slot is not None else []), current
             return [current], current
         job = scheduled.job
-        previous = self._ledger.last_evaluated(job.project_id, job.job_id)
+        previous = self._last_evaluated(job.project_id, job.job_id)
         if previous is None:
             slots = [current] if self._scheduler.is_time_ready(scheduled.time_trigger, current) else []
             return slots, current

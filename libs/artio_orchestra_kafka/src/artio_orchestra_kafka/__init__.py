@@ -8,7 +8,7 @@ from artio_orchestra_kafka.retry import (
 	ConsumerRetryRecord,
 	ConsumerRetriesExhausted,
 	ConsumerRetrySettings,
-	SQLiteConsumerRetryStore,
+	ConsumerRetryStore,
 )
 from artio_orchestra_kafka.topics import TopicNames
 
@@ -24,6 +24,6 @@ __all__ = [
 	"ConsumerRetrySettings",
 	"DeadLetterPublisher",
 	"MessageBus",
-	"SQLiteConsumerRetryStore",
+	"ConsumerRetryStore",
 	"TopicNames",
 ]

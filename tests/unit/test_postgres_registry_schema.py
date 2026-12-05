@@ -37,6 +37,6 @@ def test_postgres_registry_migrates_recovery_policy(monkeypatch) -> None:
         for statement in statements
     )
     assert any(
-        parameters == ("registry",) and "VALUES (?, 2)" in statement
+        parameters == ("registry",) and "VALUES (%s, 2)" in statement
         for statement, parameters in connection.statements
     )

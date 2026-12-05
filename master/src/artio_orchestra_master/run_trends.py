@@ -1,11 +1,11 @@
-import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from pathlib import Path
 from threading import RLock
-from typing import List, Optional, Union
+from typing import List, Optional
 
 from artio_orchestra_core import MessageType, Outcome
+from artio_orchestra_master.postgres import PostgresConnection
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
 
 @dataclass(frozen=True)
@@ -26,42 +26,13 @@ class SlaObservation:
     upstream_completion_ms: float
 
 
-class SQLiteRunTrendStore:
+class PostgresRunTrendStore:
     """Append-only terminal run facts stored outside purgeable run state."""
 
-    def __init__(self, database: Union[str, Path] = ":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        self._connection.row_factory = sqlite3.Row
+    def __init__(self, dsn: str) -> None:
+        migrate_postgres_component(dsn, "run-trends")
+        self._connection = PostgresConnection(dsn)
         self._lock = RLock()
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS run_trend_events (
-                    project_id TEXT NOT NULL,
-                    correlation_id TEXT NOT NULL,
-                    run_id TEXT NOT NULL,
-                    job_id TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    duration_ms INTEGER,
-                    input_volume REAL,
-                    upstream_completion_ms REAL,
-                    ended_at TEXT NOT NULL,
-                    recorded_at TEXT NOT NULL,
-                    PRIMARY KEY (project_id, correlation_id)
-                )
-                """
-            )
-            columns = {
-                row[1] for row in self._connection.execute("PRAGMA table_info(run_trend_events)")
-            }
-            if "input_volume" not in columns:
-                self._connection.execute(
-                    "ALTER TABLE run_trend_events ADD COLUMN input_volume REAL"
-                )
-            if "upstream_completion_ms" not in columns:
-                self._connection.execute(
-                    "ALTER TABLE run_trend_events ADD COLUMN upstream_completion_ms REAL"
-                )
 
     def record_outcome(self, outcome: Outcome) -> bool:
         if outcome.envelope.message_type is not MessageType.OUTCOME_FINAL:
@@ -71,11 +42,12 @@ class SQLiteRunTrendStore:
         with self._lock, self._connection:
             cursor = self._connection.execute(
                 """
-                INSERT OR IGNORE INTO run_trend_events (
+                INSERT INTO run_trend_events (
                     project_id, correlation_id, run_id, job_id, status,
                     duration_ms, input_volume, upstream_completion_ms,
                     ended_at, recorded_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
                 """,
                 (
                     outcome.envelope.project_id,
@@ -98,7 +70,7 @@ class SQLiteRunTrendStore:
                 """
                 SELECT ended_at, duration_ms, input_volume, upstream_completion_ms
                 FROM run_trend_events
-                WHERE project_id = ? AND job_id = ? AND status = 'SUCCESS'
+                WHERE project_id = %s AND job_id = %s AND status = 'SUCCESS'
                   AND duration_ms IS NOT NULL AND input_volume IS NOT NULL
                   AND upstream_completion_ms IS NOT NULL
                 ORDER BY ended_at
@@ -128,11 +100,11 @@ class SQLiteRunTrendStore:
             SELECT substr(ended_at, 1, 10) AS day, project_id, job_id, status,
                    COUNT(*) AS run_count, AVG(duration_ms) AS average_duration_ms
             FROM run_trend_events
-            WHERE project_id = ? AND substr(ended_at, 1, 10) BETWEEN ? AND ?
+            WHERE project_id = %s AND substr(ended_at, 1, 10) BETWEEN %s AND %s
         """
         parameters = [project_id, start.isoformat(), end.isoformat()]
         if job_id is not None:
-            query += " AND job_id = ?"
+            query += " AND job_id = %s"
             parameters.append(job_id)
         query += " GROUP BY day, project_id, job_id, status ORDER BY day, job_id, status"
         with self._lock:

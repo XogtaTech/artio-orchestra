@@ -2,8 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from artio_orchestra_master.registry import EnvironmentKind, EnvironmentRegistry, TargetEnvironment
-from artio_orchestra_master.schedule_store import SQLiteScheduleStore
+from artio_orchestra_master.postgres_registry import PostgresEnvironmentRegistry
+from artio_orchestra_master.registry import EnvironmentKind, TargetEnvironment
+from artio_orchestra_master.schedule_store import PostgresScheduleStore
 from artio_orchestra_migration.autosys import AutoSysImportContext, import_jil
 from artio_orchestra_migration.controlm import (
     ControlMEnvironmentBinding,
@@ -91,7 +92,7 @@ CASES = (
     ids=[case[0] for case in CASES],
 )
 def test_vendor_export_survives_canonical_registry_round_trip(
-    tmp_path: Path,
+    postgres_dsn: str,
     source: str,
     fixture_name: str,
     importer,
@@ -103,9 +104,7 @@ def test_vendor_export_survives_canonical_registry_round_trip(
     assert len(imported) == job_count
     assert sum(item.schedule is not None for item in imported) == schedule_count
 
-    registry_path = tmp_path / "{}-registry.db".format(source)
-    schedule_path = tmp_path / "{}-schedules.db".format(source)
-    registry = EnvironmentRegistry(registry_path)
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
     registry.register(
         TargetEnvironment(
             environment_id=ENVIRONMENT,
@@ -118,15 +117,15 @@ def test_vendor_export_survives_canonical_registry_round_trip(
         )
     )
     _register_in_dependency_order(registry, tuple(item.job for item in imported))
-    store = SQLiteScheduleStore(registry, schedule_path)
+    store = PostgresScheduleStore(registry, postgres_dsn)
     for item in imported:
         if item.schedule is not None:
             store.register(item.schedule)
     store.close()
     registry.close()
 
-    reopened_registry = EnvironmentRegistry(registry_path)
-    reopened_store = SQLiteScheduleStore(reopened_registry, schedule_path)
+    reopened_registry = PostgresEnvironmentRegistry(postgres_dsn)
+    reopened_store = PostgresScheduleStore(reopened_registry, postgres_dsn)
     try:
         for item in imported:
             assert reopened_registry.get_job(PROJECT, item.job.job_id) == item.job
@@ -138,7 +137,7 @@ def test_vendor_export_survives_canonical_registry_round_trip(
         reopened_registry.close()
 
 
-def _register_in_dependency_order(registry: EnvironmentRegistry, jobs) -> None:
+def _register_in_dependency_order(registry: PostgresEnvironmentRegistry, jobs) -> None:
     pending = {job.job_id: job for job in jobs}
     registered = set()
     while pending:

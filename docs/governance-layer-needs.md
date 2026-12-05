@@ -442,7 +442,7 @@ The first Artio Orchestra-only implementation phase is complete. It provides:
 
 - versioned Avro contracts and frozen Python models for datasets, dataset
   versions, artifact references, evidence events, and OCDS publication profiles;
-- project- and tenant-scoped SQLite and PostgreSQL projections;
+- project- and tenant-scoped PostgreSQL projections;
 - immutable dataset versions, artifacts, and evidence IDs with idempotent replay;
 - optimistic versioning for dataset metadata and OCDS profiles;
 - project-authorized, operator-audited Master APIs;

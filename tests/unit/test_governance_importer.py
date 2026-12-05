@@ -14,8 +14,8 @@ from artio_orchestra_core import (
     Outcome,
     OutcomeStatus,
 )
-from artio_orchestra_master.dataset_registry import SQLiteDatasetRegistry
-from artio_orchestra_master.evidence_store import SQLiteEvidenceStore
+from artio_orchestra_master.dataset_registry import PostgresDatasetRegistry
+from artio_orchestra_master.evidence_store import PostgresEvidenceStore
 from artio_orchestra_master.governance import (
     EVIDENCE_KEY,
     GovernanceBundleImporter,
@@ -29,8 +29,8 @@ SIGNER = Ed25519BundleSigner("finance-agent", SIGNING_KEY)
 VERIFIER = Ed25519BundleVerifier({"finance-agent": SIGNING_KEY.public_key()})
 
 
-def test_importer_persists_complete_bundle_idempotently(tmp_path) -> None:
-    datasets = SQLiteDatasetRegistry()
+def test_importer_persists_complete_bundle_idempotently(postgres_dsn) -> None:
+    datasets = PostgresDatasetRegistry(postgres_dsn)
     datasets.register(
         Dataset(
             dataset_id="finance.daily-ledger",
@@ -43,8 +43,7 @@ def test_importer_persists_complete_bundle_idempotently(tmp_path) -> None:
             updated_at=NOW,
         )
     )
-    evidence_path = tmp_path / "evidence.db"
-    evidence = SQLiteEvidenceStore(evidence_path)
+    evidence = PostgresEvidenceStore(postgres_dsn)
     importer = GovernanceBundleImporter(datasets, evidence, verifier=VERIFIER)
     outcome = governed_outcome(bundle())
 
@@ -63,26 +62,26 @@ def test_importer_persists_complete_bundle_idempotently(tmp_path) -> None:
     assert evidence.list_openlineage_events("finance")[0]["run"]["runId"] == "native-1"
     evidence.close()
 
-    reopened_event = SQLiteEvidenceStore(evidence_path).get_event(
+    reopened_event = PostgresEvidenceStore(postgres_dsn).get_event(
         "finance", "native-1:transform"
     )
     assert reopened_event.schedule_instance_id == outcome.schedule_instance_id
     assert reopened_event.attempt_id == outcome.attempt_id
 
 
-def test_importer_rejects_cross_tenant_bundle() -> None:
+def test_importer_rejects_cross_tenant_bundle(postgres_dsn) -> None:
     document = bundle()
     document["artifacts"][0]["tenant_id"] = "other"
 
     with pytest.raises(ValueError, match="tenant does not match"):
         GovernanceBundleImporter(
-            SQLiteDatasetRegistry(), SQLiteEvidenceStore(), verifier=VERIFIER
+            PostgresDatasetRegistry(postgres_dsn), PostgresEvidenceStore(postgres_dsn), verifier=VERIFIER
         ).import_outcome(
             governed_outcome(document)
         )
 
 
-def test_importer_rejects_unsigned_bundle() -> None:
+def test_importer_rejects_unsigned_bundle(postgres_dsn) -> None:
     outcome = governed_outcome(bundle())
     payload = json.loads(outcome.envelope.extra_attributes)
     payload[EVIDENCE_KEY].pop("attestation")
@@ -96,11 +95,11 @@ def test_importer_rejects_unsigned_bundle() -> None:
 
     with pytest.raises(ValueError, match="requires an attestation"):
         GovernanceBundleImporter(
-            SQLiteDatasetRegistry(), SQLiteEvidenceStore(), verifier=VERIFIER
+            PostgresDatasetRegistry(postgres_dsn), PostgresEvidenceStore(postgres_dsn), verifier=VERIFIER
         ).import_outcome(outcome)
 
 
-def test_importer_rejects_unconfigured_evidence_uri() -> None:
+def test_importer_rejects_unconfigured_evidence_uri(postgres_dsn) -> None:
     outcome = governed_outcome(bundle())
     payload = {
         EVIDENCE_KEY: {
@@ -119,11 +118,11 @@ def test_importer_rejects_unconfigured_evidence_uri() -> None:
 
     with pytest.raises(ValueError, match="URI resolver is not configured"):
         GovernanceBundleImporter(
-            SQLiteDatasetRegistry(), SQLiteEvidenceStore(), verifier=VERIFIER
+            PostgresDatasetRegistry(postgres_dsn), PostgresEvidenceStore(postgres_dsn), verifier=VERIFIER
         ).import_outcome(outcome)
 
 
-def test_importer_categorizes_missing_remote_attestation() -> None:
+def test_importer_categorizes_missing_remote_attestation(postgres_dsn) -> None:
     class Resolver:
         def read_json(self, uri):
             return bundle()
@@ -146,14 +145,14 @@ def test_importer_categorizes_missing_remote_attestation() -> None:
 
     with pytest.raises(RemoteAttestationMissing, match="did not produce signed"):
         GovernanceBundleImporter(
-            SQLiteDatasetRegistry(),
-            SQLiteEvidenceStore(),
+            PostgresDatasetRegistry(postgres_dsn),
+            PostgresEvidenceStore(postgres_dsn),
             Resolver(),
             VERIFIER,
         ).import_outcome(outcome)
 
 
-def test_importer_rejects_evidence_outside_outcome_correlation() -> None:
+def test_importer_rejects_evidence_outside_outcome_correlation(postgres_dsn) -> None:
     document = bundle()
     document["evidence_events"][0]["correlation_id"] = (
         "33333333-3333-4333-8333-333333333333"
@@ -161,11 +160,11 @@ def test_importer_rejects_evidence_outside_outcome_correlation() -> None:
 
     with pytest.raises(ValueError, match="correlation does not match"):
         GovernanceBundleImporter(
-            SQLiteDatasetRegistry(), SQLiteEvidenceStore(), verifier=VERIFIER
+            PostgresDatasetRegistry(postgres_dsn), PostgresEvidenceStore(postgres_dsn), verifier=VERIFIER
         ).import_outcome(governed_outcome(document))
 
 
-def test_importer_rejects_tampered_signed_bundle() -> None:
+def test_importer_rejects_tampered_signed_bundle(postgres_dsn) -> None:
     document = bundle()
     outcome = governed_outcome(document)
     document["native_run_id"] = "tampered-run"
@@ -181,11 +180,11 @@ def test_importer_rejects_tampered_signed_bundle() -> None:
 
     with pytest.raises(ValueError, match="signature is invalid"):
         GovernanceBundleImporter(
-            SQLiteDatasetRegistry(), SQLiteEvidenceStore(), verifier=VERIFIER
+            PostgresDatasetRegistry(postgres_dsn), PostgresEvidenceStore(postgres_dsn), verifier=VERIFIER
         ).import_outcome(outcome)
 
 
-def test_importer_rejects_signature_from_different_source() -> None:
+def test_importer_rejects_signature_from_different_source(postgres_dsn) -> None:
     outcome = governed_outcome(bundle())
     outcome = replace(
         outcome,
@@ -194,12 +193,12 @@ def test_importer_rejects_signature_from_different_source() -> None:
 
     with pytest.raises(ValueError, match="does not match outcome source"):
         GovernanceBundleImporter(
-            SQLiteDatasetRegistry(), SQLiteEvidenceStore(), verifier=VERIFIER
+            PostgresDatasetRegistry(postgres_dsn), PostgresEvidenceStore(postgres_dsn), verifier=VERIFIER
         ).import_outcome(outcome)
 
 
-def test_importer_resolves_managed_evidence_uri() -> None:
-    datasets = SQLiteDatasetRegistry()
+def test_importer_resolves_managed_evidence_uri(postgres_dsn) -> None:
+    datasets = PostgresDatasetRegistry(postgres_dsn)
     datasets.register(
         Dataset(
             dataset_id="finance.daily-ledger",
@@ -234,7 +233,7 @@ def test_importer_resolves_managed_evidence_uri() -> None:
             extra_attributes=json.dumps(uri_payload).encode("utf-8"),
         ),
     )
-    evidence = SQLiteEvidenceStore()
+    evidence = PostgresEvidenceStore(postgres_dsn)
 
     assert GovernanceBundleImporter(
         datasets, evidence, Resolver(), VERIFIER

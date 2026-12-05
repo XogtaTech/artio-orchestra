@@ -32,18 +32,27 @@ by the Master.
 
 `artio_orchestra_master.scheduler_loop` provides durable, lease-recovered slot claims
 around that evaluator. Scheduled message and correlation IDs are deterministic.
-The production scheduler resolves each dispatch into an idempotent SQLite outbox,
+The production scheduler resolves each dispatch into an idempotent PostgreSQL outbox,
 then a leased publisher records synchronous Kafka broker delivery. A crash after
 broker acceptance but before marking the outbox sent may redeliver the same
 message ID, preserving an explicit at-least-once contract for the Agent to
 deduplicate durably.
-`SQLiteScheduleStore` is the durable local/reference schedule source. It persists
+`PostgresScheduleStore` is the durable schedule source. It persists
 trigger, dependency, event, resource, local-condition, action, guard, and misfire
 configuration while resolving the current Job Definition from the registry on
-every read. Resource reservation, misfire history, and production leader election
-remain subsequent scheduler work.
+every read. Resource reservation and misfire history remain subsequent
+scheduler work.
 
-`SQLiteSchedulerStateStore` persists idempotent, project-scoped event occurrences.
+`artio_orchestra_master.scheduler_partitions` splits scheduling between
+scheduler replicas by Agent. Each Agent is a scheduling unit unless an
+administrator groups several (`/projects/{project_id}/agent-groups`); Agents
+serving one environment are always one unit; a job with no known environment
+goes to the fallback unit. Each replica holds per-unit leases, renewed in one
+statement per pass, takes its fair share of the units, and evaluates only
+their jobs and run requests. Retention runs under the `scheduler:coordinator`
+lease. One replica holds every unit, as a single scheduler did.
+
+`PostgresSchedulerStateStore` persists idempotent, project-scoped event occurrences.
 The API accepts occurrences with caller-provided IDs, and the scheduler consumes
 active occurrences only after successful dispatch so events survive process and
 Kafka failures without firing once per polling interval.

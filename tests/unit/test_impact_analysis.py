@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from artio_orchestra_master.impact_analysis import ImpactAnalyzer, ImpactNotificationRouter
-from artio_orchestra_master.notifications import SQLiteNotificationOutbox
+from artio_orchestra_master.notifications import PostgresNotificationOutbox
 
 
 def event(project, event_id, consumed=(), produced=(), component="spark"):
@@ -84,11 +84,11 @@ def test_impact_analysis_rejects_unauthorized_origin_and_bad_depth() -> None:
         analyzer.analyze("finance", "correlation-1", {"finance"}, max_depth=11)
 
 
-def test_impacted_owners_receive_idempotent_routed_notifications() -> None:
+def test_impacted_owners_receive_idempotent_routed_notifications(postgres_dsn) -> None:
     report = ImpactAnalyzer(Evidence(), Datasets()).analyze(
         "finance", "correlation-1", {"finance", "risk"}
     )
-    outbox = SQLiteNotificationOutbox()
+    outbox = PostgresNotificationOutbox(postgres_dsn)
     router = ImpactNotificationRouter(outbox, {"alice": "finance-slack", "bob": "risk-pager"})
     at = datetime(2026, 8, 2, 13, 0, tzinfo=timezone.utc)
 

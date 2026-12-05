@@ -2,12 +2,11 @@ from datetime import datetime, timezone
 
 import pytest
 
-from artio_orchestra_master.audit import SQLiteAuditStore
+from artio_orchestra_master.audit import PostgresAuditStore
 
 
-def test_audit_records_survive_reopen_and_are_project_scoped(tmp_path) -> None:
-    database = tmp_path / "audit.db"
-    store = SQLiteAuditStore(database)
+def test_audit_records_survive_reopen_and_are_project_scoped(postgres_dsn) -> None:
+    store = PostgresAuditStore(postgres_dsn)
     created = store.record(
         "request-1",
         "operator@example.com",
@@ -26,7 +25,7 @@ def test_audit_records_survive_reopen_and_are_project_scoped(tmp_path) -> None:
     )
     store.close()
 
-    reopened = SQLiteAuditStore(database)
+    reopened = PostgresAuditStore(postgres_dsn)
     records = reopened.list_for_project("finance")
 
     assert records == [created]
@@ -34,8 +33,8 @@ def test_audit_records_survive_reopen_and_are_project_scoped(tmp_path) -> None:
     reopened.close()
 
 
-def test_purge_before_removes_old_records_in_bounded_batches() -> None:
-    store = SQLiteAuditStore()
+def test_purge_before_removes_old_records_in_bounded_batches(postgres_dsn) -> None:
+    store = PostgresAuditStore(postgres_dsn)
     old = store.record("request-old", "alice", "finance", "GET", "/old", 200)
     recent = store.record("request-recent", "alice", "finance", "GET", "/recent", 200)
 
@@ -44,8 +43,8 @@ def test_purge_before_removes_old_records_in_bounded_batches() -> None:
     assert old not in store.list_for_project("finance")
 
 
-def test_purge_before_requires_aware_cutoff_and_positive_limit() -> None:
-    store = SQLiteAuditStore()
+def test_purge_before_requires_aware_cutoff_and_positive_limit(postgres_dsn) -> None:
+    store = PostgresAuditStore(postgres_dsn)
 
     with pytest.raises(ValueError, match="timezone-aware"):
         store.purge_before(datetime(2026, 7, 30))

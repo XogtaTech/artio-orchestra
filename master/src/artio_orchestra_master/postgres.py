@@ -1,5 +1,3 @@
-import re
-import sqlite3
 from collections.abc import Sequence
 from typing import Any, Iterable, Iterator, List, Union
 
@@ -35,7 +33,16 @@ def _row_factory(cursor):
 
 
 class PostgresConnection:
-    """Small DB-API compatibility layer for the existing Master stores."""
+    """The Master stores' connection: one psycopg connection plus the
+    transaction scoping they share.
+
+    ``with connection:`` blocks nest, and only the outermost one commits (or
+    rolls back on an exception), so a store method can call another that opens
+    its own block. A read outside any block commits straight away; psycopg
+    opens a transaction for every statement, and a store that only reads would
+    otherwise hold one open, and with it a snapshot, until its next write.
+    Integrity violations surface as ``psycopg.IntegrityError``.
+    """
 
     def __init__(self, dsn: str) -> None:
         if not dsn.strip():
@@ -44,41 +51,53 @@ class PostgresConnection:
         self._transaction_depth = 0
         self._explicit_transaction = False
 
-    @staticmethod
-    def _sql(statement: str) -> str:
-        translated = statement.replace("?", "%s")
-        translated = re.sub(r"\browid\b", "ctid", translated, flags=re.IGNORECASE)
-        if "INSERT OR IGNORE INTO" in translated:
-            translated = translated.replace("INSERT OR IGNORE INTO", "INSERT INTO")
-            translated = translated.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
-        return translated
+    def begin_serialized(self) -> None:
+        """Open a transaction that runs alone among the Master's stores.
+
+        The read-then-write sequences that use this (claiming outbox and
+        notification rows, claiming a schedule slot, the leader lease,
+        reserving resource capacity, metering a workload) decide on what they
+        read, so two Master processes must not interleave them. One advisory lock,
+        taken for the length of the transaction, serializes them; the caller
+        ends it with commit() or rollback().
+        """
+        self._connection.execute("BEGIN")
+        self._explicit_transaction = True
+        self._connection.execute(
+            "SELECT pg_advisory_xact_lock(hashtext('artio-orchestra-master-storage'))"
+        )
+
+    def execute_atomic(self, statement: str, parameters: Sequence[Any] = ()):
+        """Run one statement as its own transaction, in a single round trip.
+
+        Outside a ``with`` block, ``execute`` costs three round trips:
+        psycopg's BEGIN, the statement, and the COMMIT. A single statement is
+        atomic on its own, so in autocommit it is one round trip and still
+        durable when it returns. The scheduler pays this per due job, where
+        the extra two were most of its time. Inside a block it is an ordinary
+        statement of that block's transaction.
+        """
+        if self._transaction_depth or self._explicit_transaction:
+            return self._connection.execute(statement, parameters)
+        self._connection.autocommit = True
+        try:
+            return self._connection.execute(statement, parameters)
+        finally:
+            self._connection.autocommit = False
 
     def execute(self, statement: str, parameters: Sequence[Any] = ()):
-        if statement.strip().upper() == "BEGIN IMMEDIATE":
-            cursor = self._connection.execute("BEGIN")
-            self._explicit_transaction = True
-            self._connection.execute(
-                "SELECT pg_advisory_xact_lock(hashtext('artio-orchestra-master-storage'))"
-            )
-            return cursor
-        try:
-            cursor = self._connection.execute(self._sql(statement), parameters)
-            if (
-                cursor.description is not None
-                and self._transaction_depth == 0
-                and not self._explicit_transaction
-            ):
-                self._connection.commit()
-            return cursor
-        except psycopg.IntegrityError as error:
-            raise sqlite3.IntegrityError(str(error)) from error
+        cursor = self._connection.execute(statement, parameters)
+        if (
+            cursor.description is not None
+            and self._transaction_depth == 0
+            and not self._explicit_transaction
+        ):
+            self._connection.commit()
+        return cursor
 
     def executemany(self, statement: str, parameters: Iterable[Sequence[Any]]):
-        try:
-            with self._connection.cursor() as cursor:
-                return cursor.executemany(self._sql(statement), parameters)
-        except psycopg.IntegrityError as error:
-            raise sqlite3.IntegrityError(str(error)) from error
+        with self._connection.cursor() as cursor:
+            return cursor.executemany(statement, parameters)
 
     def __enter__(self) -> "PostgresConnection":
         self._transaction_depth += 1

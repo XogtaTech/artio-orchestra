@@ -12,7 +12,8 @@ from artio_orchestra_agent.drivers import (
 	ResumableRuntimeDriver,
 	RuntimeDriver,
 )
-from artio_orchestra_agent.execution_store import ExecutionRecord, SQLiteExecutionStore
+from artio_orchestra_agent.execution_store import ExecutionRecord
+from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
 from artio_orchestra_agent.generic_dag import ExecutionPlan, GenericDagInterpreter
 from artio_orchestra_agent.heartbeat import ChildHeartbeatReporter
 from artio_orchestra_agent.local_triggers import (
@@ -76,7 +77,7 @@ __all__ = [
 	"GovernanceHandoff",
 	"GovernanceHandoffManager",
 	"RuntimeDriver",
-	"SQLiteExecutionStore",
+	"PostgresExecutionStore",
 	"RemoteExecution",
 	"RemoteStatus",
 	"RuntimeCredentialSession",

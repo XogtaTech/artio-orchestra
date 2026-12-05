@@ -18,12 +18,12 @@ from artio_orchestra_core import (
     RuntimeType,
     TriggerType,
 )
-from artio_orchestra_master.actions import ForceDownstreamEnqueuer, NotificationEnqueuer, PostRunActionExecutor, RerunDispatcher, SQLiteActionExecutionStore
-from artio_orchestra_master.notifications import SQLiteNotificationOutbox
+from artio_orchestra_master.actions import ForceDownstreamEnqueuer, NotificationEnqueuer, PostRunActionExecutor, RerunDispatcher, PostgresActionExecutionStore
+from artio_orchestra_master.notifications import PostgresNotificationOutbox
 from artio_orchestra_master.registry import JobDefinition
-from artio_orchestra_master.run_requests import SQLiteRunRequestStore
+from artio_orchestra_master.run_requests import PostgresRunRequestStore
 from artio_orchestra_master.scheduler import EventTrigger, ScheduledJob
-from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
+from artio_orchestra_master.state_store import PostgresSchedulerStateStore
 
 
 def outcome(status: OutcomeStatus = OutcomeStatus.SUCCESS) -> Outcome:
@@ -78,15 +78,15 @@ def rerun_schedule(action):
     )
 
 
-def test_set_signal_action_is_event_scoped_and_idempotent() -> None:
+def test_set_signal_action_is_event_scoped_and_idempotent(postgres_dsn) -> None:
     value = outcome()
-    state = SQLiteSchedulerStateStore()
+    state = PostgresSchedulerStateStore(postgres_dsn)
     executor = PostRunActionExecutor(
         Schedules((
             JobAction(ActionEvent.SUCCESS, ActionType.SET_SIGNAL, {"signal": "ledger.ready"}),
             JobAction(ActionEvent.FAILURE, ActionType.SET_SIGNAL, {"signal": "ledger.failed"}),
         )),
-        SQLiteActionExecutionStore(),
+        PostgresActionExecutionStore(postgres_dsn),
         state,
     )
 
@@ -98,7 +98,7 @@ def test_set_signal_action_is_event_scoped_and_idempotent() -> None:
     assert ("finance", "ledger.failed") not in snapshot.project_signals
 
 
-def test_failed_external_handler_releases_claim_for_retry() -> None:
+def test_failed_external_handler_releases_claim_for_retry(postgres_dsn) -> None:
     value = outcome(OutcomeStatus.FAILED)
     calls = []
 
@@ -109,8 +109,8 @@ def test_failed_external_handler_releases_claim_for_retry() -> None:
 
     executor = PostRunActionExecutor(
         Schedules((JobAction(ActionEvent.FAILURE, ActionType.NOTIFY, {"channel": "ops"}),)),
-        SQLiteActionExecutionStore(),
-        SQLiteSchedulerStateStore(),
+        PostgresActionExecutionStore(postgres_dsn),
+        PostgresSchedulerStateStore(postgres_dsn),
         {ActionType.NOTIFY: notify},
     )
 
@@ -127,10 +127,10 @@ def test_set_signal_requires_named_signal() -> None:
         JobAction(ActionEvent.SUCCESS, ActionType.SET_SIGNAL)
 
 
-def test_late_and_sla_breach_actions_use_run_timestamps() -> None:
+def test_late_and_sla_breach_actions_use_run_timestamps(postgres_dsn) -> None:
     value = outcome()
     at = value.started_at
-    state = SQLiteSchedulerStateStore()
+    state = PostgresSchedulerStateStore(postgres_dsn)
     executor = PostRunActionExecutor(
         Schedules(
             (
@@ -140,7 +140,7 @@ def test_late_and_sla_breach_actions_use_run_timestamps() -> None:
             latest_start=at - timedelta(minutes=1),
             must_complete_by=at + timedelta(minutes=1),
         ),
-        SQLiteActionExecutionStore(),
+        PostgresActionExecutionStore(postgres_dsn),
         state,
     )
 
@@ -152,7 +152,7 @@ def test_late_and_sla_breach_actions_use_run_timestamps() -> None:
     }
 
 
-def test_rerun_reuses_dispatch_identity_after_failure_and_does_not_recurse() -> None:
+def test_rerun_reuses_dispatch_identity_after_failure_and_does_not_recurse(postgres_dsn) -> None:
     action = JobAction(ActionEvent.FAILURE, ActionType.RERUN)
     scheduled = rerun_schedule(action)
     schedules = Schedules((action,))
@@ -166,11 +166,11 @@ def test_rerun_reuses_dispatch_identity_after_failure_and_does_not_recurse() -> 
                 raise RuntimeError("publish unavailable")
             return work
 
-    executions = SQLiteActionExecutionStore()
+    executions = PostgresActionExecutionStore(postgres_dsn)
     executor = PostRunActionExecutor(
         schedules,
         executions,
-        SQLiteSchedulerStateStore(),
+        PostgresSchedulerStateStore(postgres_dsn),
         rerun_dispatcher=RerunDispatcher(
             schedules,
             FlakyDispatcher(),
@@ -206,9 +206,9 @@ def test_rerun_reuses_dispatch_identity_after_failure_and_does_not_recurse() -> 
     assert len(dispatched) == 2
 
 
-def test_force_downstream_enqueues_one_deterministic_manual_request() -> None:
+def test_force_downstream_enqueues_one_deterministic_manual_request(postgres_dsn) -> None:
     value = outcome()
-    requests = SQLiteRunRequestStore()
+    requests = PostgresRunRequestStore(postgres_dsn)
     action = JobAction(
         ActionEvent.SUCCESS,
         ActionType.FORCE_DOWNSTREAM,
@@ -216,8 +216,8 @@ def test_force_downstream_enqueues_one_deterministic_manual_request() -> None:
     )
     executor = PostRunActionExecutor(
         Schedules((action,)),
-        SQLiteActionExecutionStore(),
-        SQLiteSchedulerStateStore(),
+        PostgresActionExecutionStore(postgres_dsn),
+        PostgresSchedulerStateStore(postgres_dsn),
         downstream_enqueuer=ForceDownstreamEnqueuer(requests),
     )
 
@@ -231,14 +231,14 @@ def test_force_downstream_enqueues_one_deterministic_manual_request() -> None:
     assert queued[0].requested_by == "post-run-action:daily-ledger"
 
 
-def test_notify_enqueues_one_deterministic_notification() -> None:
+def test_notify_enqueues_one_deterministic_notification(postgres_dsn) -> None:
     value = outcome(OutcomeStatus.FAILED)
-    outbox = SQLiteNotificationOutbox()
+    outbox = PostgresNotificationOutbox(postgres_dsn)
     action = JobAction(ActionEvent.FAILURE, ActionType.NOTIFY, {"channel": "finance-ops"})
     executor = PostRunActionExecutor(
         Schedules((action,)),
-        SQLiteActionExecutionStore(),
-        SQLiteSchedulerStateStore(),
+        PostgresActionExecutionStore(postgres_dsn),
+        PostgresSchedulerStateStore(postgres_dsn),
         notification_enqueuer=NotificationEnqueuer(outbox),
     )
 

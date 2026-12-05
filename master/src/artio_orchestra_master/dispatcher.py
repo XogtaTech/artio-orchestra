@@ -5,13 +5,13 @@ from artio_orchestra_core import ContractCodec, WorkDispatch
 from artio_orchestra_identity import IdentityBroker, IdentityRequest, workload_identity_broker
 from artio_orchestra_kafka import MessageBus, TopicNames
 from artio_orchestra_master.dispatch_outbox import DispatchRecord
-from artio_orchestra_master.registry import EnvironmentRegistry
+from artio_orchestra_master.postgres_registry import PostgresEnvironmentRegistry
 
 
 class Dispatcher:
     def __init__(
         self,
-        registry: EnvironmentRegistry,
+        registry: PostgresEnvironmentRegistry,
         bus: MessageBus,
         codec: ContractCodec,
         identity_broker: Optional[IdentityBroker] = None,

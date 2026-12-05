@@ -47,34 +47,35 @@ from artio_orchestra_core import (
     set_trace_context,
 )
 from artio_orchestra_kafka import TopicNames
-from artio_orchestra_master.dispatch_outbox import DispatchRecord, SQLiteDispatchOutbox
-from artio_orchestra_master.dataset_registry import SQLiteDatasetRegistry
-from artio_orchestra_master.project_registry import SQLiteProjectRegistry
-from artio_orchestra_master.evidence_store import SQLiteEvidenceStore
+from artio_orchestra_master.dispatch_outbox import DispatchRecord, PostgresDispatchOutbox
+from artio_orchestra_master.dataset_registry import PostgresDatasetRegistry
+from artio_orchestra_master.project_registry import PostgresProjectRegistry
+from artio_orchestra_master.evidence_store import PostgresEvidenceStore
 from artio_orchestra_master.impact_analysis import ImpactAnalyzer
 from artio_orchestra_master.sla_prediction import QuantileSlaPredictor
 from artio_orchestra_master.registry import (
     EnvironmentKind,
-    EnvironmentRegistry,
     JobDefinition,
     TargetEnvironment,
 )
+from artio_orchestra_master.postgres_registry import PostgresEnvironmentRegistry
 from artio_orchestra_master.recovery_policy import RecoveryPolicy
-from artio_orchestra_master.notifications import SQLiteNotificationOutbox
-from artio_orchestra_master.run_requests import RunRequest, SQLiteRunRequestStore
-from artio_orchestra_master.audit import SQLiteAuditStore
-from artio_orchestra_master.calendar_store import SQLiteCalendarStore
-from artio_orchestra_master.heartbeats import ChildHealthStatus, SQLiteHeartbeatStore
-from artio_orchestra_master.schedule_store import SQLiteScheduleStore
+from artio_orchestra_master.notifications import PostgresNotificationOutbox
+from artio_orchestra_master.run_requests import RunRequest, PostgresRunRequestStore
+from artio_orchestra_master.audit import PostgresAuditStore
+from artio_orchestra_master.calendar_store import PostgresCalendarStore
+from artio_orchestra_master.heartbeats import ChildHealthStatus, PostgresHeartbeatStore
+from artio_orchestra_master.schedule_store import PostgresScheduleStore
+from artio_orchestra_master.scheduler_partitions import AgentGroup, PostgresAgentGroupStore
 from artio_orchestra_master.scheduler import EventTrigger, ResourceRequirement, ScheduledJob, TimeTrigger
-from artio_orchestra_master.retention import SQLiteRetentionMetrics
-from artio_orchestra_master.reporting import ReportDefinition, SQLiteReportStore, render_report
-from artio_orchestra_master.metering import METER_NAME, SQLiteWorkloadMeter
+from artio_orchestra_master.retention import PostgresRetentionMetrics
+from artio_orchestra_master.reporting import ReportDefinition, PostgresReportStore, render_report
+from artio_orchestra_master.metering import METER_NAME, PostgresWorkloadMeter
 from artio_orchestra_master.auth import admin_channel_problem, admin_role, AuthenticationError, HmacJwtAuthenticator, JwksJwtAuthenticator, Principal
 
 
 LOGGER = logging.getLogger("artio-orchestra.master.api")
-from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
+from artio_orchestra_master.state_store import PostgresSchedulerStateStore
 from artio_orchestra_master.storage import MasterStorageConfiguration
 
 
@@ -89,6 +90,16 @@ class EnvironmentInput(BaseModel):
 
 
 class EnvironmentView(EnvironmentInput):
+    project_id: str
+    version: int
+
+
+class AgentGroupInput(BaseModel):
+    group_id: str = Field(min_length=1)
+    agents: List[str] = Field(min_length=1)
+
+
+class AgentGroupView(AgentGroupInput):
     project_id: str
     version: int
 
@@ -583,6 +594,15 @@ def _environment_view(environment: TargetEnvironment) -> EnvironmentView:
     return EnvironmentView(**values)
 
 
+def _agent_group_view(group: AgentGroup) -> AgentGroupView:
+    return AgentGroupView(
+        group_id=group.group_id,
+        agents=list(group.agents),
+        project_id=group.project_id,
+        version=group.version,
+    )
+
+
 def _dataset_view(dataset: Dataset) -> DatasetView:
     return DatasetView(**asdict(dataset))
 
@@ -788,9 +808,9 @@ def _scheduled_job(
     payload: ScheduleInput,
     project_id: str,
     job_id: str,
-    registry: EnvironmentRegistry,
+    registry: PostgresEnvironmentRegistry,
     projects,
-    calendars: Optional[SQLiteCalendarStore] = None,
+    calendars: Optional[PostgresCalendarStore] = None,
     bound_by: str = "",
 ) -> ScheduledJob:
     # The one that matters most. A ScheduledJob's tenant_id is what the
@@ -935,6 +955,11 @@ SETTINGS_ROUTES = frozenset({
     ("PUT", "/projects/{project_id}/environments/{environment_id}"),
     ("POST", "/projects/{project_id}/environments/{environment_id}/delegation-grants"),
     ("DELETE", "/projects/{project_id}/environments/{environment_id}/delegation-grants"),
+    # Which Agents share a scheduling unit, and so a scheduler replica. It
+    # moves other people's jobs between schedulers, so it is a setting.
+    ("POST", "/projects/{project_id}/agent-groups"),
+    ("PUT", "/projects/{project_id}/agent-groups/{group_id}"),
+    ("DELETE", "/projects/{project_id}/agent-groups/{group_id}"),
     # How much of it may run at once.
     ("PUT", "/projects/{project_id}/resources/{resource}"),
     # When it runs. A business calendar is shared by every schedule that names
@@ -985,34 +1010,35 @@ def settings_route(application, request: Request) -> bool:
 
 
 def create_api(
-    registry: Optional[EnvironmentRegistry] = None,
-    schedules: Optional[SQLiteScheduleStore] = None,
-    states: Optional[SQLiteSchedulerStateStore] = None,
-    audits: Optional[SQLiteAuditStore] = None,
-    calendars: Optional[SQLiteCalendarStore] = None,
-    run_requests: Optional[SQLiteRunRequestStore] = None,
-    notifications: Optional[SQLiteNotificationOutbox] = None,
-    heartbeats: Optional[SQLiteHeartbeatStore] = None,
-    dispatch_outbox: Optional[SQLiteDispatchOutbox] = None,
-    retention_metrics: Optional[SQLiteRetentionMetrics] = None,
+    registry: Optional[PostgresEnvironmentRegistry] = None,
+    schedules: Optional[PostgresScheduleStore] = None,
+    states: Optional[PostgresSchedulerStateStore] = None,
+    audits: Optional[PostgresAuditStore] = None,
+    calendars: Optional[PostgresCalendarStore] = None,
+    run_requests: Optional[PostgresRunRequestStore] = None,
+    notifications: Optional[PostgresNotificationOutbox] = None,
+    heartbeats: Optional[PostgresHeartbeatStore] = None,
+    dispatch_outbox: Optional[PostgresDispatchOutbox] = None,
+    retention_metrics: Optional[PostgresRetentionMetrics] = None,
     codec: Optional[ContractCodec] = None,
     readiness_checks: Optional[Mapping[str, Callable[[], object]]] = None,
     auth_mode: Optional[str] = None,
     authenticator: Optional[object] = None,
-    datasets: Optional[SQLiteDatasetRegistry] = None,
-    evidence: Optional[SQLiteEvidenceStore] = None,
-    projects: Optional[SQLiteProjectRegistry] = None,
-    reports: Optional[SQLiteReportStore] = None,
-    workload_meter: Optional[SQLiteWorkloadMeter] = None,
+    datasets: Optional[PostgresDatasetRegistry] = None,
+    evidence: Optional[PostgresEvidenceStore] = None,
+    projects: Optional[PostgresProjectRegistry] = None,
+    reports: Optional[PostgresReportStore] = None,
+    workload_meter: Optional[PostgresWorkloadMeter] = None,
     impact_analyzer: Optional[Any] = None,
     trend_store: Optional[Any] = None,
     sla_predictor: Optional[Any] = None,
     bus_lag_source: Optional[Callable[[], str]] = None,
+    agent_groups: Optional[PostgresAgentGroupStore] = None,
 ) -> FastAPI:
     supplied = (
         registry, schedules, states, audits, calendars, run_requests, notifications,
         heartbeats, dispatch_outbox, retention_metrics, datasets, evidence, projects,
-        reports, workload_meter, trend_store,
+        reports, workload_meter, trend_store, agent_groups,
     )
     # The database is opened only for stores the caller did not supply, so an
     # embedding that brings every store needs no DSN.
@@ -1040,6 +1066,7 @@ def create_api(
     sla_predictor = sla_predictor or QuantileSlaPredictor()
     reports = reports or storage.reports()
     workload_meter = workload_meter or storage.workload_meter()
+    agent_groups = agent_groups or storage.agent_groups()
     repository_root = Path(
         os.environ.get("ARTIO_ORCHESTRA_REPOSITORY_ROOT", str(Path(__file__).resolve().parents[3]))
     )
@@ -1772,6 +1799,77 @@ def create_api(
         except ValueError as error:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
         return _environment_view(updated)
+
+    @application.get(
+        "/projects/{project_id}/agent-groups",
+        response_model=List[AgentGroupView],
+    )
+    def list_agent_groups(project_id: str = Depends(authorize_project)):
+        return [_agent_group_view(group) for group in agent_groups.list_for_project(project_id)]
+
+    @application.post(
+        "/projects/{project_id}/agent-groups",
+        response_model=AgentGroupView,
+        status_code=status.HTTP_201_CREATED,
+    )
+    def create_agent_group(payload: AgentGroupInput, project_id: str = Depends(authorize_project)):
+        try:
+            group = AgentGroup(payload.group_id, project_id, tuple(payload.agents))
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
+        try:
+            return _agent_group_view(agent_groups.create(group))
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+    @application.get(
+        "/projects/{project_id}/agent-groups/{group_id}",
+        response_model=AgentGroupView,
+    )
+    def get_agent_group(group_id: str, project_id: str = Depends(authorize_project)):
+        try:
+            return _agent_group_view(agent_groups.get(project_id, group_id))
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="agent group not found") from error
+
+    @application.put(
+        "/projects/{project_id}/agent-groups/{group_id}",
+        response_model=AgentGroupView,
+    )
+    def update_agent_group(
+        group_id: str,
+        payload: AgentGroupInput,
+        expected_version: int = Query(ge=1),
+        project_id: str = Depends(authorize_project),
+    ):
+        if payload.group_id != group_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="agent group ID mismatch")
+        try:
+            group = AgentGroup(group_id, project_id, tuple(payload.agents))
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
+        try:
+            return _agent_group_view(agent_groups.update(group, expected_version))
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="agent group not found") from error
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+    @application.delete(
+        "/projects/{project_id}/agent-groups/{group_id}",
+        status_code=status.HTTP_204_NO_CONTENT,
+    )
+    def delete_agent_group(
+        group_id: str,
+        expected_version: int = Query(ge=1),
+        project_id: str = Depends(authorize_project),
+    ) -> None:
+        try:
+            agent_groups.delete(project_id, group_id, expected_version)
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="agent group not found") from error
+        except ValueError as error:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
 
     @application.get("/projects/{project_id}/jobs", response_model=List[JobView])
     def list_jobs(project_id: str = Depends(authorize_project)):

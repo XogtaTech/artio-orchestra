@@ -1,12 +1,11 @@
-import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 from threading import RLock
-from typing import List, Union
+from typing import List
 from uuid import uuid4
 
-from artio_orchestra_master.database import SQLiteMigration, configure_sqlite, migrate_sqlite, require_columns
+from artio_orchestra_master.postgres import PostgresConnection
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
 
 @dataclass(frozen=True)
@@ -21,42 +20,11 @@ class AuditRecord:
     status_code: int
 
 
-class SQLiteAuditStore:
-    def __init__(self, database: Union[str, Path] = ":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        self._connection.row_factory = sqlite3.Row
-        configure_sqlite(self._connection)
+class PostgresAuditStore:
+    def __init__(self, dsn: str) -> None:
+        migrate_postgres_component(dsn, "audit")
+        self._connection = PostgresConnection(dsn)
         self._lock = RLock()
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS operator_audit_records (
-                    audit_id TEXT PRIMARY KEY,
-                    request_id TEXT NOT NULL,
-                    occurred_at TEXT NOT NULL,
-                    operator_id TEXT NOT NULL,
-                    project_id TEXT NOT NULL,
-                    method TEXT NOT NULL,
-                    path TEXT NOT NULL,
-                    status_code INTEGER NOT NULL
-                )
-                """
-            )
-            self._connection.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_operator_audit_project_time
-                ON operator_audit_records (project_id, occurred_at DESC)
-                """
-            )
-        migrate_sqlite(
-            self._connection,
-            "audit",
-            (SQLiteMigration(1, require_columns({
-                "operator_audit_records": (
-                    "audit_id", "request_id", "operator_id", "project_id", "status_code"
-                ),
-            })),),
-        )
 
     def record(
         self,
@@ -83,7 +51,7 @@ class SQLiteAuditStore:
                 INSERT INTO operator_audit_records (
                     audit_id, request_id, occurred_at, operator_id,
                     project_id, method, path, status_code
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     record.audit_id,
@@ -105,7 +73,7 @@ class SQLiteAuditStore:
             rows = self._connection.execute(
                 """
                 SELECT * FROM operator_audit_records
-                WHERE project_id = ? ORDER BY occurred_at DESC, audit_id DESC LIMIT ?
+                WHERE project_id = %s ORDER BY occurred_at DESC, audit_id DESC LIMIT %s
                 """,
                 (project_id, limit),
             ).fetchall()
@@ -132,11 +100,11 @@ class SQLiteAuditStore:
             cursor = self._connection.execute(
                 """
                 DELETE FROM operator_audit_records
-                WHERE rowid IN (
-                    SELECT rowid FROM operator_audit_records
-                    WHERE occurred_at < ?
+                WHERE ctid IN (
+                    SELECT ctid FROM operator_audit_records
+                    WHERE occurred_at < %s
                     ORDER BY occurred_at ASC, audit_id ASC
-                    LIMIT ?
+                    LIMIT %s
                 )
                 """,
                 (before.astimezone(timezone.utc).isoformat(), limit),

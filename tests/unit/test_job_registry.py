@@ -5,7 +5,7 @@ import pytest
 from artio_orchestra_core import ExecutionMode, LaunchSpec, RuntimeType
 from artio_orchestra_master import (
     EnvironmentKind,
-    EnvironmentRegistry,
+    PostgresEnvironmentRegistry,
     JobDefinition,
     TargetEnvironment,
 )
@@ -44,15 +44,14 @@ def job(job_id: str, dependencies=()) -> JobDefinition:
     )
 
 
-def test_job_definition_and_opaque_tail_survive_reopen(tmp_path) -> None:
-    database = tmp_path / "registry.db"
-    registry = EnvironmentRegistry(database)
+def test_job_definition_and_opaque_tail_survive_reopen(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
     registry.register(environment())
     registry.register_job(job("extract-ledger"))
     registry.register_job(job("daily-ledger", dependencies=("extract-ledger",)))
     registry.close()
 
-    reopened = EnvironmentRegistry(database)
+    reopened = PostgresEnvironmentRegistry(postgres_dsn)
 
     assert reopened.get_job("finance", "daily-ledger") == job(
         "daily-ledger", dependencies=("extract-ledger",)
@@ -65,8 +64,8 @@ def test_job_definition_and_opaque_tail_survive_reopen(tmp_path) -> None:
     reopened.close()
 
 
-def test_job_requires_same_project_environment_and_existing_dependencies() -> None:
-    registry = EnvironmentRegistry()
+def test_job_requires_same_project_environment_and_existing_dependencies(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
     registry.register(environment("finance"))
     registry.register(environment("marketing"))
 
@@ -86,8 +85,8 @@ def test_job_requires_same_project_environment_and_existing_dependencies() -> No
     registry.close()
 
 
-def test_job_update_versions_and_rolls_back_dependency_cycle() -> None:
-    registry = EnvironmentRegistry()
+def test_job_update_versions_and_rolls_back_dependency_cycle(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
     registry.register(environment())
     registry.register_job(job("extract-ledger"))
     registry.register_job(job("daily-ledger", dependencies=("extract-ledger",)))

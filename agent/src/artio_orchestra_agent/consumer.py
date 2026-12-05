@@ -21,7 +21,7 @@ from artio_orchestra_agent.drivers import (
     ResumableRuntimeDriver,
     RuntimeDriver,
 )
-from artio_orchestra_agent.execution_store import SQLiteExecutionStore
+from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
 from artio_orchestra_agent.generic_dag import ExecutionPlan, GenericDagInterpreter
 from artio_orchestra_agent.local_triggers import (
     LocalConditionEvaluator,
@@ -72,7 +72,7 @@ class WorkConsumer:
         local_resources: Optional[LocalResourceManager] = None,
         driver_registry: Optional[DriverRegistry] = None,
         credential_sessions: Optional[RuntimeCredentialSessionFactory] = None,
-        execution_store: Optional[SQLiteExecutionStore] = None,
+        execution_store: Optional[PostgresExecutionStore] = None,
         dead_letter_publisher: Optional[DeadLetterPublisher] = None,
         retry_coordinator: Optional[ConsumerRetryCoordinator] = None,
     ) -> None:

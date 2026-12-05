@@ -12,15 +12,15 @@ from artio_orchestra_agent import (
     WorkConsumer,
 )
 from artio_orchestra_agent.drivers import LocalCommandDriver
-from artio_orchestra_agent.execution_store import SQLiteExecutionStore
+from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
 from artio_orchestra_core import CancelExecution, ContractCodec, OutcomeStatus, RuntimeType
 from artio_orchestra_kafka import (
     ConsumerRetryCoordinator,
     ConsumerRetrySettings,
     InMemoryBus,
-    SQLiteConsumerRetryStore,
     TopicNames,
 )
+from artio_orchestra_kafka.postgres_retry import PostgresConsumerRetryStore
 
 
 ROOT = Path(__file__).parents[2]
@@ -59,10 +59,10 @@ def command(target_agent="finance-agent-a") -> CancelExecution:
     )
 
 
-def test_cancellation_uses_persisted_handle_and_reports_terminal_outcome() -> None:
+def test_cancellation_uses_persisted_handle_and_reports_terminal_outcome(postgres_dsn) -> None:
     bus = InMemoryBus()
     codec = ContractCodec(ROOT)
-    store = SQLiteExecutionStore()
+    store = PostgresExecutionStore(postgres_dsn)
     value = command()
     started_at = datetime.now(timezone.utc) - timedelta(minutes=1)
     store.start(
@@ -94,10 +94,10 @@ def test_cancellation_uses_persisted_handle_and_reports_terminal_outcome() -> No
     assert store.get(value.target_message_id).status == "COMPLETED"
 
 
-def test_cancellation_after_natural_completion_preserves_terminal_outcome() -> None:
+def test_cancellation_after_natural_completion_preserves_terminal_outcome(postgres_dsn) -> None:
     bus = InMemoryBus()
     codec = ContractCodec(ROOT)
-    store = SQLiteExecutionStore()
+    store = PostgresExecutionStore(postgres_dsn)
     value = command()
     started_at = datetime.now(timezone.utc) - timedelta(minutes=1)
     store.start(
@@ -164,7 +164,7 @@ def test_cancellation_consumer_quarantines_malformed_command() -> None:
     assert consumer.process_once() is None
 
 
-def test_cancellation_consumer_quarantines_after_retry_exhaustion() -> None:
+def test_cancellation_consumer_quarantines_after_retry_exhaustion(postgres_dsn) -> None:
     bus = InMemoryBus()
     codec = ContractCodec(ROOT)
     value = command()
@@ -173,7 +173,7 @@ def test_cancellation_consumer_quarantines_after_retry_exhaustion() -> None:
         def cancel_execution(self, command):
             raise RuntimeError("provider unavailable")
 
-    retry_store = SQLiteConsumerRetryStore()
+    retry_store = PostgresConsumerRetryStore(postgres_dsn)
     retries = ConsumerRetryCoordinator(
         retry_store, ConsumerRetrySettings(max_attempts=1)
     )

@@ -1,14 +1,13 @@
-import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from pathlib import Path
 from threading import RLock
-from typing import Iterable, List, Optional, Union
+from typing import Iterable, List, Optional
 
 from artio_orchestra_core import ChildHeartbeat, ContractCodec, ContractDecodeError
 from artio_orchestra_kafka import ConsumerRetryCoordinator, DeadLetterPublisher, MessageBus, TopicNames
-from artio_orchestra_master.database import SQLiteMigration, configure_sqlite, migrate_sqlite, require_columns
+from artio_orchestra_master.postgres import PostgresConnection, PostgresRow
+from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
 
 @dataclass(frozen=True)
@@ -42,39 +41,11 @@ class ChildAirflowHealth:
     generic_dag_version: Optional[str] = None
 
 
-class SQLiteHeartbeatStore:
-    def __init__(self, database: Union[str, Path] = ":memory:") -> None:
-        self._connection = sqlite3.connect(str(database), check_same_thread=False)
-        self._connection.row_factory = sqlite3.Row
-        configure_sqlite(self._connection)
+class PostgresHeartbeatStore:
+    def __init__(self, dsn: str) -> None:
+        migrate_postgres_component(dsn, "child_heartbeats")
+        self._connection = PostgresConnection(dsn)
         self._lock = RLock()
-        with self._connection:
-            self._connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS child_heartbeats (
-                    project_id TEXT NOT NULL,
-                    child_airflow_ref TEXT NOT NULL,
-                    agent_id TEXT NOT NULL,
-                    reported_at TEXT NOT NULL,
-                    airflow_version TEXT NOT NULL,
-                    executor TEXT NOT NULL,
-                    triggerer_enabled INTEGER NOT NULL,
-                    generic_dag_version TEXT NOT NULL,
-                    PRIMARY KEY (project_id, child_airflow_ref)
-                )
-                """
-            )
-        migrate_sqlite(
-            self._connection,
-            "child_heartbeats",
-            (SQLiteMigration(1, require_columns({
-                "child_heartbeats": (
-                    "project_id", "child_airflow_ref", "agent_id", "reported_at",
-                    "airflow_version", "executor", "triggerer_enabled",
-                    "generic_dag_version",
-                ),
-            })),),
-        )
 
     def record(self, heartbeat: ChildHeartbeat) -> bool:
         envelope = heartbeat.envelope
@@ -94,7 +65,7 @@ class SQLiteHeartbeatStore:
                 INSERT INTO child_heartbeats (
                     project_id, child_airflow_ref, agent_id, reported_at,
                     airflow_version, executor, triggerer_enabled, generic_dag_version
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT(project_id, child_airflow_ref) DO UPDATE SET
                     agent_id = excluded.agent_id,
                     reported_at = excluded.reported_at,
@@ -111,7 +82,7 @@ class SQLiteHeartbeatStore:
     def list_for_project(self, project_id: str) -> List[ChildHeartbeatRecord]:
         with self._lock:
             rows = self._connection.execute(
-                "SELECT * FROM child_heartbeats WHERE project_id = ? ORDER BY child_airflow_ref",
+                "SELECT * FROM child_heartbeats WHERE project_id = %s ORDER BY child_airflow_ref",
                 (project_id,),
             ).fetchall()
         return [self._decode(row) for row in rows]
@@ -161,7 +132,7 @@ class SQLiteHeartbeatStore:
         self._connection.close()
 
     @staticmethod
-    def _decode(row: sqlite3.Row) -> ChildHeartbeatRecord:
+    def _decode(row: PostgresRow) -> ChildHeartbeatRecord:
         return ChildHeartbeatRecord(
             project_id=row["project_id"],
             child_airflow_ref=row["child_airflow_ref"],
@@ -180,7 +151,7 @@ class HeartbeatConsumer:
         tenant_id: str,
         bus: MessageBus,
         codec: ContractCodec,
-        store: SQLiteHeartbeatStore,
+        store: PostgresHeartbeatStore,
         consumer_group: str = "artio-orchestra-master-heartbeats",
         dead_letter_publisher=None,
         retry_coordinator: Optional[ConsumerRetryCoordinator] = None,

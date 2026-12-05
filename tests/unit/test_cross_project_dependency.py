@@ -11,7 +11,7 @@ declaration is what an operator reasons with.
 import pytest
 
 from artio_orchestra_core import DependencyCondition, JobDependency
-from artio_orchestra_master.project_registry import SQLiteProjectRegistry
+from artio_orchestra_master.project_registry import PostgresProjectRegistry
 from artio_orchestra_master import MasterScheduler
 
 
@@ -63,7 +63,7 @@ def test_a_dependency_naming_no_project_stays_local():
     assert _project_of(dependency, scheduled) == "finance"
 
 
-def test_validation_refuses_a_foreign_project_without_the_flag():
+def test_validation_refuses_a_foreign_project_without_the_flag(postgres_dsn):
     """The other half: such a schedule can no longer be stored at all.
 
     Ignoring the stray project id at evaluation time keeps an already-stored
@@ -87,7 +87,7 @@ def test_validation_refuses_a_foreign_project_without_the_flag():
     )
     with pytest.raises(ValueError, match="not marked cross_project"):
         _scheduled_job(payload, "finance", "downstream", registry=None,
-                       projects=SQLiteProjectRegistry())
+                       projects=PostgresProjectRegistry(postgres_dsn))
 
 
 class _State:

@@ -1,8 +1,8 @@
 """PostgreSQL consumer-retry history shared by all replicas of an agent.
 
-Mirrors ``SQLiteConsumerRetryStore`` on the shared bus database so a pod
-reschedule does not wipe retry budgets: attempts, backoff availability, and
-exhaustion state follow the record identity, not the replica.
+It lives in the shared bus database so a pod reschedule does not wipe retry
+budgets: attempts, backoff availability, and exhaustion state follow the
+record identity, not the replica.
 """
 
 from datetime import datetime, timedelta, timezone

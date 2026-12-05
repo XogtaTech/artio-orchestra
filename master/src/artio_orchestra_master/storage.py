@@ -1,29 +1,27 @@
 from dataclasses import dataclass
 from typing import Mapping
 
+from artio_orchestra_master.actions import PostgresActionExecutionStore
+from artio_orchestra_master.audit import PostgresAuditStore
+from artio_orchestra_master.calendar_store import PostgresCalendarStore
+from artio_orchestra_master.consumer_retries import PostgresConsumerRetryStore
+from artio_orchestra_master.dataset_registry import PostgresDatasetRegistry
+from artio_orchestra_master.dispatch_outbox import PostgresDispatchOutbox
+from artio_orchestra_master.evidence_archive import PostgresEvidenceArchiveLedger
+from artio_orchestra_master.evidence_store import PostgresEvidenceStore
+from artio_orchestra_master.heartbeats import PostgresHeartbeatStore
+from artio_orchestra_master.metering import PostgresWorkloadMeter
+from artio_orchestra_master.notifications import PostgresNotificationOutbox
 from artio_orchestra_master.postgres_registry import PostgresEnvironmentRegistry
-from artio_orchestra_master.postgres_stores import (
-    PostgresActionExecutionStore,
-    PostgresAuditStore,
-    PostgresCalendarStore,
-    PostgresConsumerRetryStore,
-    PostgresDatasetRegistry,
-    PostgresProjectRegistry,
-    PostgresEvidenceArchiveLedger,
-    PostgresEvidenceStore,
-    PostgresDispatchLedger,
-    PostgresDispatchOutbox,
-    PostgresHeartbeatStore,
-    PostgresNotificationOutbox,
-    PostgresReportStore,
-    PostgresRetentionMetrics,
-    PostgresRunRequestStore,
-    PostgresRunTrendStore,
-    PostgresScheduleStore,
-    PostgresSchedulerLeaderLease,
-    PostgresSchedulerStateStore,
-    PostgresWorkloadMeter,
-)
+from artio_orchestra_master.project_registry import PostgresProjectRegistry
+from artio_orchestra_master.reporting import PostgresReportStore
+from artio_orchestra_master.retention import PostgresRetentionMetrics
+from artio_orchestra_master.run_requests import PostgresRunRequestStore
+from artio_orchestra_master.run_trends import PostgresRunTrendStore
+from artio_orchestra_master.schedule_store import PostgresScheduleStore
+from artio_orchestra_master.scheduler_loop import PostgresDispatchLedger
+from artio_orchestra_master.scheduler_partitions import PostgresAgentGroupStore, PostgresSchedulerLeases
+from artio_orchestra_master.state_store import PostgresSchedulerStateStore
 
 
 # The variable deployments set for the Master's database. The older name is
@@ -133,8 +131,11 @@ class MasterStorageConfiguration:
     def retention_metrics(self):
         return self._store(PostgresRetentionMetrics)
 
-    def scheduler_leader(self):
-        return self._store(PostgresSchedulerLeaderLease)
+    def scheduler_leases(self):
+        return self._store(PostgresSchedulerLeases)
+
+    def agent_groups(self):
+        return self._store(PostgresAgentGroupStore)
 
     def consumer_retries(self):
         return self._store(PostgresConsumerRetryStore)

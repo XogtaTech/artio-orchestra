@@ -22,7 +22,7 @@ from artio_orchestra_master.dispatch_outbox import (
     DispatchPublisher,
     DispatchPublisherRun,
     DispatchRecord,
-    SQLiteDispatchOutbox,
+    PostgresDispatchOutbox,
 )
 
 NOW = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
@@ -52,8 +52,8 @@ class LosingAckBus:
             raise RuntimeError("broker acknowledged nothing; the connection dropped")
 
 
-def test_a_lost_acknowledgement_redelivers_the_same_message() -> None:
-    outbox = SQLiteDispatchOutbox()
+def test_a_lost_acknowledgement_redelivers_the_same_message(postgres_dsn) -> None:
+    outbox = PostgresDispatchOutbox(postgres_dsn)
     outbox.enqueue(dispatch())
     bus = LosingAckBus()
     publisher = DispatchPublisher(outbox, bus, retry_after_seconds=15)
@@ -75,14 +75,14 @@ def test_a_lost_acknowledgement_redelivers_the_same_message() -> None:
     assert outbox.get("message-1").status == "SENT"
 
 
-def test_the_duplicate_is_identifiable_by_the_consumer() -> None:
+def test_the_duplicate_is_identifiable_by_the_consumer(postgres_dsn) -> None:
     """At-least-once is only safe if the duplicate can be recognised.
 
     The dispatch_id is the identity, and it survives the retry. Without that
     the consumer sees two indistinguishable instructions and has no basis for
     doing the work once.
     """
-    outbox = SQLiteDispatchOutbox()
+    outbox = PostgresDispatchOutbox(postgres_dsn)
     outbox.enqueue(dispatch())
     bus = LosingAckBus(lose_first=3)
     publisher = DispatchPublisher(outbox, bus, retry_after_seconds=1)
@@ -98,7 +98,7 @@ def test_the_duplicate_is_identifiable_by_the_consumer() -> None:
     assert outbox.get("message-1").attempt_count == 4
 
 
-def test_a_worker_whose_lease_expired_cannot_finish_the_work() -> None:
+def test_a_worker_whose_lease_expired_cannot_finish_the_work(postgres_dsn) -> None:
     """The fencing token.
 
     A worker that stalls past its lease has its record taken by another. When
@@ -106,7 +106,7 @@ def test_a_worker_whose_lease_expired_cannot_finish_the_work() -> None:
     holding is no longer the record that exists, and marking it would strand
     the second worker's claim and hide a message that was never published.
     """
-    outbox = SQLiteDispatchOutbox()
+    outbox = PostgresDispatchOutbox(postgres_dsn)
     outbox.enqueue(dispatch())
 
     stalled = outbox.claim_next(NOW, lease_seconds=60)
@@ -128,10 +128,10 @@ def test_a_worker_whose_lease_expired_cannot_finish_the_work() -> None:
     assert outbox.get("message-1").status == "SENT"
 
 
-def test_two_publishers_do_not_both_claim_one_dispatch() -> None:
+def test_two_publishers_do_not_both_claim_one_dispatch(postgres_dsn) -> None:
     """Two masters running at once must not send the same work twice in the
     same instant. The lease is what stops them, and only one claim wins."""
-    outbox = SQLiteDispatchOutbox()
+    outbox = PostgresDispatchOutbox(postgres_dsn)
     outbox.enqueue(dispatch())
 
     first = outbox.claim_next(NOW, lease_seconds=60)
@@ -141,10 +141,10 @@ def test_two_publishers_do_not_both_claim_one_dispatch() -> None:
     assert second is None, "a claimed dispatch must not be claimable again inside its lease"
 
 
-def test_a_dispatch_sent_before_the_crash_is_not_sent_again() -> None:
+def test_a_dispatch_sent_before_the_crash_is_not_sent_again(postgres_dsn) -> None:
     """The other half of the lost acknowledgement: the ack arrived, the record
     was marked, and then the process died. A restart must not resend."""
-    outbox = SQLiteDispatchOutbox()
+    outbox = PostgresDispatchOutbox(postgres_dsn)
     outbox.enqueue(dispatch())
 
     class Bus:
@@ -164,10 +164,10 @@ def test_a_dispatch_sent_before_the_crash_is_not_sent_again() -> None:
     assert len(bus.delivered) == 1, "a dispatch already sent was sent again after a restart"
 
 
-def test_enqueueing_the_same_dispatch_twice_is_one_dispatch() -> None:
+def test_enqueueing_the_same_dispatch_twice_is_one_dispatch(postgres_dsn) -> None:
     """A retried enqueue — the caller did not hear that the first one landed —
     must not become a second message on the bus."""
-    outbox = SQLiteDispatchOutbox()
+    outbox = PostgresDispatchOutbox(postgres_dsn)
     outbox.enqueue(dispatch())
     outbox.enqueue(dispatch())
 
