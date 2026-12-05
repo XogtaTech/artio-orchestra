@@ -43,7 +43,7 @@ MASTER_TABLE_CATALOG: TableCatalog = (
         "message_id", "project_id", "job_id", "observed_at",
     )),
     ("scheduler_job_outcomes", (
-        "project_id", "job_id", "status", "observed_at", "exit_code",
+        "project_id", "job_id", "status", "observed_at", "exit_code", "outputs_json",
     )),
     ("scheduler_signals", ("project_id", "signal", "produced_at")),
     ("scheduler_resources", ("project_id", "resource", "capacity")),
@@ -69,7 +69,7 @@ MASTER_TABLE_CATALOG: TableCatalog = (
     )),
     ("run_requests", (
         "request_id", "project_id", "job_id", "requested_by", "requested_at",
-        "status", "message_id", "correlation_id", "dispatched_at",
+        "status", "message_id", "correlation_id", "dispatched_at", "parameters",
     )),
     ("operator_audit_records", (
         "audit_id", "request_id", "occurred_at", "operator_id", "project_id",

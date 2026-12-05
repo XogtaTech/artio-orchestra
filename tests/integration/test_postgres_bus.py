@@ -48,14 +48,12 @@ def test_postgres_bus_delivers_in_order_with_manual_acknowledgement(bus) -> None
     bus.acknowledge(following, GROUP)
     assert bus.lag(TOPIC, GROUP) == 2
 
+    # The early acknowledgement was recorded, not dropped: once the first
+    # record is acknowledged the commit passes both, and the second is not
+    # handed out again (redelivering it forever was the bug this replaced).
     bus.acknowledge(polled, GROUP)
-    assert bus.lag(TOPIC, GROUP) == 1
-    # The refused acknowledgement redelivers: at-least-once, never a skip.
-    redelivered = bus.poll(TOPIC, GROUP)
-    assert redelivered is not None and redelivered.value == b"two"
-    bus.acknowledge(redelivered, GROUP)
-    assert bus.poll(TOPIC, GROUP) is None
     assert bus.lag(TOPIC, GROUP) == 0
+    assert bus.poll(TOPIC, GROUP) is None
 
 
 def test_postgres_bus_offsets_are_per_consumer_group(bus) -> None:

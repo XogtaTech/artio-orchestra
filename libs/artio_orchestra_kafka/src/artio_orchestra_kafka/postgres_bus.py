@@ -281,13 +281,45 @@ class PostgresBus:
                                 """,
                                 (record.topic, consumer_group, record.offset),
                             )
+                            # Roll forward over records acknowledged early:
+                            # the furthest acked offset with no unacknowledged
+                            # message between it and this one. Without this
+                            # the commit waits for a later acknowledgement to
+                            # pass them, and a quiet topic reports lag that
+                            # nothing will ever deliver.
+                            cursor.execute(
+                                """
+                                SELECT max(l.offset_id) FROM artio_orchestra_bus_leases l
+                                WHERE l.topic = %s AND l.consumer_group = %s
+                                  AND l.owner = 'acked' AND l.offset_id > %s
+                                  AND NOT EXISTS (
+                                    SELECT 1 FROM artio_orchestra_bus_messages m
+                                    WHERE m.topic = l.topic
+                                      AND m.offset_id > %s AND m.offset_id < l.offset_id
+                                      AND NOT EXISTS (
+                                        SELECT 1 FROM artio_orchestra_bus_leases a
+                                        WHERE a.topic = m.topic AND a.consumer_group = l.consumer_group
+                                          AND a.offset_id = m.offset_id AND a.owner = 'acked'))
+                                """,
+                                (record.topic, consumer_group, record.offset, record.offset),
+                            )
+                            (ahead,) = cursor.fetchone()
+                            upto = max(record.offset, ahead or 0)
+                            if upto > record.offset:
+                                cursor.execute(
+                                    """
+                                    UPDATE artio_orchestra_bus_offsets SET committed_offset = %s
+                                    WHERE topic = %s AND consumer_group = %s AND committed_offset < %s
+                                    """,
+                                    (upto, record.topic, consumer_group, upto),
+                                )
                             cursor.execute(
                                 """
                                 DELETE FROM artio_orchestra_bus_leases
                                 WHERE topic = %s AND consumer_group = %s
                                   AND offset_id <= %s
                                 """,
-                                (record.topic, consumer_group, record.offset),
+                                (record.topic, consumer_group, upto),
                             )
             except Exception:
                 if not connection.closed:

@@ -98,6 +98,9 @@ def test_api_registers_job_with_recovery_policy_through_postgres() -> None:
     headers = {
         "X-Artio-Orchestra-Project-ID": "finance",
         "X-Artio-Orchestra-Operator-ID": "integration-test",
+        # Creating an environment is a settings change (api.SETTINGS_ROUTES),
+        # which takes the administrator role.
+        "X-Artio-Orchestra-Operator-Roles": "artio-orchestra-admins",
     }
 
     with TestClient(create_api(registry)) as client:
