@@ -11,12 +11,13 @@ the single `artio_orchestra_generic` DAG. The separate Artio Orchestra consumer 
 non-root, drops Linux capabilities, uses a read-only root filesystem, and reads
 Kafka credentials only from a referenced Secret.
 
-The Agent execution journal is stored on a `ReadWriteOnce` PVC mounted at
-`/var/lib/artio-orchestra`. It preserves run IDs, completed-message deduplication, and
-managed-runtime handles across pod restarts. Set `agent.state.existingClaim` to
-reuse a retained claim or configure its storage class and size. The SQLite
-journal intentionally fixes the Agent to one replica until a shared relational
-backend and execution ownership leases are implemented.
+The Agent execution journal, consumer retry history and managed-runtime results
+live in PostgreSQL. They preserve run IDs, completed-message deduplication, and
+managed-runtime handles across pod restarts. On the kafka transport set
+`agent.journal.secretName` and `secretKey` to the Secret entry holding the DSN
+(passed as `ARTIO_ORCHESTRA_JOURNAL_DATABASE`); on the postgres transport the bus
+database holds them. The `ReadWriteOnce` PVC at `/var/lib/artio-orchestra`
+(`agent.state`) now only holds job logs when `agent.logs` is enabled.
 
 The Secret must expose `ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME` and
 `ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD` for `envFrom`, plus `ca.crt`, `tls.crt`, and `tls.key`

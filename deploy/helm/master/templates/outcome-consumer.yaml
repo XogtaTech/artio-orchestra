@@ -37,17 +37,11 @@ spec:
               value: {{ .Values.master.tenantId | quote }}
             - name: ARTIO_ORCHESTRA_REPOSITORY_ROOT
               value: /app
-            - name: ARTIO_ORCHESTRA_STATE_DATABASE
-              value: /var/lib/artio-orchestra/master.db
-            - name: ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND
-              value: {{ .Values.master.storageBackend | quote }}
-            {{- if .Values.master.registry.postgres.enabled }}
-            - name: ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN
+            - name: ARTIO_ORCHESTRA_POSTGRES_DSN
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.master.registry.postgres.secretName }}
-                  key: {{ .Values.master.registry.postgres.secretKey }}
-            {{- end }}
+                  name: {{ .Values.master.postgres.secretName }}
+                  key: {{ .Values.master.postgres.secretKey }}
             - name: ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_ATTEMPTS
               value: {{ .Values.master.consumerRetry.maxAttempts | quote }}
             - name: ARTIO_ORCHESTRA_CONSUMER_RETRY_BASE_SECONDS
@@ -95,8 +89,6 @@ spec:
               drop: ["ALL"]
             readOnlyRootFilesystem: true
           volumeMounts:
-            - name: state
-              mountPath: /var/lib/artio-orchestra
             - name: tmp
               mountPath: /tmp
             {{- if eq .Values.transport "kafka" }}
@@ -105,13 +97,6 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
-        - name: state
-          {{- if eq .Values.master.storageBackend "postgres" }}
-          emptyDir: {}
-          {{- else }}
-          persistentVolumeClaim:
-            claimName: {{ default (printf "%s-state" (include "artio-orchestra-master.name" .)) .Values.master.state.existingClaim }}
-          {{- end }}
         - name: tmp
           emptyDir: {}
         {{- if eq .Values.transport "kafka" }}

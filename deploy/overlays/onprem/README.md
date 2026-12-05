@@ -43,10 +43,11 @@ path. Kafka TLS and per-project/per-agent ACLs are mandatory because a wrapping
 handle is a short-lived bearer value until it is consumed.
 
 Grant MinIO data-plane permissions only to runtime identities;
-MinIO is job artifact/object storage, while the single-writer Master SQLite
-state uses the configured persistent volume because it requires POSIX
-ReadWriteOnce semantics. Provision PostgreSQL, Kafka, Vault, MinIO, and the RWO
-StorageClass before deploying.
+MinIO is job artifact/object storage, while all Master state lives in
+PostgreSQL (the `artio-orchestra-master-postgres` Secret). The Agent keeps its
+execution journal in PostgreSQL too (`artio-orchestra-agent-journal`) and
+uses a ReadWriteOnce volume only for job logs. Provision PostgreSQL, Kafka,
+Vault, MinIO, and the RWO StorageClass before deploying.
 
 Install with the shared charts after applying the Vault resources:
 

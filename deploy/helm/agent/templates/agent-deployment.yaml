@@ -86,8 +86,16 @@ spec:
             {{- end }}
             - name: ARTIO_ORCHESTRA_REPOSITORY_ROOT
               value: /app
-            - name: ARTIO_ORCHESTRA_STATE_DATABASE
-              value: /var/lib/artio-orchestra/agent.db
+            {{- if eq .Values.transport "kafka" }}
+            # The execution journal, retry history and managed-runtime results
+            # live in PostgreSQL. On the postgres transport the bus database
+            # holds them; on Kafka there is no database without this one.
+            - name: ARTIO_ORCHESTRA_JOURNAL_DATABASE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.agent.journal.secretName }}
+                  key: {{ .Values.agent.journal.secretKey }}
+            {{- end }}
             {{- if eq .Values.transport "kafka" }}
             - name: ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION
               value: /var/run/artio-orchestra/kafka/ca.crt
@@ -159,8 +167,8 @@ spec:
       volumes:
         - name: state
           {{- if eq .Values.transport "postgres" }}
-          # Durable agent state (execution journal) lives in PostgreSQL in
-          # this mode; per-pod SQLite files are ephemeral scratch state.
+          # Durable agent state (execution journal) lives in PostgreSQL; this
+          # volume holds only job logs, which a replica keeps for itself.
           emptyDir: {}
           {{- else }}
           persistentVolumeClaim:

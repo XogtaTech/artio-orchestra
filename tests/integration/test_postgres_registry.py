@@ -93,7 +93,9 @@ def test_postgres_registry_rolls_back_dependency_cycle() -> None:
     registry.close()
 
 
-def test_api_registers_job_with_recovery_policy_through_postgres() -> None:
+def test_api_registers_job_with_recovery_policy_through_postgres(monkeypatch) -> None:
+    # The stores the test does not hand create_api() come from the same database.
+    monkeypatch.setenv("ARTIO_ORCHESTRA_POSTGRES_DSN", DSN)
     registry = PostgresEnvironmentRegistry(DSN)
     headers = {
         "X-Artio-Orchestra-Project-ID": "finance",

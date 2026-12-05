@@ -35,19 +35,17 @@ These projections are compact current state rather than append-only history. His
 
 ## Operational Backup Before Purge
 
-Operators must take a SQLite online backup before changing retention settings or performing an exceptional purge. The backup is the immutable archive snapshot for the retention window:
+Operators must take a PostgreSQL backup of the Master database before changing retention settings or performing an exceptional purge. The backup is the immutable archive snapshot for the retention window:
 
 ```sh
-python -m artio_orchestra_master.recovery backup \
-	--database "$ARTIO_ORCHESTRA_STATE_DATABASE" \
-	--directory "$ARTIO_ORCHESTRA_ARCHIVE_DIRECTORY" \
-	--retention-days 30
+pg_dump --format=custom --file "$ARTIO_ORCHESTRA_ARCHIVE_DIRECTORY/master-$(date -u +%Y%m%dT%H%M%SZ).dump" \
+	"$ARTIO_ORCHESTRA_POSTGRES_DSN"
 ```
 
-The Master chart runs this online backup on a configurable interval in SQLite
-and split modes. Each archive has a SHA-256 manifest and passes SQLite integrity
-verification before atomic publication. Copy the backup PVC to encrypted
-off-cluster storage according to the organization's recovery policy.
+The PostgreSQL chart (`deploy/helm/postgres`) runs custom-format dumps on a
+schedule and can verify a restore; a managed PostgreSQL service's backup policy
+serves the same purpose. Copy the backups to encrypted off-cluster storage
+according to the organization's recovery policy.
 
 Archives must be encrypted at rest, access-controlled to operators, timestamped with the database schema version, and retained according to the organization's backup policy. The archive is not used as a live queue and is never mounted as the active database.
 
@@ -67,16 +65,15 @@ The archive is a cold evidence tier, not an operational backup. Database backup 
 
 ## Restore Drill
 
-Restore into a new database path and verify integrity before promotion:
+Restore into a new, empty database and verify it before promotion:
 
 ```sh
-python -m artio_orchestra_master.recovery restore \
-	--backup "$ARTIO_ORCHESTRA_ARCHIVE_PATH" \
-	--destination "$ARTIO_ORCHESTRA_RESTORE_DATABASE"
+pg_restore --exit-on-error --no-owner --dbname "$ARTIO_ORCHESTRA_RESTORE_DSN" \
+	"$ARTIO_ORCHESTRA_ARCHIVE_PATH"
 ```
 
-A restore drill must verify scheduler run lookup, pending dispatch and notification delivery, active resource capacity, audit listing, child health projection, and Agent execution-journal recovery. Promotion requires stopping writers, replacing the active database atomically, and restarting the owning process so its readiness checks re-open the restored state.
+A restore drill must verify scheduler run lookup, pending dispatch and notification delivery, active resource capacity, audit listing, child health projection, and Agent execution-journal recovery. Promotion requires stopping writers, pointing `ARTIO_ORCHESTRA_POSTGRES_DSN` at the restored database, and restarting every Master process so its readiness checks re-open the restored state.
 
 ## Metrics
 
-Master retention loops persist counters in the shared SQLite database and expose them from `GET /metrics` in Prometheus text format. The metrics include total cleanup runs, total rows purged, per-domain purge totals, the last cleanup timestamp, and cleanup failures.
+Master retention loops persist counters in the shared PostgreSQL database and expose them from `GET /metrics` in Prometheus text format. The metrics include total cleanup runs, total rows purged, per-domain purge totals, the last cleanup timestamp, and cleanup failures.

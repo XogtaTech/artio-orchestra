@@ -52,7 +52,6 @@ from artio_orchestra_master.dataset_registry import SQLiteDatasetRegistry
 from artio_orchestra_master.project_registry import SQLiteProjectRegistry
 from artio_orchestra_master.evidence_store import SQLiteEvidenceStore
 from artio_orchestra_master.impact_analysis import ImpactAnalyzer
-from artio_orchestra_master.run_trends import SQLiteRunTrendStore
 from artio_orchestra_master.sla_prediction import QuantileSlaPredictor
 from artio_orchestra_master.registry import (
     EnvironmentKind,
@@ -1010,9 +1009,18 @@ def create_api(
     sla_predictor: Optional[Any] = None,
     bus_lag_source: Optional[Callable[[], str]] = None,
 ) -> FastAPI:
-    database = os.environ.get("ARTIO_ORCHESTRA_REGISTRY_DATABASE", ":memory:")
-    state_database = Path(os.environ.get("ARTIO_ORCHESTRA_STATE_DATABASE", database))
-    storage = MasterStorageConfiguration.from_environment(os.environ, state_database)
+    supplied = (
+        registry, schedules, states, audits, calendars, run_requests, notifications,
+        heartbeats, dispatch_outbox, retention_metrics, datasets, evidence, projects,
+        reports, workload_meter, trend_store,
+    )
+    # The database is opened only for stores the caller did not supply, so an
+    # embedding that brings every store needs no DSN.
+    storage = (
+        MasterStorageConfiguration.from_environment(os.environ)
+        if any(store is None for store in supplied)
+        else None
+    )
     if registry is None:
         registry = storage.registry()
     schedules = schedules or storage.schedules(registry)
@@ -1028,14 +1036,10 @@ def create_api(
     evidence = evidence or storage.evidence()
     projects = projects or storage.projects()
     impact_analyzer = impact_analyzer or ImpactAnalyzer(evidence, datasets)
-    trend_store = trend_store or SQLiteRunTrendStore(
-        Path(os.environ["ARTIO_ORCHESTRA_TREND_DATABASE"])
-        if os.environ.get("ARTIO_ORCHESTRA_TREND_DATABASE", "").strip()
-        else ":memory:"
-    )
+    trend_store = trend_store or storage.run_trends()
     sla_predictor = sla_predictor or QuantileSlaPredictor()
-    reports = reports or SQLiteReportStore(state_database)
-    workload_meter = workload_meter or SQLiteWorkloadMeter(state_database)
+    reports = reports or storage.reports()
+    workload_meter = workload_meter or storage.workload_meter()
     repository_root = Path(
         os.environ.get("ARTIO_ORCHESTRA_REPOSITORY_ROOT", str(Path(__file__).resolve().parents[3]))
     )
@@ -2373,4 +2377,14 @@ def _mount_console(application: FastAPI) -> None:
     application.mount("/", StaticFiles(directory=str(root), html=True), name="console")
 
 
-app = create_api()
+def __getattr__(name: str):
+    # The ASGI application is built on first use rather than at import:
+    # building it opens the Master's PostgreSQL database, and importing this
+    # module (tests, tooling) must not need one. ``uvicorn
+    # artio_orchestra_master.api:app`` reads the attribute at startup, which
+    # is where a missing DSN should fail.
+    if name == "app":
+        application = create_api()
+        globals()["app"] = application
+        return application
+    raise AttributeError("module {!r} has no attribute {!r}".format(__name__, name))

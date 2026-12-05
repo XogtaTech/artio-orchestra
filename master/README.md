@@ -9,34 +9,21 @@ Subpackages: `api`, `scheduler`, `dispatcher`, `registry`, `outcome_consumer`,
 
 Refs: artio-orchestra-kubernetes-deployment § Topology.
 
-## SQLite schema lifecycle
+## Master storage
 
-The local/reference control plane records independent schema versions for the
-registry, schedules, dispatch ledger, scheduler state, run requests, and audit
-components in `artio_orchestra_schema_versions`. Business calendars use the same lifecycle. Component
-migrations run under `BEGIN IMMEDIATE`, are
-ordered and transactional, and are safe to rerun when several stores share the
-same database file. Startup rejects missing required columns and database
-versions newer than the running binary instead of failing later during work.
+The Master keeps all of its state in PostgreSQL. Every Master process (API,
+scheduler, outcome consumer, notification delivery) requires
+`ARTIO_ORCHESTRA_POSTGRES_DSN` and refuses to start without it. The older name
+`ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN` is still read when the new one is unset.
+The retired SQLite settings (`ARTIO_ORCHESTRA_STATE_DATABASE`,
+`ARTIO_ORCHESTRA_REGISTRY_DATABASE`, `ARTIO_ORCHESTRA_TREND_DATABASE`, and
+`ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND` other than `postgres`) are refused at
+startup rather than ignored.
 
-Version 1 validates the existing table bootstrap. Future schema changes must be
-added as the next contiguous `SQLiteMigration` for the owning component; never
-edit an already released migration.
-
-## Master storage selection
-
-`ARTIO_ORCHESTRA_STATE_DATABASE` is the authoritative SQLite path for process-owned
-Master stores. The default `ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND=sqlite` keeps the
-registry and process-owned stores together. The compatibility mode
-`ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND=split` plus `ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN` places
-only the environment/job registry in PostgreSQL; schedules, state, outboxes,
-actions, audit, calendars, notifications, run requests, and heartbeats remain
-on the state database. `ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND=postgres` places every
-Master-owned store, including scheduler leadership and consumer retry state, in
-PostgreSQL. Existing SQLite installations must complete the verified transfer
-runbook before selecting it.
-
-The idempotent schema catalog can be applied before store cutover with:
+Each store creates its own tables on first use and records its schema version
+in `artio_orchestra_schema_versions`; startup rejects a database newer than the
+running binary. The whole idempotent schema catalog can also be applied ahead
+of time with:
 
 ```python
 from artio_orchestra_master import migrate_postgres
@@ -45,11 +32,9 @@ migrate_postgres("postgresql://user:password@postgres.example/artio-orchestra")
 ```
 
 It creates the registry, schedule, scheduler state, ledger, outbox, action,
-audit, calendar, notification, run-request, heartbeat, retention, and leader
-lease tables and records component versions in `artio_orchestra_schema_versions`. All
-process-owned stores have PostgreSQL adapters. Use the
-[SQLite to PostgreSQL transfer runbook](../docs/sqlite-to-postgres.md) before
-selecting `ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND=postgres` for existing state.
+audit, calendar, notification, run-request, heartbeat, retention, leader lease,
+run trend, report, workload meter, and evidence archive tables and records
+component versions in `artio_orchestra_schema_versions`.
 
 ## Business calendars
 
@@ -74,9 +59,8 @@ The scheduler acquires a durable `scheduler` leader lease before each
 evaluation cycle. The owner ID is pod-unique in Helm deployments, lease expiry
 allows a replacement scheduler to take over, and dispatch-level claims remain
 the final duplicate-prevention boundary. This protects shared database
-deployments. The chart
-allows multiple rolling control replicas only with `storageBackend=postgres`;
-SQLite and split modes remain fixed to one `Recreate` replica.
+deployments. The chart runs rolling control replicas, and may run more than
+one, because all state is in PostgreSQL.
 
 ## Schedule dependencies
 
@@ -109,7 +93,7 @@ message. Outcome redelivery cannot duplicate the record; a separate delivery
 worker owns external transport and delivery-status updates.
 
 Run that worker as `python -m artio_orchestra_master notification-delivery`. It reads the
-shared `ARTIO_ORCHESTRA_STATE_DATABASE` and resolves action-authored channel names through
+shared PostgreSQL database (`ARTIO_ORCHESTRA_POSTGRES_DSN`) and resolves action-authored channel names through
 the deployment-owned `ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS` JSON object. Poll interval,
 retry delay, lease duration, batch size, and HTTP timeout are configurable with
 the `ARTIO_ORCHESTRA_NOTIFICATION_*` environment variables defined by

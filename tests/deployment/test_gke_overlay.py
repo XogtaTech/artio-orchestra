@@ -20,7 +20,8 @@ def test_gke_values_use_artifact_registry_workload_identity_and_secrets() -> Non
         assert "metadataSecretName:" in values
         assert "metadataConnection: null" in values
         assert "secretName:" in values
-    assert "storageClassName: premium-rwo" in master
+    assert "secretName: artio-orchestra-master-postgres" in master
+    assert "state:" not in master
     assert "name: artio-orchestra-runtime" in agent
     assert "targetEnvironments:" in agent
 
@@ -32,7 +33,8 @@ def test_secret_manager_resources_use_workload_identity_without_keys() -> None:
     assert "gcpsm:" in resources
     assert "workloadIdentity:" in resources
     assert "serviceAccountRef:" in resources
-    assert resources.count("kind: ExternalSecret") == 5
+    assert resources.count("kind: ExternalSecret") == 7
+    assert "secretKey: dsn" in resources
     assert "secretKey: connection" in resources
     assert "secretKey: webhooks.json" in resources
     for forbidden in ("serviceAccountKeySecretRef", "private_key", "password:"):
@@ -46,4 +48,4 @@ def test_gke_overlay_documents_replacements_and_storage_boundary() -> None:
     assert "Workload Identity Federation for GKE" in readme
     assert "sslmode=require" in readme
     assert "GCS is job artifact/object storage" in readme
-    assert "Persistent Disk" in readme
+    assert "artio-orchestra-master-postgres" in readme

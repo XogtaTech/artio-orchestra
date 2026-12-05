@@ -49,19 +49,16 @@
       "required": [
         "tenantId",
         "replicas",
-        "storageBackend",
+        "postgres",
         "serviceAccount",
         "podLabels",
         "api",
         "observability",
-        "registry",
         "health",
         "consumerRetry",
         "networkPolicy",
         "scheduler",
         "notifications",
-        "state",
-        "backup",
         "image"
       ],
       "properties": {
@@ -72,12 +69,21 @@
           "type": "integer",
           "minimum": 1
         },
-        "storageBackend": {
-          "enum": [
-            "sqlite",
-            "split",
-            "postgres"
-          ]
+        "postgres": {
+          "type": "object",
+          "required": [
+            "secretName",
+            "secretKey"
+          ],
+          "properties": {
+            "secretName": {
+              "$ref": "#/definitions/id"
+            },
+            "secretKey": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
         },
         "serviceAccount": {
           "type": "object",
@@ -255,34 +261,6 @@
             }
           }
         },
-        "registry": {
-          "type": "object",
-          "required": [
-            "postgres"
-          ],
-          "properties": {
-            "postgres": {
-              "type": "object",
-              "required": [
-                "enabled",
-                "secretName",
-                "secretKey"
-              ],
-              "properties": {
-                "enabled": {
-                  "type": "boolean"
-                },
-                "secretName": {
-                  "$ref": "#/definitions/id"
-                },
-                "secretKey": {
-                  "type": "string",
-                  "minLength": 1
-                }
-              }
-            }
-          }
-        },
         "health": {
           "type": "object",
           "required": [
@@ -431,59 +409,6 @@
             }
           }
         },
-        "state": {
-          "type": "object",
-          "required": [
-            "existingClaim",
-            "size"
-          ],
-          "properties": {
-            "existingClaim": {
-              "type": "string"
-            },
-            "storageClassName": {
-              "type": "string"
-            },
-            "size": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        },
-        "backup": {
-          "type": "object",
-          "required": [
-            "enabled",
-            "existingClaim",
-            "storageClassName",
-            "size",
-            "intervalSeconds",
-            "retentionDays"
-          ],
-          "properties": {
-            "enabled": {
-              "type": "boolean"
-            },
-            "existingClaim": {
-              "type": "string"
-            },
-            "storageClassName": {
-              "type": "string"
-            },
-            "size": {
-              "type": "string",
-              "minLength": 1
-            },
-            "intervalSeconds": {
-              "type": "integer",
-              "minimum": 60
-            },
-            "retentionDays": {
-              "type": "integer",
-              "minimum": 1
-            }
-          }
-        },
         "image": {
           "type": "object",
           "required": [
@@ -508,55 +433,7 @@
             }
           }
         }
-      },
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "storageBackend": {
-                "enum": [
-                  "split",
-                  "postgres"
-                ]
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "registry": {
-                "properties": {
-                  "postgres": {
-                    "properties": {
-                      "enabled": {
-                        "const": true
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "storageBackend": {
-                "enum": [
-                  "sqlite",
-                  "split"
-                ]
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "replicas": {
-                "const": 1
-              }
-            }
-          }
-        }
-      ]
+      }
     },
     "kafka": {
       "type": "object",

@@ -482,6 +482,96 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
         )
         """,
     ),
+    "run-trends": (
+        """
+        CREATE TABLE IF NOT EXISTS run_trend_events (
+            project_id TEXT NOT NULL,
+            correlation_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            job_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            duration_ms BIGINT,
+            input_volume DOUBLE PRECISION,
+            upstream_completion_ms DOUBLE PRECISION,
+            ended_at TEXT NOT NULL,
+            recorded_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, correlation_id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_run_trend_events_job ON run_trend_events (project_id, job_id, ended_at)",
+    ),
+    "reports": (
+        """
+        CREATE TABLE IF NOT EXISTS report_definitions (
+            project_id TEXT NOT NULL,
+            report_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            columns_json TEXT NOT NULL,
+            output_format TEXT NOT NULL,
+            job_id TEXT,
+            status TEXT,
+            delivery_interval_minutes INTEGER,
+            destination TEXT,
+            last_delivered_at TEXT,
+            PRIMARY KEY (project_id, report_id)
+        )
+        """,
+    ),
+    "workload-meter": (
+        """
+        CREATE TABLE IF NOT EXISTS workload_allowances (
+            project_id TEXT PRIMARY KEY,
+            monthly_allowance INTEGER NOT NULL CHECK (monthly_allowance >= 0)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS metered_workloads (
+            project_id TEXT NOT NULL,
+            dispatch_id TEXT NOT NULL,
+            period TEXT NOT NULL,
+            dispatched_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, dispatch_id)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_metered_workloads_period ON metered_workloads (project_id, period)",
+    ),
+    "evidence-archive": (
+        """
+        CREATE TABLE IF NOT EXISTS evidence_archives (
+            project_id TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            uri TEXT NOT NULL,
+            record_count BIGINT NOT NULL,
+            exported_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, sha256)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS chain_head_anchors (
+            project_id TEXT NOT NULL,
+            stream_id TEXT NOT NULL,
+            chain_value TEXT NOT NULL,
+            uri TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            anchored_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, stream_id, chain_value)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS project_anchor_blocks (
+            project_id TEXT NOT NULL,
+            sequence BIGINT NOT NULL CHECK (sequence >= 1),
+            previous_anchor TEXT NOT NULL,
+            heads_json TEXT NOT NULL,
+            block_hash TEXT NOT NULL,
+            uri TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            anchored_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, sequence),
+            UNIQUE (project_id, block_hash)
+        )
+        """,
+    ),
 }
 
 

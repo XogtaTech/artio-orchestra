@@ -94,6 +94,6 @@ Project run lists, job-specific run history, and run detail APIs expose standard
 status, timing, exit code, metrics, outputs, artifacts, datasets, and downstream
 signals without interpreting opaque extension data.
 
-The ASGI application is available as `artio_orchestra_master.api:app`. Production chart
-exposure is intentionally gated on the Postgres registry backend so multiple
-API replicas cannot diverge across local SQLite databases.
+The ASGI application is available as `artio_orchestra_master.api:app`. It is built
+when the server first reads that attribute, and requires `ARTIO_ORCHESTRA_POSTGRES_DSN`:
+every API replica reads and writes the same PostgreSQL database.

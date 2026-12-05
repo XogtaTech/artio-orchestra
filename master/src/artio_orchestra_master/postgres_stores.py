@@ -4,15 +4,19 @@ from artio_orchestra_master.actions import SQLiteActionExecutionStore
 from artio_orchestra_master.audit import SQLiteAuditStore
 from artio_orchestra_master.calendar_store import SQLiteCalendarStore
 from artio_orchestra_master.dispatch_outbox import SQLiteDispatchOutbox
+from artio_orchestra_master.evidence_archive import SQLiteEvidenceArchiveLedger
 from artio_orchestra_master.dataset_registry import SQLiteDatasetRegistry
 from artio_orchestra_master.evidence_store import SQLiteEvidenceStore
 from artio_orchestra_master.heartbeats import SQLiteHeartbeatStore
+from artio_orchestra_master.metering import SQLiteWorkloadMeter
 from artio_orchestra_master.notifications import SQLiteNotificationOutbox
 from artio_orchestra_master.postgres import PostgresConnection
 from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 from artio_orchestra_master.project_registry import SQLiteProjectRegistry
+from artio_orchestra_master.reporting import SQLiteReportStore
 from artio_orchestra_master.retention import SQLiteRetentionMetrics
 from artio_orchestra_master.run_requests import SQLiteRunRequestStore
+from artio_orchestra_master.run_trends import SQLiteRunTrendStore
 from artio_orchestra_master.schedule_store import SQLiteScheduleStore
 from artio_orchestra_master.scheduler_loop import SQLiteDispatchLedger, SQLiteSchedulerLeaderLease
 from artio_orchestra_master.state_store import SQLiteSchedulerStateStore
@@ -105,3 +109,23 @@ class PostgresSchedulerLeaderLease(_PostgresStore, SQLiteSchedulerLeaderLease):
 class PostgresConsumerRetryStore(_PostgresStore, SQLiteConsumerRetryStore):
     def __init__(self, dsn: str) -> None:
         self._initialize_postgres(dsn, "consumer-retries")
+
+
+class PostgresRunTrendStore(_PostgresStore, SQLiteRunTrendStore):
+    def __init__(self, dsn: str) -> None:
+        self._initialize_postgres(dsn, "run-trends")
+
+
+class PostgresReportStore(_PostgresStore, SQLiteReportStore):
+    def __init__(self, dsn: str) -> None:
+        self._initialize_postgres(dsn, "reports")
+
+
+class PostgresWorkloadMeter(_PostgresStore, SQLiteWorkloadMeter):
+    def __init__(self, dsn: str) -> None:
+        self._initialize_postgres(dsn, "workload-meter")
+
+
+class PostgresEvidenceArchiveLedger(_PostgresStore, SQLiteEvidenceArchiveLedger):
+    def __init__(self, dsn: str) -> None:
+        self._initialize_postgres(dsn, "evidence-archive")

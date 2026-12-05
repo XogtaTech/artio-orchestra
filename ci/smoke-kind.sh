@@ -201,10 +201,19 @@ else
         --dry-run=client -o yaml | kubectl apply -f -
 fi
 
-kubectl create secret generic artio-orchestra-master-registry \
+kubectl create secret generic artio-orchestra-master-postgres \
     --namespace "$smoke_namespace" \
     --from-literal=dsn="postgresql://artio-orchestra:${postgres_password}@artio-orchestra-postgres-rw.${smoke_namespace}.svc:5432/artio-orchestra?sslmode=disable" \
     --dry-run=client -o yaml | kubectl apply -f -
+
+if [ "$smoke_transport" = "kafka" ]; then
+    # On Kafka the Agent's journal has no bus database to live in; it gets
+    # its own tables in the same database.
+    kubectl create secret generic artio-orchestra-agent-journal \
+        --namespace "$smoke_namespace" \
+        --from-literal=dsn="postgresql://artio-orchestra:${postgres_password}@artio-orchestra-postgres-rw.${smoke_namespace}.svc:5432/artio-orchestra?sslmode=disable" \
+        --dry-run=client -o yaml | kubectl apply -f -
+fi
 
 if [ "$smoke_transport" = "postgres" ]; then
     # Same database, separate tables: the database bus and the shared agent

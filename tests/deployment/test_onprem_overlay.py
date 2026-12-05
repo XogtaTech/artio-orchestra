@@ -19,7 +19,8 @@ def test_onprem_values_use_private_registry_service_accounts_and_secrets() -> No
         assert "metadataSecretName:" in values
         assert "metadataConnection: null" in values
         assert "secretName:" in values
-    assert "storageClassName: REPLACE_RWO_STORAGE_CLASS" in master
+    assert "secretName: artio-orchestra-master-postgres" in master
+    assert "state:" not in master
     assert "name: artio-orchestra-runtime" in agent
     assert "targetEnvironments:" in agent
 
@@ -32,7 +33,8 @@ def test_vault_resources_use_kubernetes_auth_without_credentials() -> None:
     assert "kubernetes:" in resources
     assert "serviceAccountRef:" in resources
     assert "caProvider:" in resources
-    assert resources.count("kind: ExternalSecret") == 5
+    assert resources.count("kind: ExternalSecret") == 7
+    assert "secretKey: dsn" in resources
     assert "secretKey: connection" in resources
     assert "secretKey: webhooks.json" in resources
     for forbidden in ("tokenSecretRef", "clientSecret", "password:"):
@@ -47,3 +49,4 @@ def test_onprem_overlay_documents_replacements_and_storage_boundary() -> None:
     assert "sslmode=require" in readme
     assert "MinIO is job artifact/object storage" in readme
     assert "ReadWriteOnce" in readme
+    assert "artio-orchestra-master-postgres" in readme

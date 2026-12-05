@@ -103,33 +103,6 @@ def test_dead_letter_inspect_dispatches_with_machine_readable_output(
     assert json.loads(capsys.readouterr().out) == []
 
 
-def test_storage_transfer_uses_dsn_environment_and_explicit_append_option(
-    tmp_path, monkeypatch, capsys
-) -> None:
-    source = tmp_path / "master.db"
-    source.touch()
-    calls = []
-    monkeypatch.setenv("TRANSFER_DSN", "postgresql://postgres/artio-orchestra")
-    monkeypatch.setattr(
-        "artio_orchestra_cli.app.transfer_sqlite_to_postgres",
-        lambda source_database, destination_dsn, allow_non_empty: calls.append(
-            (source_database, destination_dsn, allow_non_empty)
-        ) or {"source": str(source_database), "tables": {"schedules": 2}, "rows_transferred": 2},
-    )
-
-    exit_code = main([
-        "storage", "transfer-sqlite",
-        "--source", str(source),
-        "--postgres-dsn-env", "TRANSFER_DSN",
-        "--allow-non-empty",
-        "--json",
-    ])
-
-    assert exit_code == 0
-    assert calls == [(source, "postgresql://postgres/artio-orchestra", True)]
-    assert json.loads(capsys.readouterr().out)["rows_transferred"] == 2
-
-
 def test_schema_validate_returns_nonzero_for_non_repository(tmp_path, capsys) -> None:
     exit_code = main(["schema", "validate", "--repository-root", str(tmp_path)])
 

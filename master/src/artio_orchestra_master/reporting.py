@@ -163,6 +163,10 @@ class SQLiteReportStore:
                 (at.astimezone(timezone.utc).isoformat(), report.project_id, report.report_id),
             )
 
+    def close(self) -> None:
+        with self._lock:
+            self._connection.close()
+
     @staticmethod
     def _from_row(row) -> ReportDefinition:
         return ReportDefinition(

@@ -25,6 +25,7 @@ def environment():
         "ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION": "/var/run/artio-orchestra/kafka/ca.crt",
         "ARTIO_ORCHESTRA_KAFKA_SSL_CERTIFICATE_LOCATION": "/var/run/artio-orchestra/kafka/tls.crt",
         "ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION": "/var/run/artio-orchestra/kafka/tls.key",
+        "ARTIO_ORCHESTRA_POSTGRES_DSN": "postgresql://database/artio-orchestra",
     }
 
 
@@ -34,7 +35,7 @@ def test_master_settings_require_secure_kafka_environment() -> None:
     assert settings.tenant_id == "xogta"
     assert settings.repository_root == Path("/app")
     assert settings.kafka.client_id == "artio-orchestra-master"
-    assert settings.state_database == Path("/var/lib/artio-orchestra/master.db")
+    assert settings.postgres_dsn == "postgresql://database/artio-orchestra"
     assert settings.scheduler_poll_seconds == 15.0
     assert settings.scheduler_max_catchup_dispatches == 100
     assert settings.scheduler_max_catchup_minutes == 10080
@@ -43,16 +44,14 @@ def test_master_settings_require_secure_kafka_environment() -> None:
     assert settings.consumer_retry.max_attempts == 5
     assert settings.consumer_retry.base_backoff_seconds == 2
     assert settings.consumer_retry.max_backoff_seconds == 300
-    assert settings.registry_postgres_dsn is None
-    assert settings.storage_backend == "sqlite"
     assert settings.governance_verification_keys is None
-    assert settings.trend_database is None
 
+    # A trend file used to be its own setting; trends now live in PostgreSQL
+    # with everything else, and the old setting is refused, not ignored.
     trended = environment()
     trended["ARTIO_ORCHESTRA_TREND_DATABASE"] = "/var/lib/artio-orchestra/trends.db"
-    trend_settings = MasterSettings.from_environment(trended)
-    assert trend_settings.trend_database == Path("/var/lib/artio-orchestra/trends.db")
-    assert trend_settings.trend_database != trend_settings.state_database
+    with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_TREND_DATABASE"):
+        MasterSettings.from_environment(trended)
 
     governed = environment()
     governed["ARTIO_ORCHESTRA_GOVERNANCE_VERIFICATION_KEYS"] = (
@@ -69,29 +68,33 @@ def test_master_settings_require_secure_kafka_environment() -> None:
         "finance-agent-a": "finance-agent-key-2"
     }
 
-    configured = environment()
-    configured["ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN"] = "postgresql://registry.internal/artio-orchestra"
+    legacy = environment()
+    del legacy["ARTIO_ORCHESTRA_POSTGRES_DSN"]
+    legacy["ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN"] = "postgresql://registry.internal/artio-orchestra"
     assert (
-        MasterSettings.from_environment(configured).registry_postgres_dsn
+        MasterSettings.from_environment(legacy).postgres_dsn
         == "postgresql://registry.internal/artio-orchestra"
     )
-    assert MasterSettings.from_environment(configured).storage_backend == "split"
 
     invalid = environment()
-    invalid["ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND"] = "postgres"
-    invalid["ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN"] = "postgresql://registry.internal/artio-orchestra"
-    postgres = MasterSettings.from_environment(invalid)
-    assert postgres.storage_backend == "postgres"
-    assert postgres.registry_postgres_dsn == "postgresql://registry.internal/artio-orchestra"
+    del invalid["ARTIO_ORCHESTRA_POSTGRES_DSN"]
+    with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_POSTGRES_DSN is required"):
+        MasterSettings.from_environment(invalid)
+
+    invalid = environment()
+    invalid["ARTIO_ORCHESTRA_STATE_DATABASE"] = "/var/lib/artio-orchestra/master.db"
+    with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_STATE_DATABASE"):
+        MasterSettings.from_environment(invalid)
 
     invalid = environment()
     invalid["ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND"] = "sqlite"
-    invalid["ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN"] = "postgresql://registry.internal/artio-orchestra"
-    with pytest.raises(ValueError, match="requires split storage"):
+    with pytest.raises(ValueError, match="no longer supported"):
         MasterSettings.from_environment(invalid)
 
     with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_TENANT_ID"):
-        MasterSettings.from_environment({})
+        MasterSettings.from_environment(
+            {"ARTIO_ORCHESTRA_POSTGRES_DSN": "postgresql://database/artio-orchestra"}
+        )
 
     invalid = environment()
     invalid["ARTIO_ORCHESTRA_SCHEDULER_POLL_SECONDS"] = "0"
@@ -203,21 +206,17 @@ def test_scheduler_application_stops_after_cycle_closes_and_marks_ready(tmp_path
 def test_notification_delivery_settings_are_independent_of_kafka() -> None:
     settings = NotificationDeliverySettings.from_environment({
         "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS": '{"finance-ops":"https://hooks.example.test/artio-orchestra"}',
+        "ARTIO_ORCHESTRA_POSTGRES_DSN": "postgresql://database/artio-orchestra",
     })
 
     assert settings.endpoints == {"finance-ops": "https://hooks.example.test/artio-orchestra"}
-    assert settings.state_database == Path("/var/lib/artio-orchestra/master.db")
-    assert settings.storage_backend == "sqlite"
-    assert settings.registry_postgres_dsn is None
+    assert settings.postgres_dsn == "postgresql://database/artio-orchestra"
     assert settings.batch_size == 100
 
-    postgres = NotificationDeliverySettings.from_environment({
-        "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS": '{"finance-ops":"https://hooks.example.test/artio-orchestra"}',
-        "ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND": "postgres",
-        "ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN": "postgresql://database/artio-orchestra",
-    })
-    assert postgres.storage_backend == "postgres"
-    assert postgres.registry_postgres_dsn == "postgresql://database/artio-orchestra"
+    with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_POSTGRES_DSN is required"):
+        NotificationDeliverySettings.from_environment({
+            "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS": '{"finance-ops":"https://hooks.example.test/artio-orchestra"}',
+        })
 
     with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS"):
         NotificationDeliverySettings.from_environment({})
@@ -230,7 +229,7 @@ def test_notification_delivery_settings_accept_typed_routes() -> None:
             '"url":"https://events.pagerduty.test/v2/enqueue",'
             '"routing_key":"route-key"}}'
         ),
-        "ARTIO_ORCHESTRA_STATE_DATABASE": ":memory:",
+        "ARTIO_ORCHESTRA_POSTGRES_DSN": "postgresql://database/artio-orchestra",
     })
 
     assert settings.endpoints["finance-pager"]["type"] == "pagerduty"
@@ -241,7 +240,7 @@ def test_notification_delivery_settings_accept_typed_routes() -> None:
                 '{"finance-pager":{"type":"pagerduty",'
                 '"url":"https://events.pagerduty.test/v2/enqueue"}}'
             ),
-            "ARTIO_ORCHESTRA_STATE_DATABASE": ":memory:",
+            "ARTIO_ORCHESTRA_POSTGRES_DSN": "postgresql://database/artio-orchestra",
         })
 
 
@@ -266,6 +265,7 @@ def test_notification_delivery_application_stops_after_cycle_and_closes_boundari
     settings = NotificationDeliverySettings.from_environment({
         "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS": '{"ops":"https://hooks.example.test/artio-orchestra"}',
         "ARTIO_ORCHESTRA_NOTIFICATION_BATCH_SIZE": "25",
+        "ARTIO_ORCHESTRA_POSTGRES_DSN": "postgresql://database/artio-orchestra",
     })
     application = NotificationDeliveryApplication(
         settings,
@@ -313,6 +313,7 @@ def test_postgres_transport_selects_database_bus_and_skips_kafka(monkeypatch) ->
         "ARTIO_ORCHESTRA_REPOSITORY_ROOT": "/app",
         "ARTIO_ORCHESTRA_TRANSPORT": "postgres",
         "ARTIO_ORCHESTRA_BUS_DATABASE": "postgresql://bus.internal/artio-orchestra",
+        "ARTIO_ORCHESTRA_POSTGRES_DSN": "postgresql://database/artio-orchestra",
     }
     settings = MasterSettings.from_environment(postgres_environment)
 
@@ -361,6 +362,7 @@ def test_outcome_consumer_runs_on_postgres_bus_end_to_end(tmp_path) -> None:
         "ARTIO_ORCHESTRA_REPOSITORY_ROOT": "/app",
         "ARTIO_ORCHESTRA_TRANSPORT": "postgres",
         "ARTIO_ORCHESTRA_BUS_DATABASE": dsn,
+        "ARTIO_ORCHESTRA_POSTGRES_DSN": dsn,
     })
     bus = PostgresBus(dsn, idle_pause_seconds=0.0)
     published = []

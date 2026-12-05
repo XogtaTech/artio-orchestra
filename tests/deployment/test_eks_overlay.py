@@ -20,7 +20,8 @@ def test_eks_values_use_ecr_irsa_and_external_database_secrets() -> None:
         assert "metadataSecretName:" in values
         assert "metadataConnection: null" in values
         assert "secretName:" in values
-    assert "storageClassName: gp3" in master
+    assert "secretName: artio-orchestra-master-postgres" in master
+    assert "state:" not in master
     assert "name: artio-orchestra-runtime" in agent
     assert "targetEnvironments:" in agent
 
@@ -32,7 +33,8 @@ def test_secrets_manager_resources_use_irsa_without_credentials() -> None:
     assert "service: SecretsManager" in resources
     assert "jwt:" in resources
     assert "serviceAccountRef:" in resources
-    assert resources.count("kind: ExternalSecret") == 5
+    assert resources.count("kind: ExternalSecret") == 7
+    assert "secretKey: dsn" in resources
     assert "secretKey: connection" in resources
     assert "secretKey: webhooks.json" in resources
     for forbidden in ("accessKeyID", "secretAccessKey", "password:"):
@@ -47,3 +49,4 @@ def test_eks_overlay_documents_required_replacements_and_storage_boundary() -> N
     assert "sslmode=require" in readme
     assert "S3 is job artifact/object storage" in readme
     assert "EBS" in readme
+    assert "artio-orchestra-master-postgres" in readme

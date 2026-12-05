@@ -20,8 +20,9 @@ and any SASL settings required by the chart contract.
 Grant the AKS kubelet identity `AcrPull` on ACR. Create federated identity
 credentials for the Master, Agent, runtime, and Key Vault service accounts using
 their exact namespace/name subjects. Grant Blob data-plane roles to runtime
-identities; Blob is job artifact/object storage, while the single-writer Master
-SQLite state uses Azure Disk because it requires a POSIX ReadWriteOnce volume.
+identities; Blob is job artifact/object storage, while all Master state and the Agent
+execution journal live in PostgreSQL (the `artio-orchestra-master-postgres` and
+`artio-orchestra-agent-journal` Secrets).
 
 Install with the shared charts after applying the Key Vault resources:
 

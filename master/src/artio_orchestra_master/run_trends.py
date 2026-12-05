@@ -144,7 +144,12 @@ class SQLiteRunTrendStore:
                 job_id=row["job_id"],
                 status=row["status"],
                 run_count=row["run_count"],
-                average_duration_ms=row["average_duration_ms"],
+                # PostgreSQL averages an integer column to NUMERIC (a Decimal).
+                average_duration_ms=(
+                    float(row["average_duration_ms"])
+                    if row["average_duration_ms"] is not None
+                    else None
+                ),
             )
             for row in rows
         ]

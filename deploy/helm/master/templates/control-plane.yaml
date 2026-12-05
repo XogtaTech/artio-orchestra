@@ -1,20 +1,3 @@
-{{- if and (ne .Values.master.storageBackend "postgres") (not .Values.master.state.existingClaim) }}
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: {{ include "artio-orchestra-master.name" . }}-state
-  labels:
-    {{- include "artio-orchestra-master.labels" . | nindent 4 }}
-spec:
-  accessModes: ["ReadWriteOnce"]
-  {{- if .Values.master.state.storageClassName }}
-  storageClassName: {{ .Values.master.state.storageClassName | quote }}
-  {{- end }}
-  resources:
-    requests:
-      storage: {{ .Values.master.state.size }}
----
-{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -25,13 +8,9 @@ metadata:
 spec:
   replicas: {{ .Values.master.replicas }}
   strategy:
-    {{- if .Values.master.updateStrategy }}
-    type: {{ .Values.master.updateStrategy }}
-    {{- else if eq .Values.master.storageBackend "postgres" }}
-    type: RollingUpdate
-    {{- else }}
-    type: Recreate
-    {{- end }}
+    # State is in PostgreSQL, so a second replica can come up beside the
+    # first; a cluster with no room for two masters sets Recreate.
+    type: {{ .Values.master.updateStrategy | default "RollingUpdate" }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ include "artio-orchestra-master.name" . }}
@@ -67,17 +46,11 @@ spec:
             - name: http
               containerPort: {{ .Values.master.api.port }}
           env:
-            - name: ARTIO_ORCHESTRA_REGISTRY_DATABASE
-              value: /var/lib/artio-orchestra/master.db
-            - name: ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND
-              value: {{ .Values.master.storageBackend | quote }}
-            {{- if .Values.master.registry.postgres.enabled }}
-            - name: ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN
+            - name: ARTIO_ORCHESTRA_POSTGRES_DSN
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.master.registry.postgres.secretName }}
-                  key: {{ .Values.master.registry.postgres.secretKey }}
-            {{- end }}
+                  name: {{ .Values.master.postgres.secretName }}
+                  key: {{ .Values.master.postgres.secretKey }}
             - name: ARTIO_ORCHESTRA_HEARTBEAT_STALE_SECONDS
               value: {{ .Values.master.api.heartbeatStaleSeconds | quote }}
             - name: ARTIO_ORCHESTRA_AUTH_MODE
@@ -129,8 +102,6 @@ spec:
               drop: ["ALL"]
             readOnlyRootFilesystem: true
           volumeMounts:
-            - name: state
-              mountPath: /var/lib/artio-orchestra
             - name: tmp
               mountPath: /tmp
         - name: scheduler
@@ -142,17 +113,11 @@ spec:
               value: {{ .Values.master.tenantId | quote }}
             - name: ARTIO_ORCHESTRA_REPOSITORY_ROOT
               value: /app
-            - name: ARTIO_ORCHESTRA_STATE_DATABASE
-              value: /var/lib/artio-orchestra/master.db
-            - name: ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND
-              value: {{ .Values.master.storageBackend | quote }}
-            {{- if .Values.master.registry.postgres.enabled }}
-            - name: ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN
+            - name: ARTIO_ORCHESTRA_POSTGRES_DSN
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.master.registry.postgres.secretName }}
-                  key: {{ .Values.master.registry.postgres.secretKey }}
-            {{- end }}
+                  name: {{ .Values.master.postgres.secretName }}
+                  key: {{ .Values.master.postgres.secretKey }}
             - name: ARTIO_ORCHESTRA_SCHEDULER_POLL_SECONDS
               value: {{ .Values.master.scheduler.pollSeconds | quote }}
             - name: ARTIO_ORCHESTRA_SCHEDULER_LEADER_LEASE_SECONDS
@@ -208,8 +173,6 @@ spec:
               drop: ["ALL"]
             readOnlyRootFilesystem: true
           volumeMounts:
-            - name: state
-              mountPath: /var/lib/artio-orchestra
             {{- if eq .Values.transport "kafka" }}
             - name: kafka-tls
               mountPath: /var/run/artio-orchestra/kafka
@@ -222,17 +185,11 @@ spec:
           imagePullPolicy: {{ .Values.master.image.pullPolicy }}
           args: ["python", "-m", "artio_orchestra_master", "notification-delivery"]
           env:
-            - name: ARTIO_ORCHESTRA_STATE_DATABASE
-              value: /var/lib/artio-orchestra/master.db
-            - name: ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND
-              value: {{ .Values.master.storageBackend | quote }}
-            {{- if .Values.master.registry.postgres.enabled }}
-            - name: ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN
+            - name: ARTIO_ORCHESTRA_POSTGRES_DSN
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.master.registry.postgres.secretName }}
-                  key: {{ .Values.master.registry.postgres.secretKey }}
-            {{- end }}
+                  name: {{ .Values.master.postgres.secretName }}
+                  key: {{ .Values.master.postgres.secretKey }}
             - name: ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS
               valueFrom:
                 secretKeyRef:
@@ -266,53 +223,9 @@ spec:
               drop: ["ALL"]
             readOnlyRootFilesystem: true
           volumeMounts:
-            - name: state
-              mountPath: /var/lib/artio-orchestra
             - name: tmp
               mountPath: /tmp
-        {{- if and .Values.master.backup.enabled (ne .Values.master.storageBackend "postgres") }}
-        - name: state-backup
-          image: "{{ .Values.master.image.repository }}:{{ .Values.master.image.tag }}"
-          imagePullPolicy: {{ .Values.master.image.pullPolicy }}
-          command: ["sh", "-c"]
-          args:
-            - >-
-              while true; do
-                python -m artio_orchestra_master.recovery backup
-                --database /var/lib/artio-orchestra/master.db
-                --directory /var/lib/artio-orchestra-backups
-                --retention-days {{ .Values.master.backup.retentionDays }};
-                sleep {{ .Values.master.backup.intervalSeconds }};
-              done
-          resources:
-            requests:
-              cpu: 25m
-              memory: 64Mi
-            limits:
-              cpu: 250m
-              memory: 256Mi
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-            readOnlyRootFilesystem: true
-          volumeMounts:
-            - name: state
-              mountPath: /var/lib/artio-orchestra
-              readOnly: true
-            - name: backups
-              mountPath: /var/lib/artio-orchestra-backups
-            - name: tmp
-              mountPath: /tmp
-        {{- end }}
       volumes:
-        - name: state
-          {{- if eq .Values.master.storageBackend "postgres" }}
-          emptyDir: {}
-          {{- else }}
-          persistentVolumeClaim:
-            claimName: {{ default (printf "%s-state" (include "artio-orchestra-master.name" .)) .Values.master.state.existingClaim }}
-          {{- end }}
         {{- if eq .Values.transport "kafka" }}
         - name: kafka-tls
           secret:
@@ -320,11 +233,6 @@ spec:
         {{- end }}
         - name: tmp
           emptyDir: {}
-        {{- if and .Values.master.backup.enabled (ne .Values.master.storageBackend "postgres") }}
-        - name: backups
-          persistentVolumeClaim:
-            claimName: {{ default (printf "%s-backups" (include "artio-orchestra-master.name" .)) .Values.master.backup.existingClaim }}
-        {{- end }}
 ---
 apiVersion: v1
 kind: Service

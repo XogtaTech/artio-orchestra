@@ -6,10 +6,11 @@ master:
       azure.workload.identity/client-id: REPLACE_MASTER_MANAGED_IDENTITY_CLIENT_ID
   podLabels:
     azure.workload.identity/use: "true"
-  state:
-    existingClaim: ""
-    storageClassName: managed-csi-premium
-    size: 20Gi
+  # All Master state is in PostgreSQL; the DSN comes from the
+  # artio-orchestra-master-postgres Secret (see the ExternalSecret beside this).
+  postgres:
+    secretName: artio-orchestra-master-postgres
+    secretKey: dsn
   image:
     repository: REPLACE_ACR_NAME.azurecr.io/artio-orchestra-master
     tag: "0.1.0"

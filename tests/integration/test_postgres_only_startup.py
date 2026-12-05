@@ -1,0 +1,144 @@
+"""Orchestra's processes start only against PostgreSQL.
+
+Without a DSN the Agent and the Master refuse to start, naming the variable
+to set, rather than falling back to a local SQLite file. With one, the Agent
+builds its journal, retry history and result stores in that database.
+"""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import psycopg
+import pytest
+
+from artio_orchestra_agent.app import AgentApplication, AgentSettings, _result_store_for
+from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
+from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
+
+
+DSN = os.environ.get("ARTIO_ORCHESTRA_TEST_POSTGRES_DSN")
+pytestmark = pytest.mark.skipif(not DSN, reason="ARTIO_ORCHESTRA_TEST_POSTGRES_DSN is not configured")
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+STORAGE_VARIABLES = (
+    "ARTIO_ORCHESTRA_POSTGRES_DSN",
+    "ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN",
+    "ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND",
+    "ARTIO_ORCHESTRA_JOURNAL_DATABASE",
+    "ARTIO_ORCHESTRA_BUS_DATABASE",
+    "ARTIO_ORCHESTRA_STATE_DATABASE",
+    "ARTIO_ORCHESTRA_REGISTRY_DATABASE",
+    "ARTIO_ORCHESTRA_TREND_DATABASE",
+)
+KAFKA = {
+    "ARTIO_ORCHESTRA_KAFKA_BOOTSTRAP_SERVERS": "kafka.artio-orchestra.internal:9094",
+    "ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME": "finance-agent-a",
+    "ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD": "mounted-secret",
+    "ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION": "/var/run/artio-orchestra/kafka/ca.crt",
+    "ARTIO_ORCHESTRA_KAFKA_SSL_CERTIFICATE_LOCATION": "/var/run/artio-orchestra/kafka/tls.crt",
+    "ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION": "/var/run/artio-orchestra/kafka/tls.key",
+}
+AGENT = {
+    "ARTIO_ORCHESTRA_AGENT_ID": "finance-agent-a",
+    "ARTIO_ORCHESTRA_TENANT_ID": "xogta",
+    "ARTIO_ORCHESTRA_PROJECT_ID": "finance",
+    "ARTIO_ORCHESTRA_CHILD_AIRFLOW_REF": "finance-child",
+    "ARTIO_ORCHESTRA_REPOSITORY_ROOT": str(REPOSITORY_ROOT),
+    **KAFKA,
+}
+
+
+def start(module: str, *arguments: str, **values: str) -> subprocess.CompletedProcess:
+    environment = {
+        key: value for key, value in os.environ.items() if key not in STORAGE_VARIABLES
+    }
+    environment.update(values)
+    return subprocess.run(
+        [sys.executable, "-m", module, *arguments],
+        env=environment,
+        cwd=REPOSITORY_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def test_agent_refuses_to_start_without_a_journal_database() -> None:
+    result = start("artio_orchestra_agent", **AGENT)
+
+    assert result.returncode != 0
+    assert "ARTIO_ORCHESTRA_JOURNAL_DATABASE is required" in result.stderr
+
+
+def test_agent_refuses_a_sqlite_state_file() -> None:
+    result = start(
+        "artio_orchestra_agent",
+        **AGENT,
+        ARTIO_ORCHESTRA_JOURNAL_DATABASE=DSN,
+        ARTIO_ORCHESTRA_STATE_DATABASE="/var/lib/artio-orchestra/agent.db",
+    )
+
+    assert result.returncode != 0
+    assert "ARTIO_ORCHESTRA_STATE_DATABASE no longer configures anything" in result.stderr
+
+
+def test_master_scheduler_refuses_to_start_without_a_postgres_dsn() -> None:
+    result = start(
+        "artio_orchestra_master",
+        "scheduler",
+        ARTIO_ORCHESTRA_TENANT_ID="xogta",
+        ARTIO_ORCHESTRA_REPOSITORY_ROOT=str(REPOSITORY_ROOT),
+        **KAFKA,
+    )
+
+    assert result.returncode != 0
+    assert "ARTIO_ORCHESTRA_POSTGRES_DSN is required" in result.stderr
+
+
+def test_master_api_refuses_to_start_without_a_postgres_dsn() -> None:
+    result = start(
+        "uvicorn",
+        "artio_orchestra_master.api:app",
+        "--port",
+        "0",
+        ARTIO_ORCHESTRA_JSON_LOGGING="false",
+    )
+
+    assert result.returncode != 0
+    assert "ARTIO_ORCHESTRA_POSTGRES_DSN is required" in result.stderr
+
+
+def test_agent_with_a_journal_database_keeps_its_state_in_postgres(tmp_path) -> None:
+    with psycopg.connect(DSN, autocommit=True) as connection:
+        for table in ("agent_consumer_retries", "agent_managed_results", "agent_executions"):
+            connection.execute("DROP TABLE IF EXISTS {}".format(table))
+
+    class Bus:
+        def close(self):
+            pass
+
+    settings = AgentSettings.from_environment({
+        **AGENT,
+        "ARTIO_ORCHESTRA_JOURNAL_DATABASE": DSN,
+    })
+    application = AgentApplication(settings, bus=Bus(), ready_file=tmp_path / "ready")
+    try:
+        assert isinstance(application._execution_store, PostgresExecutionStore)
+    finally:
+        application.close()
+    # Managed runtimes need a provider SDK to start; their result store is
+    # built the same way and checked on its own.
+    results = _result_store_for(settings)
+    assert isinstance(results, PostgresManagedResultStore)
+    results.close()
+
+    with psycopg.connect(DSN) as connection:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT tablename FROM pg_tables WHERE schemaname = current_schema()"
+            )
+        }
+    assert {"agent_executions", "agent_consumer_retries", "agent_managed_results"} <= tables

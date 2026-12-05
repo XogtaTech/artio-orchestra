@@ -61,6 +61,7 @@
         "podLabels",
         "image",
         "replicas",
+        "journal",
         "state",
         "managedRuntimes",
         "logs"
@@ -192,6 +193,22 @@
             "path": {
               "type": "string",
               "pattern": "^/"
+            }
+          }
+        },
+        "journal": {
+          "type": "object",
+          "required": [
+            "secretName",
+            "secretKey"
+          ],
+          "properties": {
+            "secretName": {
+              "$ref": "#/definitions/id"
+            },
+            "secretKey": {
+              "type": "string",
+              "minLength": 1
             }
           }
         },

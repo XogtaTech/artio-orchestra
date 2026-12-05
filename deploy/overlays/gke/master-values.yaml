@@ -5,10 +5,11 @@ master:
     annotations:
       iam.gke.io/gcp-service-account: REPLACE_MASTER_GSA@REPLACE_GCP_PROJECT_ID.iam.gserviceaccount.com
   podLabels: {}
-  state:
-    existingClaim: ""
-    storageClassName: premium-rwo
-    size: 20Gi
+  # All Master state is in PostgreSQL; the DSN comes from the
+  # artio-orchestra-master-postgres Secret (see the ExternalSecret beside this).
+  postgres:
+    secretName: artio-orchestra-master-postgres
+    secretKey: dsn
   image:
     repository: REPLACE_GCP_REGION-docker.pkg.dev/REPLACE_GCP_PROJECT_ID/REPLACE_ARTIFACT_REPOSITORY/artio-orchestra-master
     tag: "0.1.0"

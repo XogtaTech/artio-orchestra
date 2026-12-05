@@ -39,9 +39,8 @@ def test_outcome_consumer_is_executable_hardened_and_secret_backed() -> None:
     assert 'drop: ["ALL"]' in deployment
     assert "readOnlyRootFilesystem: true" in deployment
     assert "mountPath: /var/run/artio-orchestra/kafka" in deployment
-    assert "ARTIO_ORCHESTRA_STATE_DATABASE" in deployment
-    assert "ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN" in deployment
-    assert "mountPath: /var/lib/artio-orchestra" in deployment
+    assert "ARTIO_ORCHESTRA_POSTGRES_DSN" in deployment
+    assert "ARTIO_ORCHESTRA_STATE_DATABASE" not in deployment
     assert "secretRef:" in deployment
     for forbidden in ("sasl.password", "private-key", "password:"):
         assert forbidden not in deployment.lower()
@@ -54,10 +53,6 @@ def test_values_schema_constrains_master_identity() -> None:
     assert "tenantId" in schema["properties"]["master"]["required"]
     master = schema["properties"]["master"]
     assert master["properties"]["replicas"]["minimum"] == 1
-    assert any(
-        rule.get("then", {}).get("properties", {}).get("replicas", {}).get("const") == 1
-        for rule in master["allOf"]
-    )
     assert schema["properties"]["master"]["properties"]["serviceAccount"]["properties"][
         "annotations"
     ]["additionalProperties"]["type"] == "string"
@@ -83,45 +78,51 @@ def test_master_pods_support_annotated_workload_identity_service_account() -> No
     assert "serviceAccountName:" in outcome
 
 
-def test_control_pod_runs_api_and_scheduler_on_shared_state() -> None:
+def test_control_pod_runs_api_and_scheduler_without_a_state_volume() -> None:
     deployment = read("templates/control-plane.yaml")
 
-    assert "kind: PersistentVolumeClaim" in deployment
-    assert 'accessModes: ["ReadWriteOnce"]' in deployment
-    assert "type: Recreate" in deployment
+    # All state is in PostgreSQL: no volume to own, so the pod rolls.
+    assert "kind: PersistentVolumeClaim" not in deployment
+    assert "/var/lib/artio-orchestra" not in deployment
+    assert 'default "RollingUpdate"' in deployment
     assert "artio_orchestra_master.api:app" in deployment
     assert 'args: ["python", "-m", "artio_orchestra_master", "scheduler"]' in deployment
-    assert "ARTIO_ORCHESTRA_REGISTRY_DATABASE" in deployment
-    assert "ARTIO_ORCHESTRA_STATE_DATABASE" in deployment
+    for retired in (
+        "ARTIO_ORCHESTRA_REGISTRY_DATABASE",
+        "ARTIO_ORCHESTRA_STATE_DATABASE",
+        "ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND",
+        "artio_orchestra_master.recovery",
+    ):
+        assert retired not in deployment
     assert "ARTIO_ORCHESTRA_SCHEDULER_MAX_CATCHUP_DISPATCHES" in deployment
     assert "ARTIO_ORCHESTRA_SCHEDULER_MAX_CATCHUP_MINUTES" in deployment
     assert "ARTIO_ORCHESTRA_SCHEDULER_LEADER_LEASE_SECONDS" in deployment
     assert "ARTIO_ORCHESTRA_SCHEDULER_LEADER_ID" in deployment
     assert "fieldPath: metadata.name" in deployment
-    assert "mountPath: /var/lib/artio-orchestra" in deployment
     assert "automountServiceAccountToken: false" in deployment
-    assert deployment.count("readOnlyRootFilesystem: true") == 4
-    assert deployment.count('drop: ["ALL"]') == 4
+    assert deployment.count("readOnlyRootFilesystem: true") == 3
+    assert deployment.count('drop: ["ALL"]') == 3
     assert "kind: Service" in deployment
 
 
-def test_master_registry_can_use_secret_backed_postgres() -> None:
+def test_every_master_process_reads_the_secret_backed_postgres_dsn() -> None:
     values = read("values.yaml")
     deployment = read("templates/control-plane.yaml")
     outcome = read("templates/outcome-consumer.yaml")
     schema = json.loads(read("values.schema.json"))
 
-    assert "registry:\n    postgres:" in values
-    assert "ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN" in deployment
-    assert deployment.count("ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND") == 3
-    assert "ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND" in outcome
-    assert "master.registry.postgres.secretName" in deployment
-    assert "registry" in schema["properties"]["master"]["required"]
-    assert schema["properties"]["master"]["properties"]["registry"]["properties"]["postgres"]["properties"]["enabled"]["type"] == "boolean"
-    assert schema["properties"]["master"]["properties"]["storageBackend"]["enum"] == ["sqlite", "split", "postgres"]
-    assert schema["properties"]["master"]["properties"]["replicas"]["minimum"] == 1
-    assert 'eq .Values.master.storageBackend "postgres"' in deployment
-    assert "type: RollingUpdate" in deployment
+    assert "  postgres:\n    secretName: artio-orchestra-master-postgres\n    secretKey: dsn" in values
+    # api, scheduler and notification-delivery in the control pod.
+    assert deployment.count("- name: ARTIO_ORCHESTRA_POSTGRES_DSN") == 3
+    assert deployment.count(".Values.master.postgres.secretName") == 3
+    assert outcome.count("- name: ARTIO_ORCHESTRA_POSTGRES_DSN") == 1
+    master = schema["properties"]["master"]
+    assert "postgres" in master["required"]
+    assert master["properties"]["postgres"]["required"] == ["secretName", "secretKey"]
+    for retired in ("storageBackend", "registry", "state", "backup"):
+        assert retired not in master["properties"]
+        assert retired not in master["required"]
+    assert not (CHART_ROOT / "templates/backup-storage.yaml").exists()
 
 
 def test_master_api_defaults_to_rotating_jwks_authentication() -> None:
@@ -157,23 +158,6 @@ def test_master_containers_have_dependency_aware_health_probes() -> None:
     ]["exclusiveMinimum"] == 0
 
 
-def test_master_automates_verified_state_backups() -> None:
-    values = read("values.yaml")
-    deployment = read("templates/control-plane.yaml")
-    storage = read("templates/backup-storage.yaml")
-    schema = json.loads(read("values.schema.json"))
-
-    assert "backup:\n    enabled: true" in values
-    assert "name: state-backup" in deployment
-    assert "python -m artio_orchestra_master.recovery backup" in deployment
-    assert "--retention-days" in deployment
-    assert "name: backups" in deployment
-    assert "kind: PersistentVolumeClaim" in storage
-    backup = schema["properties"]["master"]["properties"]["backup"]
-    assert backup["properties"]["intervalSeconds"]["minimum"] == 60
-    assert backup["properties"]["retentionDays"]["minimum"] == 1
-
-
 def test_master_network_policy_denies_ingress_and_requires_explicit_egress() -> None:
     policy = read("templates/network-policy.yaml")
     values = read("values.yaml")
@@ -201,6 +185,6 @@ def test_control_pod_delivers_notifications_from_secret_backed_channels() -> Non
     assert "ARTIO_ORCHESTRA_NOTIFICATION_RETRY_SECONDS" in deployment
     assert "ARTIO_ORCHESTRA_NOTIFICATION_LEASE_SECONDS" in deployment
     assert "ARTIO_ORCHESTRA_NOTIFICATION_BATCH_SIZE" in deployment
-    assert deployment.count("mountPath: /var/lib/artio-orchestra\n") == 4
+    assert "mountPath: /var/lib/artio-orchestra" not in deployment
     assert "notifications" in schema["properties"]["master"]["required"]
     assert schema["properties"]["master"]["properties"]["notifications"]["properties"]["batchSize"]["minimum"] == 1

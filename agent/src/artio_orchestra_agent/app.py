@@ -16,8 +16,8 @@ from artio_orchestra_kafka import (
     ConsumerRetrySettings,
     KafkaBus,
     KafkaClientConfig,
-    SQLiteConsumerRetryStore,
 )
+from artio_orchestra_kafka.postgres_retry import PostgresConsumerRetryStore
 
 from artio_orchestra_agent.consumer import WorkConsumer
 from artio_orchestra_agent.cancellation import CancellationConsumer
@@ -25,7 +25,8 @@ from artio_orchestra_agent.drivers import (
     DriverRegistry,
     InterruptibleLocalCommandDriver,
 )
-from artio_orchestra_agent.execution_store import SQLiteExecutionStore
+from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
+from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
 from artio_orchestra_agent.heartbeat import ChildHeartbeatReporter
 from artio_orchestra_agent.reporter import OutcomeReporter
 from artio_orchestra_agent.governance import GovernanceEvidenceCollector
@@ -45,49 +46,22 @@ def _bus_for(settings: AgentSettings):
     return KafkaBus.from_config(settings.kafka)
 
 
-def _shared_database(settings: AgentSettings) -> Optional[str]:
-    """The shared per-agent database DSN in postgres transport mode."""
-    return settings.journal_database or (
-        settings.bus_database if settings.transport == "postgres" else None
-    )
-
-
 def _execution_store_for(settings: AgentSettings):
-    """Build the execution journal backend.
+    """The execution journal, shared by every replica of the agent.
 
-    Postgres transport implies a shared journal: every replica of the agent
-    observes the same run identity and remote handles, so replicas can
-    compete for work and fail over for each other. SQLite keeps the
-    single-replica local contract.
+    Every replica observes the same run identity and remote handles, so
+    replicas can compete for work and fail over for each other.
     """
-    dsn = _shared_database(settings)
-    if dsn:
-        from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
-
-        return PostgresExecutionStore(dsn)
-    return SQLiteExecutionStore(settings.state_database)
+    return PostgresExecutionStore(settings.journal_database)
 
 
 def _retry_store_for(settings: AgentSettings):
-    """Shared retry history in postgres mode; replica-local SQLite otherwise."""
-    dsn = _shared_database(settings)
-    if dsn:
-        from artio_orchestra_kafka.postgres_retry import PostgresConsumerRetryStore
-
-        return PostgresConsumerRetryStore(dsn)
-    return SQLiteConsumerRetryStore(settings.state_database)
+    return PostgresConsumerRetryStore(settings.journal_database)
 
 
 def _result_store_for(settings: AgentSettings):
-    """Shared synchronous-invocation results in postgres mode."""
-    dsn = _shared_database(settings)
-    if dsn:
-        from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
-
-        return PostgresManagedResultStore(dsn)
-    from artio_orchestra_agent.managed_results import SQLiteManagedResultStore
-
-    return SQLiteManagedResultStore(settings.state_database)
+    """Synchronous-invocation results, shared like the journal."""
+    return PostgresManagedResultStore(settings.journal_database)
 
 
 @dataclass(frozen=True)
@@ -99,14 +73,15 @@ class AgentSettings:
     repository_root: Path
     kafka: Optional[KafkaClientConfig]
     heartbeat_seconds: float = 30.0
+    # The PostgreSQL DSN that holds the execution journal, retry history and
+    # managed-runtime results. AgentSettings.from_environment always sets it.
+    journal_database: str = ""
     transport: str = "kafka"
     bus_database: Optional[str] = None
-    journal_database: Optional[str] = None
     airflow_version: str = "3.2.2"
     executor: str = "KubernetesExecutor"
     triggerer_enabled: bool = True
     generic_dag_version: str = "1.0.0"
-    state_database: Path = Path("/var/lib/artio-orchestra/agent.db")
     consumer_retry: ConsumerRetrySettings = ConsumerRetrySettings()
     retention_days: int = 30
     retention_purge_interval_seconds: float = 3600.0
@@ -147,6 +122,23 @@ class AgentSettings:
                 ssl_key_location=required("ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION"),
                 client_id=agent_id,
             )
+        if values.get("ARTIO_ORCHESTRA_STATE_DATABASE", "").strip():
+            raise ValueError(
+                "ARTIO_ORCHESTRA_STATE_DATABASE no longer configures anything: the "
+                "Agent keeps its state only in PostgreSQL. Remove it and set "
+                "ARTIO_ORCHESTRA_JOURNAL_DATABASE"
+            )
+        # On the postgres transport the bus database also serves as the
+        # journal unless a separate one is named; on Kafka there is no
+        # database at all without one, and the Agent refuses to start.
+        journal_database = (
+            values.get("ARTIO_ORCHESTRA_JOURNAL_DATABASE", "").strip() or bus_database or ""
+        )
+        if not journal_database:
+            raise ValueError(
+                "ARTIO_ORCHESTRA_JOURNAL_DATABASE is required: the Agent keeps its "
+                "execution journal in PostgreSQL"
+            )
         retention_days = int(values.get("ARTIO_ORCHESTRA_RETENTION_DAYS", "30"))
         retention_interval = float(values.get("ARTIO_ORCHESTRA_RETENTION_PURGE_INTERVAL_SECONDS", "3600"))
         retention_batch_size = int(values.get("ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE", "1000"))
@@ -170,16 +162,11 @@ class AgentSettings:
             heartbeat_seconds=heartbeat_seconds,
             transport=transport,
             bus_database=bus_database,
-            journal_database=(
-                values["ARTIO_ORCHESTRA_JOURNAL_DATABASE"].strip()
-                if values.get("ARTIO_ORCHESTRA_JOURNAL_DATABASE", "").strip()
-                else None
-            ),
+            journal_database=journal_database,
             airflow_version=values.get("ARTIO_ORCHESTRA_AIRFLOW_VERSION", "3.2.2").strip() or "3.2.2",
             executor=values.get("ARTIO_ORCHESTRA_AIRFLOW_EXECUTOR", "KubernetesExecutor").strip() or "KubernetesExecutor",
             triggerer_enabled=raw_triggerer == "true",
             generic_dag_version=values.get("ARTIO_ORCHESTRA_GENERIC_DAG_VERSION", "1.0.0").strip() or "1.0.0",
-            state_database=Path(values.get("ARTIO_ORCHESTRA_STATE_DATABASE", "/var/lib/artio-orchestra/agent.db")),
             consumer_retry=ConsumerRetrySettings(
                 max_attempts=int(values.get("ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_ATTEMPTS", "5")),
                 base_backoff_seconds=float(values.get("ARTIO_ORCHESTRA_CONSUMER_RETRY_BASE_SECONDS", "2")),
@@ -215,7 +202,7 @@ class AgentApplication:
         heartbeat_reporter: Optional[Any] = None,
         monotonic_clock: Optional[Any] = None,
         credential_sessions: Optional[RuntimeCredentialSessionFactory] = None,
-        execution_store: Optional[SQLiteExecutionStore] = None,
+        execution_store: Optional[PostgresExecutionStore] = None,
         cancellation_consumer: Optional[Any] = None,
         governance_uri_publisher: Optional[Any] = None,
         governance_signer: Optional[Any] = None,

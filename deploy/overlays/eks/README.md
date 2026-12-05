@@ -21,9 +21,10 @@ Associate an IAM OIDC provider with the EKS cluster and create trust policies fo
 the exact namespace/name subjects of the Master, Agent, runtime, and External
 Secrets service accounts. Grant ECR pull permissions to the worker-node role or
 EKS pod identity used by kubelet. Grant S3 data-plane permissions only to runtime
-roles; S3 is job artifact/object storage, while the single-writer Master SQLite
-state uses EBS because it requires a POSIX ReadWriteOnce volume. Install the EBS
-CSI driver and a `gp3` StorageClass before deploying.
+roles; S3 is job artifact/object storage, while all Master state and the Agent
+execution journal live in PostgreSQL (the `artio-orchestra-master-postgres` and
+`artio-orchestra-agent-journal` Secrets). Install the EBS CSI driver and a
+`gp3` StorageClass before deploying.
 
 Install with the shared charts after applying the Secrets Manager resources:
 

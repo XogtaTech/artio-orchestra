@@ -109,6 +109,10 @@ def test_postgres_migration_catalog_covers_process_owned_components() -> None:
         "retention-metrics",
         "scheduler-leader",
         "consumer-retries",
+        "run-trends",
+        "reports",
+        "workload-meter",
+        "evidence-archive",
     }
 
     assert expected == set(COMPONENT_SCHEMAS)

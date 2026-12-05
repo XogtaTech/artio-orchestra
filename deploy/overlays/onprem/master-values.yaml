@@ -4,10 +4,11 @@ master:
     name: artio-orchestra-master
     annotations: {}
   podLabels: {}
-  state:
-    existingClaim: ""
-    storageClassName: REPLACE_RWO_STORAGE_CLASS
-    size: 20Gi
+  # All Master state is in PostgreSQL; the DSN comes from the
+  # artio-orchestra-master-postgres Secret (see the ExternalSecret beside this).
+  postgres:
+    secretName: artio-orchestra-master-postgres
+    secretKey: dsn
   image:
     repository: REPLACE_PRIVATE_REGISTRY/artio-orchestra-master
     tag: "0.1.0"

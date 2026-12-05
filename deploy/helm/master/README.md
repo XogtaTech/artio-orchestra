@@ -13,18 +13,13 @@ token, non-root execution, dropped capabilities, a read-only root filesystem,
 and Kafka mTLS/SCRAM material from a referenced Secret.
 
 The Master API, scheduler, and notification-delivery worker run as separate
-containers in one hardened control pod. `master.storageBackend=sqlite` is the
-reference mode and shares a ReadWriteOnce state volume. `split` moves only the
-registry to the secret-backed PostgreSQL DSN. `postgres` moves every durable
-Master store and consumer retry record to PostgreSQL, uses ephemeral pod
-scratch, permits multiple rolling control replicas, and relies on the durable
-leader lease plus dispatch claims for fencing. Set `master.state.existingClaim`
-for SQLite/split state or `master.registry.postgres.*` for PostgreSQL.
-
-In SQLite/split modes, an optional hardened sidecar performs online, checksummed
-backups to a dedicated PVC. Configure `master.backup` retention, interval,
-storage class, or existing claim. PostgreSQL mode uses the PostgreSQL chart or
-managed-service backup policy instead.
+containers in one hardened control pod. Every durable Master store and consumer
+retry record lives in PostgreSQL: `master.postgres.secretName` and `secretKey`
+name the Secret entry holding the DSN, which every Master process reads as
+`ARTIO_ORCHESTRA_POSTGRES_DSN`. The pods keep no state volume, so control
+replicas roll and may run more than one, fenced by the durable leader lease
+plus dispatch claims. Backups follow the PostgreSQL chart or managed-service
+backup policy.
 
 Set `master.notifications.secretName` and `secretKey` to a Secret entry containing
 the `ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS` JSON channel-to-URL object. The value is exposed
@@ -38,9 +33,8 @@ notifications on that channel, and without a route they queue undelivered:
 {"sla": "https://hooks.example.test/artio-orchestra-sla", "ops": "https://hooks.example.test/artio-orchestra-ops"}
 ```
 
-The Kafka Secret contract matches the Agent chart. The values schema rejects
-multiple replicas with SQLite/split storage and rejects PostgreSQL storage
-without the secret-backed DSN enabled.
+The Kafka Secret contract matches the Agent chart. The values schema requires
+the PostgreSQL Secret reference.
 
 The API joins routed Child references with the latest Kafka heartbeat projection
 at `GET /projects/{project_id}/child-airflows/health`. Configure the authoritative

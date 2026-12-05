@@ -10,6 +10,8 @@
     "artio-orchestra-agent-kafka": {"mode": "extract"},
     "artio-orchestra-notification-webhooks": {"keys": ["webhooks.json"]},
     "artio-orchestra-master-airflow-metadata": {"keys": ["connection"]},
-    "artio-orchestra-agent-airflow-metadata": {"keys": ["connection"]}
+    "artio-orchestra-agent-airflow-metadata": {"keys": ["connection"]},
+    "artio-orchestra-master-postgres": {"keys": ["dsn"]},
+    "artio-orchestra-agent-journal": {"keys": ["dsn"]}
   }
 }

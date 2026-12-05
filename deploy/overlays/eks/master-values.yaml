@@ -5,10 +5,11 @@ master:
     annotations:
       eks.amazonaws.com/role-arn: arn:aws:iam::REPLACE_AWS_ACCOUNT_ID:role/REPLACE_MASTER_IRSA_ROLE
   podLabels: {}
-  state:
-    existingClaim: ""
-    storageClassName: gp3
-    size: 20Gi
+  # All Master state is in PostgreSQL; the DSN comes from the
+  # artio-orchestra-master-postgres Secret (see the ExternalSecret beside this).
+  postgres:
+    secretName: artio-orchestra-master-postgres
+    secretKey: dsn
   image:
     repository: REPLACE_AWS_ACCOUNT_ID.dkr.ecr.REPLACE_AWS_REGION.amazonaws.com/artio-orchestra-master
     tag: "0.1.0"

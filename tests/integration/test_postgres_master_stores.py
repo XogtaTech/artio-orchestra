@@ -1,6 +1,5 @@
 import os
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import psycopg
 import pytest
@@ -13,16 +12,20 @@ from artio_orchestra_master.postgres_stores import (
     PostgresCalendarStore,
     PostgresConsumerRetryStore,
     PostgresDatasetRegistry,
+    PostgresEvidenceArchiveLedger,
     PostgresEvidenceStore,
     PostgresDispatchLedger,
     PostgresDispatchOutbox,
     PostgresHeartbeatStore,
     PostgresNotificationOutbox,
+    PostgresReportStore,
     PostgresRetentionMetrics,
     PostgresRunRequestStore,
+    PostgresRunTrendStore,
     PostgresScheduleStore,
     PostgresSchedulerLeaderLease,
     PostgresSchedulerStateStore,
+    PostgresWorkloadMeter,
 )
 from artio_orchestra_master.retention import RetentionReport
 from artio_orchestra_master.storage import MasterStorageConfiguration
@@ -49,13 +52,15 @@ def clean_master_tables() -> None:
         "governed_ocds_profiles", "governed_dataset_versions", "governed_datasets", "delegation_grants",
         "governance_openlineage_events", "governance_evidence_events", "governance_artifacts",
         "environment_agents", "target_environments",
+        "run_trend_events", "report_definitions", "workload_allowances", "metered_workloads",
+        "evidence_archives", "chain_head_anchors", "project_anchor_blocks",
     )
     with psycopg.connect(DSN) as connection:
         connection.execute("TRUNCATE {} CASCADE".format(", ".join(tables)))
 
 
 def test_postgres_factory_constructs_every_process_owned_store() -> None:
-    configuration = MasterStorageConfiguration("postgres", Path("unused.db"), DSN)
+    configuration = MasterStorageConfiguration(DSN)
     registry = configuration.registry()
     stores = (
         configuration.datasets(),
@@ -73,6 +78,10 @@ def test_postgres_factory_constructs_every_process_owned_store() -> None:
         configuration.retention_metrics(),
         configuration.scheduler_leader(),
         configuration.consumer_retries(),
+        configuration.run_trends(),
+        configuration.reports(),
+        configuration.workload_meter(),
+        configuration.evidence_archive(),
     )
 
     assert isinstance(stores[0], PostgresDatasetRegistry)
@@ -90,6 +99,10 @@ def test_postgres_factory_constructs_every_process_owned_store() -> None:
     assert isinstance(stores[12], PostgresRetentionMetrics)
     assert isinstance(stores[13], PostgresSchedulerLeaderLease)
     assert isinstance(stores[14], PostgresConsumerRetryStore)
+    assert isinstance(stores[15], PostgresRunTrendStore)
+    assert isinstance(stores[16], PostgresReportStore)
+    assert isinstance(stores[17], PostgresWorkloadMeter)
+    assert isinstance(stores[18], PostgresEvidenceArchiveLedger)
 
     for store in stores:
         store.close()

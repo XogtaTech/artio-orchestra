@@ -18,6 +18,7 @@ def environment():
         "ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION": "/var/run/artio-orchestra/kafka/ca.crt",
         "ARTIO_ORCHESTRA_KAFKA_SSL_CERTIFICATE_LOCATION": "/var/run/artio-orchestra/kafka/tls.crt",
         "ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION": "/var/run/artio-orchestra/kafka/tls.key",
+        "ARTIO_ORCHESTRA_JOURNAL_DATABASE": "postgresql://journal.internal/finance-agent",
     }
 
 
@@ -32,7 +33,7 @@ def test_agent_settings_require_complete_secure_environment() -> None:
     assert settings.executor == "KubernetesExecutor"
     assert settings.triggerer_enabled is True
     assert settings.generic_dag_version == "1.0.0"
-    assert settings.state_database == Path("/var/lib/artio-orchestra/agent.db")
+    assert settings.journal_database == "postgresql://journal.internal/finance-agent"
     assert settings.consumer_retry.max_attempts == 5
     assert settings.consumer_retry.base_backoff_seconds == 2
     assert settings.consumer_retry.max_backoff_seconds == 300
@@ -53,6 +54,18 @@ def test_agent_settings_require_complete_secure_environment() -> None:
 
     with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_AGENT_ID"):
         AgentSettings.from_environment({})
+
+    # The Agent keeps its journal only in PostgreSQL: on Kafka there is no
+    # database without the journal DSN, and it refuses to start.
+    invalid = environment()
+    del invalid["ARTIO_ORCHESTRA_JOURNAL_DATABASE"]
+    with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_JOURNAL_DATABASE is required"):
+        AgentSettings.from_environment(invalid)
+
+    invalid = environment()
+    invalid["ARTIO_ORCHESTRA_STATE_DATABASE"] = "/var/lib/artio-orchestra/agent.db"
+    with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_STATE_DATABASE"):
+        AgentSettings.from_environment(invalid)
 
     invalid = environment()
     invalid["ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_ATTEMPTS"] = "0"
@@ -185,10 +198,13 @@ def test_agent_postgres_transport_selects_database_bus(monkeypatch) -> None:
     values["ARTIO_ORCHESTRA_TRANSPORT"] = "postgres"
     values["ARTIO_ORCHESTRA_BUS_DATABASE"] = "postgresql://bus.internal/artio-orchestra"
     del values["ARTIO_ORCHESTRA_KAFKA_BOOTSTRAP_SERVERS"]
+    del values["ARTIO_ORCHESTRA_JOURNAL_DATABASE"]
     settings = AgentSettings.from_environment(values)
 
     assert settings.transport == "postgres"
     assert settings.bus_database == "postgresql://bus.internal/artio-orchestra"
+    # Without a journal of its own the Agent keeps it in the bus database.
+    assert settings.journal_database == "postgresql://bus.internal/artio-orchestra"
     assert settings.kafka is None
     assert isinstance(_bus_for(settings), PostgresBus)
     bus = _bus_for(settings)

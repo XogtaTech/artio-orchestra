@@ -1,6 +1,7 @@
 # Master control plane for the kind smoke.
 #
-# `storageBackend: postgres` exercises the production persistence mode (G1).
+# All Master state is in the smoke's PostgreSQL (master.postgres, the default
+# artio-orchestra-master-postgres Secret created by ci/smoke-kind.sh).
 # `auth.mode: header` is the explicit compatibility mode: the smoke asserts
 # orchestration, and standing up an OIDC issuer to mint JWKS-signed tokens is
 # out of scope for a disposable cluster. Airflow is disabled because the
@@ -8,14 +9,11 @@
 master:
   tenantId: xogta
   replicas: 1
-  storageBackend: postgres
   auth:
     mode: header
-  registry:
-    postgres:
-      enabled: true
-      secretName: artio-orchestra-master-registry
-      secretKey: dsn
+  postgres:
+    secretName: artio-orchestra-master-postgres
+    secretKey: dsn
   scheduler:
     pollSeconds: 5
     leaderLeaseSeconds: 30
@@ -23,8 +21,6 @@ master:
     secretName: artio-orchestra-notification-webhooks
     secretKey: webhooks.json
     pollSeconds: 5
-  backup:
-    enabled: false
   image:
     repository: artio-orchestra-master
     tag: smoke

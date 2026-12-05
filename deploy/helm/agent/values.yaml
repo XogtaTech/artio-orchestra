@@ -28,6 +28,14 @@ agent:
     tag: "0.1.0"
     pullPolicy: IfNotPresent
   replicas: 1
+  # On the kafka transport, the Secret holding the PostgreSQL DSN for the
+  # execution journal, retry history and managed-runtime results (passed as
+  # ARTIO_ORCHESTRA_JOURNAL_DATABASE). The postgres transport keeps them in
+  # the bus database and does not read this.
+  journal:
+    secretName: artio-orchestra-agent-journal
+    secretKey: dsn
+  # Volume for per-run job logs (agent.logs) on the kafka transport.
   state:
     existingClaim: ""
     storageClassName: ""

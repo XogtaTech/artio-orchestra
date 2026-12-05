@@ -13,7 +13,6 @@ from artio_orchestra_master import (
     EnvironmentRegistry,
     PostgresEnvironmentRegistry,
     TargetEnvironment,
-    transfer_sqlite_to_postgres,
 )
 from artio_orchestra_cli.dead_letters import kafka_bus_from_environment, process_dead_letters
 from artio_orchestra_cli.demo import seed as seed_hello_world_jobs
@@ -226,20 +225,6 @@ def _parser() -> argparse.ArgumentParser:
         )
         command.add_argument("--json", action="store_true", dest="as_json")
 
-    storage = commands.add_parser("storage", help="Manage Master storage")
-    storage_commands = storage.add_subparsers(dest="storage_command", required=True)
-    transfer = storage_commands.add_parser(
-        "transfer-sqlite", help="Transfer all Master tables from SQLite to PostgreSQL"
-    )
-    transfer.add_argument("--source", type=Path, required=True)
-    transfer.add_argument(
-        "--postgres-dsn-env",
-        default="ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN",
-        help="environment variable containing the destination PostgreSQL DSN",
-    )
-    transfer.add_argument("--allow-non-empty", action="store_true")
-    transfer.add_argument("--json", action="store_true", dest="as_json")
-
     demo = commands.add_parser("demo", help="Seed runnable hello-world jobs")
     demo_commands = demo.add_subparsers(dest="demo_command", required=True)
     seed_command = demo_commands.add_parser(
@@ -265,7 +250,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     try:
         postgres_dsn = (
             os.environ.get(parsed.postgres_dsn_env)
-            if parsed.command in {"environment", "storage"}
+            if parsed.command == "environment"
             else None
         )
         if parsed.command == "schema":
@@ -278,12 +263,6 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 parsed.consumer_group,
                 parsed.limit,
                 replay=parsed.dead_letter_command == "replay",
-            )
-        elif parsed.command == "storage":
-            report = transfer_sqlite_to_postgres(
-                parsed.source,
-                postgres_dsn or "",
-                allow_non_empty=parsed.allow_non_empty,
             )
         elif parsed.command == "demo":
             report = seed_hello_world_jobs(
@@ -332,13 +311,6 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                     **record
                 )
             )
-    elif parsed.command == "storage":
-        print(
-            "Transferred {rows_transferred} row(s) across {table_count} Master tables.".format(
-                rows_transferred=report["rows_transferred"],
-                table_count=len(report["tables"]),
-            )
-        )
     elif parsed.command == "demo":
         print("Seeded {} hello-world job(s) into project {}.".format(len(report), parsed.project_id))
         for record in report:

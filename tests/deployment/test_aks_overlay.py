@@ -20,7 +20,8 @@ def test_aks_values_use_acr_workload_identity_and_external_secrets() -> None:
         assert "metadataSecretName:" in values
         assert "metadataConnection: null" in values
         assert "secretName:" in values
-    assert "storageClassName: managed-csi-premium" in master
+    assert "secretName: artio-orchestra-master-postgres" in master
+    assert "state:" not in master
     assert "name: artio-orchestra-runtime" in agent
     assert "targetEnvironments:" in agent
 
@@ -31,7 +32,8 @@ def test_key_vault_resources_use_federated_identity_without_credentials() -> Non
     assert "kind: SecretStore" in resources
     assert "authType: WorkloadIdentity" in resources
     assert "serviceAccountRef:" in resources
-    assert resources.count("kind: ExternalSecret") == 5
+    assert resources.count("kind: ExternalSecret") == 7
+    assert "secretKey: dsn" in resources
     assert "secretKey: connection" in resources
     assert "secretKey: webhooks.json" in resources
     for forbidden in ("clientSecret", "password:", "secretAccessKey"):
@@ -45,4 +47,4 @@ def test_aks_overlay_documents_required_replacements_and_storage_boundary() -> N
     assert "AcrPull" in readme
     assert "sslmode=require" in readme
     assert "Blob is job artifact/object storage" in readme
-    assert "Azure Disk" in readme
+    assert "artio-orchestra-master-postgres" in readme

@@ -64,18 +64,19 @@ The first executable vertical slice is available:
 - Target Environment registry, scoped identity resolution, Master dispatcher,
 	Agent work consumer, local runtime driver, outcome reporter, and Master
 	outcome consumer.
-- SQLite-backed reference environment/job registry with optimistic versions, persistent
+- PostgreSQL-backed environment/job registry with optimistic versions, persistent
 	agent bindings and delegation grants, environment/dependency references, and
-	dependency-cycle rejection.
-- A PostgreSQL-backed environment/job registry validated against PostgreSQL 17;
-	production API and daemon wiring plus the remaining state stores are pending.
+	dependency-cycle rejection, validated against PostgreSQL 17. The Master and
+	the Agent keep all of their state in PostgreSQL and refuse to start without
+	a DSN (`ARTIO_ORCHESTRA_POSTGRES_DSN` for the Master,
+	`ARTIO_ORCHESTRA_JOURNAL_DATABASE` or the postgres bus database for the Agent).
 - Pluggable workload-identity lease interfaces for IRSA, GKE/Azure workload
 	identity, Vault, and SPIFFE. Job-level identity overrides require an explicit
 	environment grant.
 - Progress/final correlation and downstream signal collection.
 - Project-scoped governance storage and APIs for OpenLineage 2.0.2 run events,
 	with idempotent append, run/job queries, arbitrary facet preservation, and
-	shared SQLite/PostgreSQL persistence.
+	shared PostgreSQL persistence.
 - Opt-in governance handoff for ETL, parq, and Artio producers. Local executions
 	materialize a private canonical context, collect schema `1.1.0` evidence, and
 	place bundles up to 512 KiB in the final outcome. Larger or managed-runtime
@@ -195,9 +196,8 @@ The integration test in `tests/integration/test_local_orchestration.py` runs the
 whole implemented flow without external infrastructure. For Kubernetes chart
 and API validation, run `sh ci/smoke-kind.sh`; it always runs that flow and can
 create a disposable two-node kind cluster when `ARTIO_ORCHESTRA_RUN_KIND_SMOKE=1`.
-SQLite remains the local/reference backend. PostgreSQL registry integration is
-tested against a real PostgreSQL service in CI, as is the optional PostgreSQL
-transport bus (`ARTIO_ORCHESTRA_TEST_POSTGRES_DSN` gates those suites). In postgres
+Orchestra's stores are tested against a real PostgreSQL service in CI, as is
+the optional PostgreSQL transport bus (`ARTIO_ORCHESTRA_TEST_POSTGRES_DSN` gates those suites). In postgres
 transport mode agents may run multiple replicas against the shared execution
 journal ([ADR 0002](docs/adr/0002-postgres-transport-fallback-and-shared-agent-journal.md));
 Kafka mode remains single-replica per agent. The kind preflight builds the

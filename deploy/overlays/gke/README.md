@@ -24,10 +24,10 @@ Enable Workload Identity Federation for GKE and grant each Kubernetes service
 account permission to impersonate only its matching Google service account.
 Grant Artifact Registry Reader to the node or workload identity used for image
 pulls. Grant GCS data-plane permissions only to runtime identities;
-GCS is job artifact/object storage, while the single-writer Master SQLite state
-uses Persistent Disk because it requires a POSIX ReadWriteOnce volume. Ensure
-the `premium-rwo` StorageClass and Cloud SQL connectivity are available before
-deploying.
+GCS is job artifact/object storage, while all Master state and the Agent
+execution journal live in PostgreSQL (the `artio-orchestra-master-postgres` and
+`artio-orchestra-agent-journal` Secrets). Ensure the `premium-rwo` StorageClass
+and Cloud SQL connectivity are available before deploying.
 
 Install with the shared charts after applying the Secret Manager resources:
 

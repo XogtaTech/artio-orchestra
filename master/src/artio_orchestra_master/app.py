@@ -39,8 +39,6 @@ from artio_orchestra_master.retention import (
 from artio_orchestra_master.scheduler import MasterScheduler
 from artio_orchestra_master.scheduler_loop import ManualRunProcessor, SchedulerLoop
 from artio_orchestra_master.storage import MasterStorageConfiguration
-from artio_orchestra_master.metering import SQLiteWorkloadMeter
-from artio_orchestra_master.run_trends import SQLiteRunTrendStore
 
 
 @dataclass(frozen=True)
@@ -48,9 +46,7 @@ class MasterSettings:
     tenant_id: str
     repository_root: Path
     kafka: Optional[KafkaClientConfig]
-    state_database: Path = Path("/var/lib/artio-orchestra/master.db")
-    storage_backend: str = "sqlite"
-    registry_postgres_dsn: Optional[str] = None
+    postgres_dsn: str = ""
     transport: str = "kafka"
     bus_database: Optional[str] = None
     scheduler_poll_seconds: float = 15.0
@@ -63,7 +59,6 @@ class MasterSettings:
     governance_verification_keys: Optional[Mapping[str, Path]] = None
     governance_source_keys: Optional[Mapping[str, str]] = None
     workload_allowances: Optional[Mapping[str, int]] = None
-    trend_database: Optional[Path] = None
 
     @classmethod
     def from_environment(cls, environment: Optional[Mapping[str, str]] = None) -> "MasterSettings":
@@ -86,8 +81,7 @@ class MasterSettings:
             raise ValueError("scheduler catch-up limits must be positive")
         if not leader_id:
             raise ValueError("ARTIO_ORCHESTRA_SCHEDULER_LEADER_ID is required")
-        state_database = Path(values.get("ARTIO_ORCHESTRA_STATE_DATABASE", "/var/lib/artio-orchestra/master.db"))
-        storage = MasterStorageConfiguration.from_environment(values, state_database)
+        storage = MasterStorageConfiguration.from_environment(values)
         transport = values.get("ARTIO_ORCHESTRA_TRANSPORT", "kafka").strip().lower()
         if transport not in {"kafka", "postgres"}:
             raise ValueError("ARTIO_ORCHESTRA_TRANSPORT must be kafka or postgres")
@@ -130,9 +124,7 @@ class MasterSettings:
                 if transport == "kafka"
                 else None
             ),
-            state_database=state_database,
-            storage_backend=storage.backend,
-            registry_postgres_dsn=storage.registry_postgres_dsn,
+            postgres_dsn=storage.postgres_dsn,
             transport=transport,
             bus_database=bus_database,
             scheduler_poll_seconds=poll_seconds,
@@ -153,11 +145,6 @@ class MasterSettings:
             governance_verification_keys=verification_keys or None,
             governance_source_keys=source_keys or None,
             workload_allowances=workload_allowances or None,
-            trend_database=(
-                Path(values["ARTIO_ORCHESTRA_TREND_DATABASE"])
-                if values.get("ARTIO_ORCHESTRA_TREND_DATABASE", "").strip()
-                else None
-            ),
         )
 
 
@@ -180,16 +167,12 @@ def _environment_registry(settings: MasterSettings):
     return _storage_configuration(settings).registry()
 
 
-def _storage_configuration(settings: MasterSettings) -> MasterStorageConfiguration:
-    return MasterStorageConfiguration(
-        settings.storage_backend,
-        settings.state_database,
-        settings.registry_postgres_dsn,
-    )
+def _storage_configuration(settings) -> MasterStorageConfiguration:
+    return MasterStorageConfiguration(settings.postgres_dsn)
 
 
-def _workload_meter(settings: MasterSettings) -> SQLiteWorkloadMeter:
-    meter = SQLiteWorkloadMeter(settings.state_database)
+def _workload_meter(settings: MasterSettings):
+    meter = _storage_configuration(settings).workload_meter()
     for project_id, allowance in (settings.workload_allowances or {}).items():
         meter.set_allowance(project_id, allowance)
     return meter
@@ -219,10 +202,8 @@ def _path_mapping(raw: str, name: str):
 
 @dataclass(frozen=True)
 class NotificationDeliverySettings:
-    state_database: Path
+    postgres_dsn: str
     endpoints: Mapping[str, Any]
-    storage_backend: str = "sqlite"
-    registry_postgres_dsn: Optional[str] = None
     poll_seconds: float = 5.0
     retry_after_seconds: int = 60
     lease_seconds: int = 60
@@ -250,13 +231,10 @@ class NotificationDeliverySettings:
                 WebhookNotificationTransport._route(configured)
         except ValueError as error:
             raise ValueError("ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS: {}".format(error)) from error
-        state_database = Path(values.get("ARTIO_ORCHESTRA_STATE_DATABASE", "/var/lib/artio-orchestra/master.db"))
-        storage = MasterStorageConfiguration.from_environment(values, state_database)
+        storage = MasterStorageConfiguration.from_environment(values)
         settings = cls(
-            state_database=state_database,
+            postgres_dsn=storage.postgres_dsn,
             endpoints=endpoints,
-            storage_backend=storage.backend,
-            registry_postgres_dsn=storage.registry_postgres_dsn,
             poll_seconds=float(values.get("ARTIO_ORCHESTRA_NOTIFICATION_POLL_SECONDS", "5")),
             retry_after_seconds=int(values.get("ARTIO_ORCHESTRA_NOTIFICATION_RETRY_SECONDS", "60")),
             lease_seconds=int(values.get("ARTIO_ORCHESTRA_NOTIFICATION_LEASE_SECONDS", "60")),
@@ -330,8 +308,8 @@ class OutcomeConsumerApplication:
             evidence = storage.evidence()
             workload_meter = _workload_meter(settings)
             self._owned_closeables.append(workload_meter)
-            if trend_store is None and settings.trend_database is not None:
-                trend_store = SQLiteRunTrendStore(settings.trend_database)
+            if trend_store is None:
+                trend_store = storage.run_trends()
                 self._owned_closeables.append(trend_store)
             self._worker_metrics = metrics
             codec = ContractCodec(settings.repository_root)
@@ -538,11 +516,7 @@ class NotificationDeliveryApplication:
         self._closeables = list(closeables)
         self._worker_metrics = None
         if worker is None:
-            storage = MasterStorageConfiguration(
-                settings.storage_backend,
-                settings.state_database,
-                settings.registry_postgres_dsn,
-            )
+            storage = _storage_configuration(settings)
             outbox = storage.notifications()
             metrics = storage.retention_metrics()
             self._worker_metrics = metrics

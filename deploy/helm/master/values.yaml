@@ -1,12 +1,15 @@
 master:
   tenantId: xogta
   replicas: 1
-  storageBackend: sqlite
-  # RollingUpdate or Recreate. Empty means RollingUpdate on postgres (a
-  # second replica can come up beside the first) and Recreate otherwise
-  # (the SQLite volume has one owner). A small cluster with no room for
-  # two masters sets Recreate whatever the backend.
+  # RollingUpdate or Recreate. Empty means RollingUpdate: state is in
+  # PostgreSQL, so a second replica can come up beside the first. A small
+  # cluster with no room for two masters sets Recreate.
   updateStrategy: ""
+  # The Master keeps all of its state in PostgreSQL. The Secret holds the
+  # DSN, passed to every Master process as ARTIO_ORCHESTRA_POSTGRES_DSN.
+  postgres:
+    secretName: artio-orchestra-master-postgres
+    secretKey: dsn
   serviceAccount:
     create: true
     name: ""
@@ -48,11 +51,6 @@ master:
       interval: 30s
       scrapeTimeout: 10s
       labels: {}
-  registry:
-    postgres:
-      enabled: false
-      secretName: artio-orchestra-master-registry
-      secretKey: dsn
   health:
     workerMaxAgeSeconds: 120
     # the probe starts a Python interpreter; the kubelet's default of one second is not enough on a small node
@@ -79,17 +77,6 @@ master:
     leaseSeconds: 60
     batchSize: 100
     timeoutSeconds: 10
-  state:
-    existingClaim: ""
-    storageClassName: ""
-    size: 5Gi
-  backup:
-    enabled: true
-    existingClaim: ""
-    storageClassName: ""
-    size: 10Gi
-    intervalSeconds: 86400
-    retentionDays: 30
   image:
     repository: ghcr.io/xogtatech/artio-orchestra-master
     tag: "0.1.0"

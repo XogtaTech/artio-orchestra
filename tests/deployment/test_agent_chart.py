@@ -47,7 +47,9 @@ def test_agent_consumer_is_hardened_and_uses_secret_reference() -> None:
     assert "sizeLimit: 16Mi" in deployment
     assert "ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION" in deployment
     assert "ARTIO_ORCHESTRA_REPOSITORY_ROOT" in deployment
-    assert "ARTIO_ORCHESTRA_STATE_DATABASE" in deployment
+    assert "ARTIO_ORCHESTRA_STATE_DATABASE" not in deployment
+    assert "ARTIO_ORCHESTRA_JOURNAL_DATABASE" in deployment
+    assert "name: {{ .Values.agent.journal.secretName }}" in deployment
     assert "ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_ATTEMPTS" in deployment
     assert "ARTIO_ORCHESTRA_CONSUMER_RETRY_BASE_SECONDS" in deployment
     assert "ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_SECONDS" in deployment
@@ -178,3 +180,7 @@ def test_postgres_transport_enables_multi_replica_and_shared_journal() -> None:
     assert "# Durable agent state (execution journal) lives in PostgreSQL" in deployment
     assert "transport: kafka" in values
     assert "secretName: artio-orchestra-bus-database" in values
+    # On Kafka the journal has no bus database and reads its own Secret.
+    assert "secretName: artio-orchestra-agent-journal" in values
+    schema = json.loads(read("values.schema.json"))
+    assert "journal" in schema["properties"]["agent"]["required"]

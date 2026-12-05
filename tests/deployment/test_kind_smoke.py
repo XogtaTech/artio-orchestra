@@ -88,8 +88,8 @@ def test_kind_runner_installs_service_set_and_asserts_broker_backed_run() -> Non
 def test_kind_master_values_use_postgres_and_locally_built_images() -> None:
     values = read("deploy/smoke/kind/master-values.yaml")
 
-    assert "storageBackend: postgres" in values
-    assert "enabled: true" in values  # registry.postgres
+    assert "secretName: artio-orchestra-master-postgres" in values
+    assert "storageBackend" not in values
     assert "repository: artio-orchestra-master" in values
     assert "tag: smoke" in values
     assert "pullPolicy: Never" in values
