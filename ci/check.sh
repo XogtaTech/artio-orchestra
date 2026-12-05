@@ -41,6 +41,9 @@ npm ci --prefix ui
 npm test --prefix ui
 npm run build --prefix ui
 
+# The charts depend on Apache Airflow's chart; a clean machine has never
+# heard of its repository, so name it before building the dependencies.
+helm repo add apache-airflow https://airflow.apache.org --force-update >/dev/null
 helm dependency build deploy/helm/master
 helm dependency build deploy/helm/agent
 helm lint deploy/helm/kafka
