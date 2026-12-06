@@ -95,6 +95,8 @@ for node in $(kind get nodes --name "$cluster_name"); do
     docker exec "$node" crictl images | grep -q "artio-orchestra-agent"
 done
 
+# The charts depend on Apache Airflow's chart; name its repository first.
+helm repo add apache-airflow https://airflow.apache.org --force-update >/dev/null
 helm dependency build deploy/helm/master
 helm dependency build deploy/helm/agent
 helm lint deploy/helm/kafka
@@ -282,21 +284,22 @@ if [ "$smoke_transport" = "postgres" ]; then
     # the run must still reach a terminal outcome, and the shared journal must
     # hold exactly one execution for the dispatched message ID. The short bus
     # lease makes a killed claimant's record redeliver quickly.
-    kill_one_agent_pod() {
-        victim=$(kubectl get pods --namespace "$smoke_namespace" \
-            -l app.kubernetes.io/name=artio-orchestra-agent \
-            --field-selector=status.phase=Running \
-            -o jsonpath='{.items[0].metadata.name}')
-        if [ -n "$victim" ]; then
-            printf '%s\n' "failover drill: killing agent replica $victim" >&2
-            kubectl delete pod "$victim" --namespace "$smoke_namespace" \
-                --grace-period=0 --force --wait=false >/dev/null || true
-        fi
-        return 0
-    }
+    # smoke_assert.py runs the hook with `sh -c` in a new process, which
+    # cannot see a function defined here, so the hook is a script of its own.
+    # It leaves a marker so the drill cannot pass without killing a pod.
+    cat >"$work_dir/kill-one-agent.sh" <<KILL
+victim=\$(kubectl get pods --namespace "$smoke_namespace" \\
+    -l app.kubernetes.io/name=artio-orchestra-agent \\
+    --field-selector=status.phase=Running \\
+    -o jsonpath='{.items[0].metadata.name}')
+if [ -n "\$victim" ]; then
+    printf '%s\\n' "failover drill: killing agent replica \$victim" >&2
+    kubectl delete pod "\$victim" --namespace "$smoke_namespace" \\
+        --grace-period=0 --force --wait=false >/dev/null && : >"$work_dir/agent-killed"
+fi
+KILL
 
-    dispatch_hook="kill_one_agent_pod"
-    export ARTIO_ORCHESTRA_SMOKE_KILL_HOOK="$dispatch_hook"
+    export ARTIO_ORCHESTRA_SMOKE_KILL_HOOK="sh $work_dir/kill-one-agent.sh"
 fi
 
 if ! "$python_command" ci/smoke_assert.py --base-url http://127.0.0.1:18080 \
@@ -314,6 +317,10 @@ if [ "$smoke_transport" = "postgres" ]; then
     execution_count=$(kubectl exec --namespace "$smoke_namespace" artio-orchestra-postgres-0 -- \
         psql -U artio-orchestra -d artio-orchestra -tAc \
         "SELECT count(*) FROM agent_executions WHERE message_id = '$dispatch_message_id'")
+    if [ ! -e "$work_dir/agent-killed" ]; then
+        printf '%s\n' "failover drill did not kill an agent replica" >&2
+        exit 1
+    fi
     if [ "$execution_count" != "1" ]; then
         printf '%s\n' "exactly-once violation: message $dispatch_message_id executed $execution_count times" >&2
         exit 1

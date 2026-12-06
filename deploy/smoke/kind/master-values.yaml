@@ -11,6 +11,11 @@ master:
   replicas: 1
   auth:
     mode: header
+    # The smoke registers an environment, which is an administrator's change.
+    # Trusting the roles header is acceptable only because this cluster is
+    # disposable and nothing but ci/smoke_assert.py reaches the Master.
+    adminRole: smoke-admin
+    headerRolesTrusted: true
   postgres:
     secretName: artio-orchestra-master-postgres
     secretKey: dsn

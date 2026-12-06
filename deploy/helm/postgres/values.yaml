@@ -30,9 +30,13 @@ postgres:
   networkPolicy:
     enabled: true
     allowedNamespaceSelector: {}
+    # The Master's stores and the Agent's execution journal both live here,
+    # so both may connect.
     allowedPodSelector:
-      matchLabels:
-        app.kubernetes.io/name: artio-orchestra-master
+      matchExpressions:
+        - key: app.kubernetes.io/name
+          operator: In
+          values: [artio-orchestra-master, artio-orchestra-agent]
   backup:
     enabled: true
     schedule: "0 2 * * *"

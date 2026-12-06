@@ -46,6 +46,9 @@ def request(
     call = urllib.request.Request(base_url.rstrip("/") + path, data=payload, method=method)
     call.add_header("X-Artio-Orchestra-Project-ID", project_id)
     call.add_header("X-Artio-Orchestra-Operator-ID", operator_id)
+    # The smoke Master names smoke-admin as its administrator role
+    # (deploy/smoke/kind/master-values.yaml); settings changes need it.
+    call.add_header("X-Artio-Orchestra-Operator-Roles", "smoke-admin")
     if payload is not None:
         call.add_header("Content-Type", "application/json")
     try:

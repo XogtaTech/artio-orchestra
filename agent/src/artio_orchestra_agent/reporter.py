@@ -1,3 +1,4 @@
+import logging
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Optional
@@ -16,6 +17,27 @@ from artio_orchestra_kafka import MessageBus, TopicNames
 
 from artio_orchestra_agent.drivers import DriverResult
 from artio_orchestra_agent.governance import GovernanceEvidenceCollector
+
+
+
+LOGGER = logging.getLogger(__name__)
+
+
+def _not_before(started_at: datetime, ended_at: datetime) -> datetime:
+    """The end of an execution, never earlier than its start.
+
+    Both come from this machine's wall clock, which can step backwards between
+    them (NTP, a VM resynchronising with its host: WSL does this). An outcome
+    ending before it started is refused by the model, and that refusal used to
+    stop the Agent, stranding every queued dispatch behind one bad timestamp.
+    """
+    if ended_at < started_at:
+        LOGGER.warning(
+            "wall clock stepped back %.3fs during an execution; reporting it as ending when it started",
+            (started_at - ended_at).total_seconds(),
+        )
+        return started_at
+    return ended_at
 
 
 class OutcomeReporter:
@@ -112,6 +134,7 @@ class OutcomeReporter:
         started_at: datetime,
         ended_at: datetime,
     ) -> Outcome:
+        ended_at = _not_before(started_at, ended_at)
         outcome = Outcome(
             envelope=Envelope(
                 message_id=str(uuid4()),
@@ -150,6 +173,7 @@ class OutcomeReporter:
     ) -> Outcome:
         duration_ms = None
         if ended_at is not None:
+            ended_at = _not_before(started_at, ended_at)
             duration_ms = int((ended_at - started_at).total_seconds() * 1000)
         outcome = Outcome(
             envelope=Envelope(
