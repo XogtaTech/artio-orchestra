@@ -70,9 +70,17 @@ The first executable vertical slice is available:
 	the Agent keep all of their state in PostgreSQL and refuse to start without
 	a DSN (`ARTIO_ORCHESTRA_POSTGRES_DSN` for the Master,
 	`ARTIO_ORCHESTRA_JOURNAL_DATABASE` or the postgres bus database for the Agent).
-- Pluggable workload-identity lease interfaces for IRSA, GKE/Azure workload
-	identity, Vault, and SPIFFE. Job-level identity overrides require an explicit
-	environment grant.
+- An identity broker that routes `irsa:`, `gke-wi:`, `azure-wi:`, `spiffe:` and
+	`vault:` references to a provider and issues a short-lived lease scoped to
+	the environment, project and agent. Only Vault has a concrete provider
+	(opt-in, given an `hvac`-compatible client; it dispatches a response-wrapped
+	handle). The cloud schemes and SPIFFE are reference providers: they validate
+	the reference and pass it through, and the platform (an EKS service account,
+	GKE/Azure workload identity) exchanges it for credentials; Orchestra makes no
+	STS `AssumeRoleWithWebIdentity` or other cloud SDK call. A native client can be
+	injected per scheme (`workload_identity_broker(native_clients=...)`); none is
+	shipped. See `libs/artio_orchestra_identity`. Job-level identity overrides
+	require an explicit environment grant.
 - Progress/final correlation and downstream signal collection.
 - Project-scoped governance storage and APIs for OpenLineage run events (the
 	run-event shape, with any `schemaURL`; no spec version is pinned, and the tests
