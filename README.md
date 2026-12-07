@@ -19,7 +19,7 @@ dependencies retain their respective licenses.
 - **libs/** — shared core, kafka, identity (② chain), storage, calendar, secrets.
 - **ui/** — ⑤ scheduling UI (Tidal/Control-M/Autosys-like).
 - **runtime_images/** — Artio Orchestra-provided local runtime images.
-- **deploy/** — Helm charts + per-cloud overlays (onprem/aks/gke/eks) + terraform + Kafka + external-secrets.
+- **deploy/** — Helm charts + per-cloud overlays (onprem/aks/gke/eks) + Kafka + external-secrets. `deploy/terraform/` holds only a README describing the cloud IaC still to be written; there is no Terraform code yet.
 - **migration/** — Autosys / Control-M / Tidal importers. AutoSys: real-dump
 	tolerant (comment banners, insert_machine blocks, split job_type lines,
 	box containers as no-op markers with STARTED edges to children, word
@@ -74,7 +74,9 @@ The first executable vertical slice is available:
 	identity, Vault, and SPIFFE. Job-level identity overrides require an explicit
 	environment grant.
 - Progress/final correlation and downstream signal collection.
-- Project-scoped governance storage and APIs for OpenLineage 2.0.2 run events,
+- Project-scoped governance storage and APIs for OpenLineage run events (the
+	run-event shape, with any `schemaURL`; no spec version is pinned, and the tests
+	use the 2-0-2 schema URL),
 	with idempotent append, run/job queries, arbitrary facet preservation, and
 	shared PostgreSQL persistence.
 - Opt-in governance handoff for ETL, parq, and Artio producers. Local executions
