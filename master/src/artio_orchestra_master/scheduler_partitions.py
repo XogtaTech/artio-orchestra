@@ -418,12 +418,20 @@ class PostgresSchedulerLeases:
         A lease of ours that expired is renewed too: nobody has taken it, or
         its row would no longer name us, and the row lock orders this update
         against a takeover of the same row.
+
+        The rows are locked in lease_name order, as _acquire and _release
+        lock theirs; see _acquire for why every statement here must.
         """
         rows = self._connection.execute_atomic(
             """
             WITH renewed AS (
                 UPDATE scheduler_leader_lease SET expires_at = %s
-                WHERE owner_id = %s AND lease_name LIKE 'scheduler:%%'
+                WHERE lease_name IN (
+                    SELECT lease_name FROM scheduler_leader_lease
+                    WHERE owner_id = %s AND lease_name LIKE 'scheduler:%%'
+                    ORDER BY lease_name
+                    FOR UPDATE
+                )
                 RETURNING lease_name
             )
             SELECT lease_name, TRUE FROM renewed
@@ -437,8 +445,16 @@ class PostgresSchedulerLeases:
         return {row[0] for row in rows if row[1]}, {row[0] for row in rows if not row[1]}
 
     def _release(self, replica_id: str, names: List[str]) -> None:
+        # Locked in lease_name order before the delete, as in _acquire.
         self._connection.execute_atomic(
-            "DELETE FROM scheduler_leader_lease WHERE owner_id = %s AND lease_name = ANY(%s)",
+            """
+            DELETE FROM scheduler_leader_lease WHERE lease_name IN (
+                SELECT lease_name FROM scheduler_leader_lease
+                WHERE owner_id = %s AND lease_name = ANY(%s)
+                ORDER BY lease_name
+                FOR UPDATE
+            )
+            """,
             (replica_id, names),
         )
 
@@ -446,10 +462,23 @@ class PostgresSchedulerLeases:
         # A lease is taken only when it is absent or expired; two replicas
         # reaching for the same one serialize on its row and one of them
         # gets it. The loser holds fewer for a pass and tops up on the next.
+        #
+        # The names go in sorted, never in the caller's order. balance()
+        # lists them by this replica's affinity, which is a different order
+        # on every replica, and one statement takes its rows' locks one
+        # after another: replica A inserting unit X then Y while replica B
+        # inserts Y then X each waits on the other's uncommitted row, and
+        # PostgreSQL aborts one with a deadlock (40P01; CI saw it in
+        # test_two_replicas_dispatch_every_due_slot_exactly_once, "while
+        # inserting index tuple ... scheduler_leader_lease"). In one global
+        # order whoever loses a row waits for the holder, who never waits
+        # back. unnest yields the array in order and the INSERT takes rows
+        # in the order the SELECT gives them; ORDER BY says so explicitly.
         rows = self._connection.execute_atomic(
             """
             INSERT INTO scheduler_leader_lease (lease_name, owner_id, acquired_at, expires_at)
             SELECT name, %s, %s, %s FROM unnest(%s::text[]) AS c(name)
+            ORDER BY name
             ON CONFLICT (lease_name) DO UPDATE SET
                 owner_id = excluded.owner_id,
                 acquired_at = excluded.acquired_at,
@@ -457,7 +486,7 @@ class PostgresSchedulerLeases:
             WHERE scheduler_leader_lease.expires_at::timestamptz <= %s::timestamptz
             RETURNING lease_name
             """,
-            (replica_id, now.isoformat(), expires, names, now.isoformat()),
+            (replica_id, now.isoformat(), expires, sorted(names), now.isoformat()),
         ).fetchall()
         return {row[0] for row in rows}
 
