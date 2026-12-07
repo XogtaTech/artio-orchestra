@@ -220,6 +220,21 @@ Master and Agent images locally, loads them onto both nodes, installs the
 Strimzi operator, and waits for the Kafka cluster; the remaining installed
 define-to-outcome assertion is tracked as G9 in `docs/architecture.md`.
 
+## What CI runs
+
+On every pull request and every push to `main` (`.github/workflows/ci.yml`):
+`ci/check.sh` — schema compatibility, the External Secrets contract, ruff,
+pytest, the UI's tests and build, and the Helm charts' lint — twice, once
+against a PostgreSQL 17 service and once against PostgreSQL 18, each with a
+single-node Apache Kafka 3.8 (KRaft) service. `ARTIO_ORCHESTRA_TEST_POSTGRES_DSN`
+and `ARTIO_ORCHESTRA_TEST_KAFKA_BOOTSTRAP` are set, so the PostgreSQL-backed
+and broker-backed suites run rather than skip.
+
+Not run in CI: `ci/smoke-kind.sh` with `ARTIO_ORCHESTRA_RUN_KIND_SMOKE=1`
+(a two-node kind cluster with Strimzi; too heavy for a hosted runner), the
+cloud secret stores behind the External Secrets contract (only the contract
+is validated), and the operator console end to end in a browser.
+
 ## Manual governance handoff
 
 Governance is disabled unless dispatch `extra_attributes` is a JSON object with
