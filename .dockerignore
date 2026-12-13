@@ -1,18 +1,28 @@
-.git
-.github
-.pytest_cache
-.venv
+# The build context holds only what the images build from. Everything is
+# excluded by default and the runtime inputs are named; tests, docs, charts,
+# runtime-image sources and local build output never reach an image.
+*
+!pyproject.toml
+!constraints.txt
+!LICENSE
+!NOTICE
+!THIRD_PARTY_NOTICES.md
+!schemas/
+!master/src/
+!agent/src/
+!libs/
+!migration/
+!tools/
+!ci/
+# The operator console is built in the Master image's first stage; only its
+# build output is copied into the runtime stage.
+!ui/
+
 **/__pycache__
 **/*.pyc
-ui/node_modules
-ui/dist
-.git
-.gitignore
-.venv
-**/__pycache__
 **/.pytest_cache
-**/*.pyc
+**/*.egg-info
+**/README.md
 ui/node_modules
 ui/dist
-coverage
-htmlcov
+ui/coverage

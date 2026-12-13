@@ -30,10 +30,25 @@ def test_agent_image_installs_runtime_and_runs_unprivileged() -> None:
 
 
 def test_docker_context_excludes_local_and_generated_state() -> None:
-    dockerignore = read(".dockerignore")
+    lines = [
+        line.strip()
+        for line in read(".dockerignore").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
 
-    for path in (".git", ".venv", "**/__pycache__", "ui/node_modules", "ui/dist"):
-        assert path in dockerignore
+    # Everything is excluded first; only named runtime inputs come back in.
+    assert lines[0] == "*"
+    included = {line[1:].rstrip("/") for line in lines if line.startswith("!")}
+    for path in (".git", ".venv", "tests", "docs", "deploy", "runtime_images", ".github"):
+        assert path not in included
+    for path in ("**/__pycache__", "ui/node_modules", "ui/dist"):
+        assert path in lines
+
+
+def test_images_copy_runtime_inputs_not_the_whole_tree() -> None:
+    for dockerfile in (read("master/Dockerfile"), read("agent/Dockerfile")):
+        assert "COPY --chown=artio-orchestra:artio-orchestra . /app" not in dockerfile
+        assert "COPY --chown=artio-orchestra:artio-orchestra schemas /app/schemas" in dockerfile
 
 
 def test_release_publishes_signed_sbom_images_and_oci_charts() -> None:

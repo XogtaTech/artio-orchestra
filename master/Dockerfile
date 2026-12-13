@@ -18,7 +18,15 @@ WORKDIR /app
 RUN groupadd --gid 10001 artio-orchestra \
     && useradd --uid 10001 --gid artio-orchestra --create-home artio-orchestra
 
-COPY --chown=artio-orchestra:artio-orchestra . /app
+# Only the runtime inputs: no tests, docs, charts or UI sources.
+COPY --chown=artio-orchestra:artio-orchestra pyproject.toml constraints.txt LICENSE NOTICE THIRD_PARTY_NOTICES.md /app/
+COPY --chown=artio-orchestra:artio-orchestra schemas /app/schemas
+COPY --chown=artio-orchestra:artio-orchestra master/src /app/master/src
+COPY --chown=artio-orchestra:artio-orchestra agent/src /app/agent/src
+COPY --chown=artio-orchestra:artio-orchestra libs /app/libs
+COPY --chown=artio-orchestra:artio-orchestra migration /app/migration
+COPY --chown=artio-orchestra:artio-orchestra tools /app/tools
+COPY --chown=artio-orchestra:artio-orchestra ci /app/ci
 
 # The operator console ships inside the Master image; the API serves it from
 # ARTIO_ORCHESTRA_CONSOLE_DIST when the chart enables it.
