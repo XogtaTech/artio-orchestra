@@ -29,6 +29,10 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
+        # Secrets reach the processes as owner-only files (NAME_FILE), never
+        # as environment variables. A secret volume is root's; the pod's
+        # group is what lets the non-root image read it, mode 0440.
+        fsGroup: {{ .Values.master.fsGroup }}
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -49,11 +53,8 @@ spec:
             - name: http
               containerPort: {{ .Values.master.api.port }}
           env:
-            - name: ARTIO_ORCHESTRA_POSTGRES_DSN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.master.postgres.secretName }}
-                  key: {{ .Values.master.postgres.secretKey }}
+            - name: ARTIO_ORCHESTRA_POSTGRES_DSN_FILE
+              value: /var/run/artio-orchestra/secrets/postgres/dsn
             - name: ARTIO_ORCHESTRA_HEARTBEAT_STALE_SECONDS
               value: {{ .Values.master.api.heartbeatStaleSeconds | quote }}
             - name: ARTIO_ORCHESTRA_AUTH_MODE
@@ -80,11 +81,8 @@ spec:
               value: {{ .Values.master.auth.jwksCacheSeconds | quote }}
             {{- include "artio-orchestra-master.identityExchangeApiEnv" . | nindent 12 }}
             {{- if eq .Values.master.auth.mode "jwt" }}
-            - name: ARTIO_ORCHESTRA_OIDC_HMAC_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.master.auth.secretName }}
-                  key: {{ .Values.master.auth.secretKey }}
+            - name: ARTIO_ORCHESTRA_OIDC_HMAC_SECRET_FILE
+              value: /var/run/artio-orchestra/secrets/oidc/hmac-secret
             {{- end }}
           readinessProbe:
             httpGet:
@@ -110,6 +108,14 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: postgres-dsn
+              mountPath: /var/run/artio-orchestra/secrets/postgres
+              readOnly: true
+            {{- if eq .Values.master.auth.mode "jwt" }}
+            - name: oidc-hmac-secret
+              mountPath: /var/run/artio-orchestra/secrets/oidc
+              readOnly: true
+            {{- end }}
             {{- include "artio-orchestra-master.identityExchangeApiMounts" . | nindent 12 }}
         - name: scheduler
           image: "{{ .Values.master.image.repository }}:{{ .Values.master.image.tag }}"
@@ -120,11 +126,8 @@ spec:
               value: {{ .Values.master.tenantId | quote }}
             - name: ARTIO_ORCHESTRA_REPOSITORY_ROOT
               value: /app
-            - name: ARTIO_ORCHESTRA_POSTGRES_DSN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.master.postgres.secretName }}
-                  key: {{ .Values.master.postgres.secretKey }}
+            - name: ARTIO_ORCHESTRA_POSTGRES_DSN_FILE
+              value: /var/run/artio-orchestra/secrets/postgres/dsn
             - name: ARTIO_ORCHESTRA_SCHEDULER_POLL_SECONDS
               value: {{ .Values.master.scheduler.pollSeconds | quote }}
             - name: ARTIO_ORCHESTRA_SCHEDULER_LEADER_LEASE_SECONDS
@@ -141,11 +144,8 @@ spec:
               value: {{ .Values.transport | quote }}
             {{- include "artio-orchestra-master.identityExchangeDispatchEnv" . | nindent 12 }}
             {{- if eq .Values.transport "postgres" }}
-            - name: ARTIO_ORCHESTRA_BUS_DATABASE
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.bus.postgres.secretName }}
-                  key: {{ .Values.bus.postgres.secretKey }}
+            - name: ARTIO_ORCHESTRA_BUS_DATABASE_FILE
+              value: /var/run/artio-orchestra/secrets/bus/dsn
             - name: ARTIO_ORCHESTRA_BUS_LEASE_SECONDS
               value: {{ .Values.bus.postgres.leaseSeconds | quote }}
             {{- else }}
@@ -157,11 +157,7 @@ spec:
               value: /var/run/artio-orchestra/kafka/tls.crt
             - name: ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION
               value: /var/run/artio-orchestra/kafka/tls.key
-            {{- end }}
-            {{- if eq .Values.transport "kafka" }}
-          envFrom:
-            - secretRef:
-                name: {{ .Values.kafka.secretName }}
+            {{- include "artio-orchestra-master.kafkaSaslEnv" . | nindent 12 }}
             {{- end }}
           resources:
             {{- toYaml .Values.master.resources | nindent 12 }}
@@ -188,22 +184,24 @@ spec:
             {{- end }}
             - name: tmp
               mountPath: /tmp
+            - name: postgres-dsn
+              mountPath: /var/run/artio-orchestra/secrets/postgres
+              readOnly: true
+            {{- if eq .Values.transport "postgres" }}
+            - name: bus-database
+              mountPath: /var/run/artio-orchestra/secrets/bus
+              readOnly: true
+            {{- end }}
             {{- include "artio-orchestra-master.identityExchangeDispatchMounts" . | nindent 12 }}
         - name: notification-delivery
           image: "{{ .Values.master.image.repository }}:{{ .Values.master.image.tag }}"
           imagePullPolicy: {{ .Values.master.image.pullPolicy }}
           args: ["python", "-m", "artio_orchestra_master", "notification-delivery"]
           env:
-            - name: ARTIO_ORCHESTRA_POSTGRES_DSN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.master.postgres.secretName }}
-                  key: {{ .Values.master.postgres.secretKey }}
-            - name: ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.master.notifications.secretName }}
-                  key: {{ .Values.master.notifications.secretKey }}
+            - name: ARTIO_ORCHESTRA_POSTGRES_DSN_FILE
+              value: /var/run/artio-orchestra/secrets/postgres/dsn
+            - name: ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS_FILE
+              value: /var/run/artio-orchestra/secrets/notifications/webhooks.json
             - name: ARTIO_ORCHESTRA_NOTIFICATION_POLL_SECONDS
               value: {{ .Values.master.notifications.pollSeconds | quote }}
             - name: ARTIO_ORCHESTRA_NOTIFICATION_RETRY_SECONDS
@@ -234,12 +232,36 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: postgres-dsn
+              mountPath: /var/run/artio-orchestra/secrets/postgres
+              readOnly: true
+            - name: notification-webhooks
+              mountPath: /var/run/artio-orchestra/secrets/notifications
+              readOnly: true
       volumes:
         {{- if eq .Values.transport "kafka" }}
-        - name: kafka-tls
-          secret:
-            secretName: {{ .Values.kafka.secretName }}
+        {{- include "artio-orchestra-master.kafkaVolume" . | nindent 8 }}
         {{- end }}
+        {{- include "artio-orchestra-master.postgresDsnVolume" . | nindent 8 }}
+        {{- if eq .Values.transport "postgres" }}
+        {{- include "artio-orchestra-master.busDatabaseVolume" . | nindent 8 }}
+        {{- end }}
+        {{- if eq .Values.master.auth.mode "jwt" }}
+        - name: oidc-hmac-secret
+          secret:
+            secretName: {{ .Values.master.auth.secretName }}
+            defaultMode: 0400
+            items:
+              - key: {{ .Values.master.auth.secretKey }}
+                path: hmac-secret
+        {{- end }}
+        - name: notification-webhooks
+          secret:
+            secretName: {{ .Values.master.notifications.secretName }}
+            defaultMode: 0400
+            items:
+              - key: {{ .Values.master.notifications.secretKey }}
+                path: webhooks.json
         - name: tmp
           emptyDir: {}
         {{- include "artio-orchestra-master.identityExchangeVolumes" . | nindent 8 }}

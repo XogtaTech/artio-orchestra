@@ -28,9 +28,16 @@ agent:
     tag: "0.1.0"
     pullPolicy: IfNotPresent
   replicas: 1
+  # The group the pod runs with when there is no scratch disk (with one,
+  # agent.scratch.fsGroup). Secrets are mounted as owner-only files
+  # (defaultMode 0400) and named by NAME_FILE variables, because Artio
+  # Orchestra refuses a secret in a plain environment variable by default;
+  # the kubelet gives the files this group, which is how the image's non-root
+  # user (uid and gid 10001) reads them.
+  fsGroup: 10001
   # On the kafka transport, the Secret holding the PostgreSQL DSN for the
-  # execution journal, retry history and managed-runtime results (passed as
-  # ARTIO_ORCHESTRA_JOURNAL_DATABASE). The postgres transport keeps them in
+  # execution journal, retry history and managed-runtime results (mounted as
+  # a file named by ARTIO_ORCHESTRA_JOURNAL_DATABASE_FILE). The postgres transport keeps them in
   # the bus database and does not read this.
   journal:
     secretName: artio-orchestra-agent-journal

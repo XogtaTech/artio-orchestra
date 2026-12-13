@@ -16,6 +16,7 @@ import pytest
 from artio_orchestra_agent.app import AgentApplication, AgentSettings, _result_store_for
 from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
 from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
+from tests.secret_files import secret_file
 
 
 DSN = os.environ.get("ARTIO_ORCHESTRA_TEST_POSTGRES_DSN")
@@ -32,10 +33,12 @@ STORAGE_VARIABLES = (
     "ARTIO_ORCHESTRA_REGISTRY_DATABASE",
     "ARTIO_ORCHESTRA_TREND_DATABASE",
 )
+# And their file forms, which is how a deployment now supplies the DSNs.
+STORAGE_VARIABLES += tuple(name + "_FILE" for name in STORAGE_VARIABLES)
 KAFKA = {
     "ARTIO_ORCHESTRA_KAFKA_BOOTSTRAP_SERVERS": "kafka.artio-orchestra.internal:9094",
     "ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME": "finance-agent-a",
-    "ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD": "mounted-secret",
+    "ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD_FILE": secret_file("mounted-secret"),
     "ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION": "/var/run/artio-orchestra/kafka/ca.crt",
     "ARTIO_ORCHESTRA_KAFKA_SSL_CERTIFICATE_LOCATION": "/var/run/artio-orchestra/kafka/tls.crt",
     "ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION": "/var/run/artio-orchestra/kafka/tls.key",
@@ -76,7 +79,7 @@ def test_agent_refuses_a_sqlite_state_file() -> None:
     result = start(
         "artio_orchestra_agent",
         **AGENT,
-        ARTIO_ORCHESTRA_JOURNAL_DATABASE=DSN,
+        ARTIO_ORCHESTRA_JOURNAL_DATABASE_FILE=secret_file(DSN),
         ARTIO_ORCHESTRA_STATE_DATABASE="/var/lib/artio-orchestra/agent.db",
     )
 
@@ -121,7 +124,7 @@ def test_agent_with_a_journal_database_keeps_its_state_in_postgres(tmp_path) -> 
 
     settings = AgentSettings.from_environment({
         **AGENT,
-        "ARTIO_ORCHESTRA_JOURNAL_DATABASE": DSN,
+        "ARTIO_ORCHESTRA_JOURNAL_DATABASE_FILE": secret_file(DSN),
     })
     application = AgentApplication(settings, bus=Bus(), ready_file=tmp_path / "ready")
     try:

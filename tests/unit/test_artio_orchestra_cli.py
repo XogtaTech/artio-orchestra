@@ -6,6 +6,7 @@ import pytest
 from artio_orchestra_cli.app import main
 from artio_orchestra_kafka import InMemoryBus
 from artio_orchestra_master import EnvironmentKind, PostgresEnvironmentRegistry, TargetEnvironment
+from tests.secret_files import secret_file
 
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
@@ -15,7 +16,7 @@ HAS_GIT_HISTORY = (REPOSITORY_ROOT / ".git").exists()
 @pytest.fixture
 def registry_dsn(postgres_dsn: str, monkeypatch) -> str:
     """A registry holding one environment per project, named to the CLI the
-    way an operator names it: through ARTIO_ORCHESTRA_POSTGRES_DSN."""
+    way an operator names it: through ARTIO_ORCHESTRA_POSTGRES_DSN_FILE."""
     registry = PostgresEnvironmentRegistry(postgres_dsn)
     for project_id in ("finance", "marketing"):
         registry.register(
@@ -31,7 +32,7 @@ def registry_dsn(postgres_dsn: str, monkeypatch) -> str:
             )
         )
     registry.close()
-    monkeypatch.setenv("ARTIO_ORCHESTRA_POSTGRES_DSN", postgres_dsn)
+    monkeypatch.setenv("ARTIO_ORCHESTRA_POSTGRES_DSN_FILE", secret_file(postgres_dsn))
     return postgres_dsn
 
 
@@ -169,6 +170,7 @@ def test_environment_show_hides_cross_project_record(registry_dsn, capsys) -> No
 
 def test_environment_inspection_refuses_without_a_database(monkeypatch, capsys) -> None:
     monkeypatch.delenv("ARTIO_ORCHESTRA_POSTGRES_DSN", raising=False)
+    monkeypatch.delenv("ARTIO_ORCHESTRA_POSTGRES_DSN_FILE", raising=False)
 
     exit_code = main([
         "environment",

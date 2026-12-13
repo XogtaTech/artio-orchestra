@@ -10,7 +10,7 @@ from threading import Event
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from artio_orchestra_calendar import CalendarRegistry
-from artio_orchestra_core import ContractCodec, Ed25519BundleVerifier
+from artio_orchestra_core import ContractCodec, Ed25519BundleVerifier, secretenv
 from artio_orchestra_core.health import mark_ready
 from artio_orchestra_identity import (
     IdentityBroker,
@@ -91,7 +91,7 @@ class MasterSettings:
         if transport not in {"kafka", "postgres"}:
             raise ValueError("ARTIO_ORCHESTRA_TRANSPORT must be kafka or postgres")
         if transport == "postgres":
-            bus_database = required("ARTIO_ORCHESTRA_BUS_DATABASE")
+            bus_database = secretenv.require("ARTIO_ORCHESTRA_BUS_DATABASE", values, dsn=True)
         else:
             bus_database = None
         verification_keys = _path_mapping(
@@ -118,7 +118,7 @@ class MasterSettings:
                 KafkaClientConfig(
                     bootstrap_servers=required("ARTIO_ORCHESTRA_KAFKA_BOOTSTRAP_SERVERS"),
                     sasl_username=required("ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME"),
-                    sasl_password=required("ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD"),
+                    sasl_password=secretenv.require("ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD", values),
                     ssl_ca_location=required("ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION"),
                     ssl_certificate_location=required(
                         "ARTIO_ORCHESTRA_KAFKA_SSL_CERTIFICATE_LOCATION"
@@ -230,9 +230,11 @@ class NotificationDeliverySettings:
     @classmethod
     def from_environment(cls, environment: Optional[Mapping[str, str]] = None) -> "NotificationDeliverySettings":
         values = environment if environment is not None else os.environ
-        raw_endpoints = values.get("ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS", "")
+        # The routes carry Slack webhook URLs and PagerDuty routing keys, so
+        # they are a secret: read from the _FILE form like the others.
+        raw_endpoints = secretenv.load("ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS", values)
         if not raw_endpoints.strip():
-            raise ValueError("ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS is required")
+            raise ValueError("ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS_FILE is required")
         try:
             endpoints = json.loads(raw_endpoints)
         except json.JSONDecodeError as error:
@@ -599,7 +601,9 @@ class NotificationDeliveryApplication:
 def main(arguments: Optional[Sequence[str]] = None) -> None:
     parser = argparse.ArgumentParser(prog="artio_orchestra_master")
     parser.add_argument("role", choices=("outcome-consumer", "scheduler", "notification-delivery"))
+    secretenv.add_arguments(parser)
     parsed = parser.parse_args(arguments)
+    secretenv.configure_from_arguments(parsed)
     if parsed.role == "outcome-consumer":
         application = OutcomeConsumerApplication(MasterSettings.from_environment())
     elif parsed.role == "scheduler":

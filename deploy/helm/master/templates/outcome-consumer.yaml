@@ -25,6 +25,8 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
+        # Secrets are mounted as files; see control-plane.yaml.
+        fsGroup: {{ .Values.master.fsGroup }}
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -37,11 +39,8 @@ spec:
               value: {{ .Values.master.tenantId | quote }}
             - name: ARTIO_ORCHESTRA_REPOSITORY_ROOT
               value: /app
-            - name: ARTIO_ORCHESTRA_POSTGRES_DSN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.master.postgres.secretName }}
-                  key: {{ .Values.master.postgres.secretKey }}
+            - name: ARTIO_ORCHESTRA_POSTGRES_DSN_FILE
+              value: /var/run/artio-orchestra/secrets/postgres/dsn
             - name: ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_ATTEMPTS
               value: {{ .Values.master.consumerRetry.maxAttempts | quote }}
             - name: ARTIO_ORCHESTRA_CONSUMER_RETRY_BASE_SECONDS
@@ -52,11 +51,8 @@ spec:
               value: {{ .Values.transport | quote }}
             {{- include "artio-orchestra-master.identityExchangeDispatchEnv" . | nindent 12 }}
             {{- if eq .Values.transport "postgres" }}
-            - name: ARTIO_ORCHESTRA_BUS_DATABASE
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.bus.postgres.secretName }}
-                  key: {{ .Values.bus.postgres.secretKey }}
+            - name: ARTIO_ORCHESTRA_BUS_DATABASE_FILE
+              value: /var/run/artio-orchestra/secrets/bus/dsn
             - name: ARTIO_ORCHESTRA_BUS_LEASE_SECONDS
               value: {{ .Values.bus.postgres.leaseSeconds | quote }}
             {{- else }}
@@ -68,9 +64,7 @@ spec:
               value: /var/run/artio-orchestra/kafka/tls.crt
             - name: ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION
               value: /var/run/artio-orchestra/kafka/tls.key
-          envFrom:
-            - secretRef:
-                name: {{ .Values.kafka.secretName }}
+            {{- include "artio-orchestra-master.kafkaSaslEnv" . | nindent 12 }}
             {{- end }}
           resources:
             {{- toYaml .Values.master.resources | nindent 12 }}
@@ -92,6 +86,14 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: postgres-dsn
+              mountPath: /var/run/artio-orchestra/secrets/postgres
+              readOnly: true
+            {{- if eq .Values.transport "postgres" }}
+            - name: bus-database
+              mountPath: /var/run/artio-orchestra/secrets/bus
+              readOnly: true
+            {{- end }}
             {{- if eq .Values.transport "kafka" }}
             - name: kafka-tls
               mountPath: /var/run/artio-orchestra/kafka
@@ -102,8 +104,10 @@ spec:
         - name: tmp
           emptyDir: {}
         {{- include "artio-orchestra-master.identityExchangeVolumes" . | nindent 8 }}
+        {{- include "artio-orchestra-master.postgresDsnVolume" . | nindent 8 }}
+        {{- if eq .Values.transport "postgres" }}
+        {{- include "artio-orchestra-master.busDatabaseVolume" . | nindent 8 }}
+        {{- end }}
         {{- if eq .Values.transport "kafka" }}
-        - name: kafka-tls
-          secret:
-            secretName: {{ .Values.kafka.secretName }}
+        {{- include "artio-orchestra-master.kafkaVolume" . | nindent 8 }}
         {{- end }}

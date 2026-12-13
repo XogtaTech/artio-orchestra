@@ -15,13 +15,26 @@ The Agent execution journal, consumer retry history and managed-runtime results
 live in PostgreSQL. They preserve run IDs, completed-message deduplication, and
 managed-runtime handles across pod restarts. On the kafka transport set
 `agent.journal.secretName` and `secretKey` to the Secret entry holding the DSN
-(passed as `ARTIO_ORCHESTRA_JOURNAL_DATABASE`); on the postgres transport the bus
-database holds them. The `ReadWriteOnce` PVC at `/var/lib/artio-orchestra`
+(mounted as a file and named by `ARTIO_ORCHESTRA_JOURNAL_DATABASE_FILE`); on the
+postgres transport the bus database holds them, mounted the same way and named by
+`ARTIO_ORCHESTRA_BUS_DATABASE_FILE`. The `ReadWriteOnce` PVC at `/var/lib/artio-orchestra`
 (`agent.state`) now only holds job logs when `agent.logs` is enabled.
 
-The Secret must expose `ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME` and
-`ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD` for `envFrom`, plus `ca.crt`, `tls.crt`, and `tls.key`
-for the read-only TLS volume. The image must include the `schemas/` tree at
+The Secret must hold `ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME`,
+`ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD`, `ca.crt`, `tls.crt`, and `tls.key`. It is
+mounted read-only at `/var/run/artio-orchestra/kafka`: the TLS files and the
+password are read from there (the password through
+`ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD_FILE`), and only the username, which is not a
+secret, becomes a variable.
+
+Every secret reaches the Agent as an owner-only file, never as an environment
+variable: Artio Orchestra refuses a secret in a plain variable unless the operator
+opts in (`ARTIO_ALLOW_ENV_SECRETS=1`; see "Secrets" in the repository README). The
+secret volumes use `defaultMode: 0400`, and the pod's `fsGroup` (`agent.fsGroup`,
+or `agent.scratch.fsGroup` with a scratch disk) is what lets the image's non-root
+user read them. `agent.extraEnvFrom` still becomes environment: it is for the
+cloud identity of the jobs the Agent runs, which their own SDKs read, and Orchestra
+does not read it. The image must include the `schemas/` tree at
 `/app/schemas` so the runtime codec loads the authoritative contracts.
 
 Set the external metadata database connection, agent image, tenant/project, Kafka

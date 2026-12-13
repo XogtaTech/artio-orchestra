@@ -13,6 +13,7 @@ from artio_orchestra_master.app import (
     SchedulerApplication,
     _bus_for,
 )
+from tests.secret_files import secret_file
 
 
 def environment():
@@ -21,7 +22,7 @@ def environment():
         "ARTIO_ORCHESTRA_REPOSITORY_ROOT": "/app",
         "ARTIO_ORCHESTRA_KAFKA_BOOTSTRAP_SERVERS": "kafka.artio-orchestra.internal:9094",
         "ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME": "artio-orchestra-master-xogta",
-        "ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD": "mounted-secret",
+        "ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD_FILE": secret_file("mounted-secret"),
         "ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION": "/var/run/artio-orchestra/kafka/ca.crt",
         "ARTIO_ORCHESTRA_KAFKA_SSL_CERTIFICATE_LOCATION": "/var/run/artio-orchestra/kafka/tls.crt",
         "ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION": "/var/run/artio-orchestra/kafka/tls.key",
@@ -252,7 +253,7 @@ def test_scheduler_runs_retention_only_while_it_holds_the_coordinator_lease(tmp_
 
 def test_notification_delivery_settings_are_independent_of_kafka() -> None:
     settings = NotificationDeliverySettings.from_environment({
-        "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS": '{"finance-ops":"https://hooks.example.test/artio-orchestra"}',
+        "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS_FILE": secret_file('{"finance-ops":"https://hooks.example.test/artio-orchestra"}'),
         "ARTIO_ORCHESTRA_POSTGRES_DSN": "postgresql://database/artio-orchestra",
     })
 
@@ -262,7 +263,7 @@ def test_notification_delivery_settings_are_independent_of_kafka() -> None:
 
     with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_POSTGRES_DSN is required"):
         NotificationDeliverySettings.from_environment({
-            "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS": '{"finance-ops":"https://hooks.example.test/artio-orchestra"}',
+            "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS_FILE": secret_file('{"finance-ops":"https://hooks.example.test/artio-orchestra"}'),
         })
 
     with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS"):
@@ -271,7 +272,7 @@ def test_notification_delivery_settings_are_independent_of_kafka() -> None:
 
 def test_notification_delivery_settings_accept_typed_routes() -> None:
     settings = NotificationDeliverySettings.from_environment({
-        "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS": (
+        "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS_FILE": secret_file(
             '{"finance-pager":{"type":"pagerduty",'
             '"url":"https://events.pagerduty.test/v2/enqueue",'
             '"routing_key":"route-key"}}'
@@ -283,7 +284,7 @@ def test_notification_delivery_settings_accept_typed_routes() -> None:
 
     with pytest.raises(ValueError, match="requires routing_key"):
         NotificationDeliverySettings.from_environment({
-            "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS": (
+            "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS_FILE": secret_file(
                 '{"finance-pager":{"type":"pagerduty",'
                 '"url":"https://events.pagerduty.test/v2/enqueue"}}'
             ),
@@ -310,7 +311,7 @@ def test_notification_delivery_application_stops_after_cycle_and_closes_boundari
     worker = Worker()
     closeable = Closeable()
     settings = NotificationDeliverySettings.from_environment({
-        "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS": '{"ops":"https://hooks.example.test/artio-orchestra"}',
+        "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS_FILE": secret_file('{"ops":"https://hooks.example.test/artio-orchestra"}'),
         "ARTIO_ORCHESTRA_NOTIFICATION_BATCH_SIZE": "25",
         "ARTIO_ORCHESTRA_POSTGRES_DSN": "postgresql://database/artio-orchestra",
     })
@@ -408,8 +409,8 @@ def test_outcome_consumer_runs_on_postgres_bus_end_to_end(tmp_path) -> None:
         "ARTIO_ORCHESTRA_TENANT_ID": "xogta",
         "ARTIO_ORCHESTRA_REPOSITORY_ROOT": "/app",
         "ARTIO_ORCHESTRA_TRANSPORT": "postgres",
-        "ARTIO_ORCHESTRA_BUS_DATABASE": dsn,
-        "ARTIO_ORCHESTRA_POSTGRES_DSN": dsn,
+        "ARTIO_ORCHESTRA_BUS_DATABASE_FILE": secret_file(dsn),
+        "ARTIO_ORCHESTRA_POSTGRES_DSN_FILE": secret_file(dsn),
     })
     bus = PostgresBus(dsn, idle_pause_seconds=0.0)
     published = []

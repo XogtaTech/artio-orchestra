@@ -46,9 +46,14 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+        # Secrets reach the Agent as owner-only files (NAME_FILE), never as
+        # environment variables. A secret volume is root's; the pod's group is
+        # what lets the non-root image read it, mode 0440. A scratch disk
+        # mounts owned by root too, and the same group makes it the agent's.
         {{- if .Values.agent.scratch }}
-        # A new disk mounts owned by root; the group makes it the agent's.
         fsGroup: {{ .Values.agent.scratch.fsGroup | default 1000 }}
+        {{- else }}
+        fsGroup: {{ .Values.agent.fsGroup }}
         {{- end }}
       containers:
         - name: agent
@@ -90,11 +95,8 @@ spec:
             # The execution journal, retry history and managed-runtime results
             # live in PostgreSQL. On the postgres transport the bus database
             # holds them; on Kafka there is no database without this one.
-            - name: ARTIO_ORCHESTRA_JOURNAL_DATABASE
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.agent.journal.secretName }}
-                  key: {{ .Values.agent.journal.secretKey }}
+            - name: ARTIO_ORCHESTRA_JOURNAL_DATABASE_FILE
+              value: /var/run/artio-orchestra/secrets/journal/dsn
             {{- end }}
             {{- if eq .Values.transport "kafka" }}
             - name: ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION
@@ -103,6 +105,15 @@ spec:
               value: /var/run/artio-orchestra/kafka/tls.crt
             - name: ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION
               value: /var/run/artio-orchestra/kafka/tls.key
+            # The username is not a secret; the password is read from its
+            # file in the mounted Kafka Secret.
+            - name: ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.kafka.secretName }}
+                  key: ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME
+            - name: ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD_FILE
+              value: /var/run/artio-orchestra/kafka/ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD
             {{- end }}
             - name: ARTIO_ORCHESTRA_TARGET_ENVIRONMENTS
               value: {{ join "," .Values.agent.targetEnvironments | quote }}
@@ -134,23 +145,14 @@ spec:
             - name: ARTIO_ORCHESTRA_TRANSPORT
               value: {{ .Values.transport | quote }}
             {{- if eq .Values.transport "postgres" }}
-            - name: ARTIO_ORCHESTRA_BUS_DATABASE
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.bus.postgres.secretName }}
-                  key: {{ .Values.bus.postgres.secretKey }}
+            - name: ARTIO_ORCHESTRA_BUS_DATABASE_FILE
+              value: /var/run/artio-orchestra/secrets/bus/dsn
             - name: ARTIO_ORCHESTRA_BUS_LEASE_SECONDS
               value: {{ .Values.bus.postgres.leaseSeconds | quote }}
             {{- end }}
-            {{- if or (eq .Values.transport "kafka") .Values.agent.extraEnvFrom }}
-          envFrom:
-            {{- if eq .Values.transport "kafka" }}
-            - secretRef:
-                name: {{ .Values.kafka.secretName }}
-            {{- end }}
             {{- with .Values.agent.extraEnvFrom }}
+          envFrom:
             {{- toYaml . | nindent 12 }}
-            {{- end }}
             {{- end }}
           resources:
             {{- toYaml .Values.agent.resources | nindent 12 }}
@@ -184,6 +186,13 @@ spec:
             {{- if eq .Values.transport "kafka" }}
             - name: kafka-tls
               mountPath: /var/run/artio-orchestra/kafka
+              readOnly: true
+            - name: journal-database
+              mountPath: /var/run/artio-orchestra/secrets/journal
+              readOnly: true
+            {{- else }}
+            - name: bus-database
+              mountPath: /var/run/artio-orchestra/secrets/bus
               readOnly: true
             {{- end }}
       volumes:
@@ -234,4 +243,20 @@ spec:
         - name: kafka-tls
           secret:
             secretName: {{ .Values.kafka.secretName }}
+            defaultMode: 0400
+        - name: journal-database
+          secret:
+            secretName: {{ .Values.agent.journal.secretName }}
+            defaultMode: 0400
+            items:
+              - key: {{ .Values.agent.journal.secretKey }}
+                path: dsn
+        {{- else }}
+        - name: bus-database
+          secret:
+            secretName: {{ .Values.bus.postgres.secretName }}
+            defaultMode: 0400
+            items:
+              - key: {{ .Values.bus.postgres.secretKey }}
+                path: dsn
         {{- end }}

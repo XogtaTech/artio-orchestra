@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import os
 import logging
 import signal
@@ -7,9 +8,9 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
-from artio_orchestra_core import ContractCodec, Ed25519BundleSigner
+from artio_orchestra_core import ContractCodec, Ed25519BundleSigner, secretenv
 from artio_orchestra_core.health import mark_ready
 from artio_orchestra_kafka import (
     ConsumerRetryCoordinator,
@@ -120,14 +121,14 @@ class AgentSettings:
         if transport not in {"kafka", "postgres"}:
             raise ValueError("ARTIO_ORCHESTRA_TRANSPORT must be kafka or postgres")
         if transport == "postgres":
-            bus_database = required("ARTIO_ORCHESTRA_BUS_DATABASE")
+            bus_database = secretenv.require("ARTIO_ORCHESTRA_BUS_DATABASE", values, dsn=True)
             kafka_config = None
         else:
             bus_database = None
             kafka_config = KafkaClientConfig(
                 bootstrap_servers=required("ARTIO_ORCHESTRA_KAFKA_BOOTSTRAP_SERVERS"),
                 sasl_username=required("ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME"),
-                sasl_password=required("ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD"),
+                sasl_password=secretenv.require("ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD", values),
                 ssl_ca_location=required("ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION"),
                 ssl_certificate_location=required("ARTIO_ORCHESTRA_KAFKA_SSL_CERTIFICATE_LOCATION"),
                 ssl_key_location=required("ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION"),
@@ -143,7 +144,7 @@ class AgentSettings:
         # journal unless a separate one is named; on Kafka there is no
         # database at all without one, and the Agent refuses to start.
         journal_database = (
-            values.get("ARTIO_ORCHESTRA_JOURNAL_DATABASE", "").strip() or bus_database or ""
+            secretenv.load("ARTIO_ORCHESTRA_JOURNAL_DATABASE", values, dsn=True) or bus_database or ""
         )
         if not journal_database:
             raise ValueError(
@@ -371,7 +372,10 @@ class AgentApplication:
         self._bus.close()
 
 
-def main() -> None:
+def main(arguments: Optional[Sequence[str]] = None) -> None:
+    parser = argparse.ArgumentParser(prog="artio_orchestra_agent")
+    secretenv.add_arguments(parser)
+    secretenv.configure_from_arguments(parser.parse_args(arguments))
     # The Agent's own account of what it does: JSON lines to stdout, like
     # the Master's. Without it a held dispatch was indistinguishable from a
     # stuck one.

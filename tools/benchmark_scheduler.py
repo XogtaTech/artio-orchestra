@@ -22,7 +22,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from artio_orchestra_calendar import CalendarRegistry
-from artio_orchestra_core import ExecutionMode, LaunchSpec, RuntimeType
+from artio_orchestra_core import ExecutionMode, LaunchSpec, RuntimeType, secretenv
 from artio_orchestra_master.registry import JobDefinition
 from artio_orchestra_master.scheduler import MasterScheduler, ScheduledJob, SchedulerState, TimeTrigger
 from artio_orchestra_master.scheduler_loop import PostgresDispatchLedger, SchedulerLoop
@@ -268,11 +268,15 @@ def main(argv=None):
     )
     parser.add_argument(
         "--postgres-dsn",
-        default=os.environ.get("ARTIO_ORCHESTRA_POSTGRES_DSN"),
-        help="database to benchmark against (default: ARTIO_ORCHESTRA_POSTGRES_DSN); "
+        help="database to benchmark against (default: ARTIO_ORCHESTRA_POSTGRES_DSN, or the "
+        "file ARTIO_ORCHESTRA_POSTGRES_DSN_FILE names when the DSN has a password); "
         "the run uses a scratch schema and drops it",
     )
+    secretenv.add_arguments(parser)
     arguments = parser.parse_args(argv)
+    secretenv.configure_from_arguments(arguments)
+    if arguments.postgres_dsn is None:
+        arguments.postgres_dsn = secretenv.load("ARTIO_ORCHESTRA_POSTGRES_DSN", dsn=True) or None
     if arguments.schedulers is None:
         result = run(arguments.jobs, arguments.postgres_dsn)
     else:

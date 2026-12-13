@@ -94,3 +94,51 @@ the issuer's signing key; the API holds only the public keys it publishes.
 {{- end }}
 {{- end }}
 {{- end -}}
+
+{{- /*
+Secrets reach every Master process as files named by NAME_FILE variables:
+Artio Orchestra refuses a secret in a plain environment variable unless the
+operator opts in with ARTIO_ALLOW_ENV_SECRETS. Each volume is owner-only
+(defaultMode 0400); the pod's fsGroup makes it readable by the image's user.
+*/ -}}
+{{- define "artio-orchestra-master.postgresDsnVolume" -}}
+- name: postgres-dsn
+  secret:
+    secretName: {{ .Values.master.postgres.secretName }}
+    defaultMode: 0400
+    items:
+      - key: {{ .Values.master.postgres.secretKey }}
+        path: dsn
+{{- end -}}
+
+{{- define "artio-orchestra-master.busDatabaseVolume" -}}
+- name: bus-database
+  secret:
+    secretName: {{ .Values.bus.postgres.secretName }}
+    defaultMode: 0400
+    items:
+      - key: {{ .Values.bus.postgres.secretKey }}
+        path: dsn
+{{- end -}}
+
+{{- /*
+The Kafka Secret is mounted whole: its TLS files and its SASL password, which
+the process reads from the file named by ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD_FILE.
+The username is not a secret and stays a variable.
+*/ -}}
+{{- define "artio-orchestra-master.kafkaVolume" -}}
+- name: kafka-tls
+  secret:
+    secretName: {{ .Values.kafka.secretName }}
+    defaultMode: 0400
+{{- end -}}
+
+{{- define "artio-orchestra-master.kafkaSaslEnv" -}}
+- name: ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.kafka.secretName }}
+      key: ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME
+- name: ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD_FILE
+  value: /var/run/artio-orchestra/kafka/ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD
+{{- end -}}

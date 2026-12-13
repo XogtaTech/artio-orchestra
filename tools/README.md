@@ -12,7 +12,7 @@ for full-transitive backward and forward compatibility from the pinned CI
 baseline. A non-zero exit status means the checkout must not be released.
 
 Inspect project-scoped Target Environments directly from the Master registry
-in PostgreSQL (the DSN is read from `ARTIO_ORCHESTRA_POSTGRES_DSN`, see below):
+in PostgreSQL (the DSN is read from `ARTIO_ORCHESTRA_POSTGRES_DSN_FILE`, see below):
 
 ```bash
 artio-orchestra environment list --project-id finance
@@ -27,13 +27,21 @@ Registration accepts the same JSON fields as the Master API: `environment_id`,
 `endpoints`. Replaying an identical definition is idempotent; conflicting or
 unknown fields fail without changing the registry.
 
-For PostgreSQL, keep credentials out of process arguments and set the DSN in an
-environment variable:
+For PostgreSQL, keep credentials out of process arguments and out of the
+environment: put a DSN that carries a password in an owner-only file and name
+the file. A DSN without a password (the password in a `passfile=` or
+`PGPASSFILE` file, or certificate authentication) is configuration and may be
+set in `ARTIO_ORCHESTRA_POSTGRES_DSN` itself.
 
 ```bash
-export ARTIO_ORCHESTRA_POSTGRES_DSN='postgresql://artio-orchestra@postgres.internal/artio-orchestra'
+install -m 0400 /dev/null ~/.artio-orchestra-dsn   # then write the DSN into it
+export ARTIO_ORCHESTRA_POSTGRES_DSN_FILE=~/.artio-orchestra-dsn
 artio-orchestra environment list --project-id finance
 ```
+
+A DSN with a password in `ARTIO_ORCHESTRA_POSTGRES_DSN` is refused unless you pass
+`--allow-env-secrets` (or set `ARTIO_ALLOW_ENV_SECRETS=1`); see "Secrets" in the
+repository README.
 
 The Master keeps all of its state in that PostgreSQL database; point the
 command at the same DSN the Master uses.
@@ -44,7 +52,7 @@ operator principal:
 ```bash
 export ARTIO_ORCHESTRA_KAFKA_BOOTSTRAP_SERVERS='kafka-bootstrap:9093'
 export ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME='artio-orchestra-dead-letter-operator-xogta'
-export ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD='...'
+export ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD_FILE='/var/run/artio-orchestra/sasl-password'
 export ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION='/var/run/artio-orchestra/ca.crt'
 export ARTIO_ORCHESTRA_KAFKA_SSL_CERTIFICATE_LOCATION='/var/run/artio-orchestra/tls.crt'
 export ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION='/var/run/artio-orchestra/tls.key'

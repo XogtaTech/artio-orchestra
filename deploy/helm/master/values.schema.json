@@ -69,6 +69,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "fsGroup": {
+          "type": "integer",
+          "minimum": 1
+        },
         "postgres": {
           "type": "object",
           "required": [

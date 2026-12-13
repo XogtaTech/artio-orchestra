@@ -94,12 +94,19 @@ def check_vault() -> str:
     from artio_orchestra_identity import IdentityRequest, VaultCredentialResolver, workload_identity_broker
 
     address = os.environ.get("ARTIO_ORCHESTRA_LIVECHECK_VAULT_ADDR", "").strip()
-    token = os.environ.get("ARTIO_ORCHESTRA_LIVECHECK_VAULT_TOKEN", "").strip()
+    # Through secretenv like every other secret: the _FILE form, or the
+    # variable under -allow-env-secrets / ARTIO_ALLOW_ENV_SECRETS=1.
+    from artio_orchestra_core import secretenv
+
+    try:
+        token = secretenv.load("ARTIO_ORCHESTRA_LIVECHECK_VAULT_TOKEN")
+    except secretenv.SecretError as error:
+        raise LiveCheckFailure(str(error)) from None
     path = os.environ.get("ARTIO_ORCHESTRA_LIVECHECK_VAULT_PATH", "").strip()
     if not address or not token or not path:
         raise LiveCheckFailure(
             "vault check requires ARTIO_ORCHESTRA_LIVECHECK_VAULT_ADDR, "
-            "ARTIO_ORCHESTRA_LIVECHECK_VAULT_TOKEN, and ARTIO_ORCHESTRA_LIVECHECK_VAULT_PATH"
+            "ARTIO_ORCHESTRA_LIVECHECK_VAULT_TOKEN_FILE, and ARTIO_ORCHESTRA_LIVECHECK_VAULT_PATH"
         )
     client = UrllibVaultClient(address, token)
     broker = workload_identity_broker(vault_client=client)
@@ -234,7 +241,11 @@ def check_azure_wi() -> str:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Live workload-identity acceptance checks")
     parser.add_argument("--only", action="append", choices=CHECKS, default=[])
+    from artio_orchestra_core import secretenv
+
+    secretenv.add_arguments(parser)
     arguments = parser.parse_args(argv)
+    secretenv.configure_from_arguments(arguments)
 
     selected = arguments.only or [
         name

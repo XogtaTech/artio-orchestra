@@ -1,13 +1,12 @@
 import argparse
 import json
-import os
 import sys
 from dataclasses import asdict
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from ci.check_schema_compatibility import check_repository
-from artio_orchestra_core import ContractCodec
+from artio_orchestra_core import ContractCodec, secretenv
 from artio_orchestra_master import (
     EnvironmentKind,
     PostgresEnvironmentRegistry,
@@ -156,6 +155,7 @@ def _environment_registry(postgres_dsn: Optional[str]) -> PostgresEnvironmentReg
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="artio-orchestra")
+    secretenv.add_arguments(parser)
     commands = parser.add_subparsers(dest="command", required=True)
     schema_command = commands.add_parser("schema", help="Inspect message contracts")
     schema_commands = schema_command.add_subparsers(dest="schema_command", required=True)
@@ -179,7 +179,8 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument(
             "--postgres-dsn-env",
             default="ARTIO_ORCHESTRA_POSTGRES_DSN",
-            help="environment variable containing the PostgreSQL DSN",
+            help="environment variable naming the PostgreSQL DSN; a DSN with a password "
+            "is read from <NAME>_FILE (see --allow-env-secrets)",
         )
         command.add_argument("--project-id", required=True)
         command.add_argument("--json", action="store_true", dest="as_json")
@@ -229,9 +230,10 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(arguments: Optional[Sequence[str]] = None) -> int:
     parsed = _parser().parse_args(arguments)
+    secretenv.configure_from_arguments(parsed)
     try:
         postgres_dsn = (
-            os.environ.get(parsed.postgres_dsn_env)
+            secretenv.load(parsed.postgres_dsn_env, dsn=True)
             if parsed.command == "environment"
             else None
         )

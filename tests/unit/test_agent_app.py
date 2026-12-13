@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from artio_orchestra_agent.app import AgentApplication, AgentSettings
+from tests.secret_files import secret_file
 
 
 def environment():
@@ -14,7 +15,7 @@ def environment():
         "ARTIO_ORCHESTRA_REPOSITORY_ROOT": "/app",
         "ARTIO_ORCHESTRA_KAFKA_BOOTSTRAP_SERVERS": "kafka.artio-orchestra.internal:9094",
         "ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME": "finance-agent-a",
-        "ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD": "mounted-secret",
+        "ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD_FILE": secret_file("mounted-secret"),
         "ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION": "/var/run/artio-orchestra/kafka/ca.crt",
         "ARTIO_ORCHESTRA_KAFKA_SSL_CERTIFICATE_LOCATION": "/var/run/artio-orchestra/kafka/tls.crt",
         "ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION": "/var/run/artio-orchestra/kafka/tls.key",

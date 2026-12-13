@@ -8,8 +8,15 @@ master:
   # PostgreSQL, so a second replica can come up beside the first. A small
   # cluster with no room for two masters sets Recreate.
   updateStrategy: ""
+  # The group the pods run with. Secrets are mounted as owner-only files
+  # (defaultMode 0400) and named to the processes by NAME_FILE variables,
+  # because Artio Orchestra refuses a secret in a plain environment variable
+  # by default; the kubelet gives the files this group, which is how the
+  # image's non-root user (uid and gid 10001) reads them.
+  fsGroup: 10001
   # The Master keeps all of its state in PostgreSQL. The Secret holds the
-  # DSN, passed to every Master process as ARTIO_ORCHESTRA_POSTGRES_DSN.
+  # DSN, mounted into every Master process as a file and named by
+  # ARTIO_ORCHESTRA_POSTGRES_DSN_FILE.
   postgres:
     secretName: artio-orchestra-master-postgres
     secretKey: dsn
