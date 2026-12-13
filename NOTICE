@@ -1,0 +1,16 @@
+Artio Orchestra
+Copyright 2026 Xogta Technologies Limited
+
+This product includes software developed at Xogta Technologies Limited.
+
+Licensed under the Business Source License 1.1, converting to the Apache
+License, Version 2.0 on the Change Date stated in LICENSE. Production use is
+granted to organizations with fewer than 50 employees and less than
+US$50,000,000 in annual revenue; others need a commercial license (see the
+Additional Use Grant in LICENSE). All intellectual property rights in this
+software are owned by Xogta Technologies Limited.
+
+The Master and Agent container images also contain the third-party Python
+packages and, in the Master image, the JavaScript packages of the operator
+console that are listed in THIRD_PARTY_NOTICES.md, each under its own
+license.

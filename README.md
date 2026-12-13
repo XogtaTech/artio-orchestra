@@ -200,4 +200,7 @@ first public release. Production use is free for an organization that, with its
 affiliates, has fewer than 50 employees and less than US$50 million in annual
 revenue; any other production deployment needs a commercial licence from Xogta
 Technologies Limited. Development, testing and evaluation are free for
-everyone. Third-party dependencies retain their respective licenses.
+everyone. Third-party dependencies retain their respective licenses; those
+shipped in the container images are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and [NOTICE](NOTICE) holds
+the attribution notice.
