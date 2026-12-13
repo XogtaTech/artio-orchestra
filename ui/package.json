@@ -1,7 +1,7 @@
 {
   "name": "@xogtatech/artio-orchestra-ui",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "BUSL-1.1",
   "version": "0.1.0",
   "type": "module",
   "scripts": {
