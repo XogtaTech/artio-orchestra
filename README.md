@@ -1,224 +1,163 @@
 # Artio Orchestra
 
-Controlled multi-Airflow central orchestration engine — orchestration without a DAG per job.
+Controlled multi-Airflow central orchestration engine — orchestration without a
+DAG per job.
 
-## Licensing
+A central **Master** holds job definitions, schedules, calendars, dependencies
+and resource pools, decides when each job is due, and dispatches it over Kafka
+(or PostgreSQL) to an **Agent** running next to an Airflow in the environment
+where the work belongs — on-prem, AKS, GKE or EKS. Every Agent runs the same
+single generic DAG; a job is data, not code, so adding one never means writing
+or deploying a DAG file. Importers bring AutoSys, Control-M and Tidal
+definitions across.
 
-Artio Orchestra is source-available under the **Business Source License 1.1**
-([LICENSE](LICENSE)), converting to Apache-2.0 four years after each version's first public release. Production use
-is free for an organization that, with its affiliates, has fewer than 50
-employees and less than US$50 million in annual revenue; any other production
-deployment needs a commercial licence from Xogta Technologies Limited.
-Development, testing and evaluation are free for everyone. Third-party
-dependencies retain their respective licenses.
+## Status
+
+**Pre-1.0 (0.1.0), source-available.** The Master, Agent, contracts, Helm
+charts and importers are implemented and tested in CI against PostgreSQL 17
+and 18 and a real Kafka broker. There are no tagged releases yet; pin a commit.
+
+What has been measured, on one machine against PostgreSQL 17
+([docs/scheduler-benchmark.md](docs/scheduler-benchmark.md)): a single
+scheduler dispatches 925–937 due jobs a second through the PostgreSQL dispatch
+ledger; four partitioned schedulers reach 3,015 jobs a second. Those numbers
+exclude Kafka, the dispatch outbox, Agents and workload launch. No
+end-to-end deployment benchmark has been published.
+
+What has not been proven here: the installed two-node kind flow from
+definition to outcome (`ci/smoke-kind.sh`, gap G9 in
+[docs/architecture.md](docs/architecture.md)), live calls to the managed
+runtimes (Databricks, EMR, Dataproc, Glue, Synapse and the rest — the drivers
+are tested against fakes, live validation is the deployment's), and the cloud
+identity providers against real IAM (`ci/livecheck_credentials.py` exists to
+run per environment).
 
 ## Shape
-- **master/** — on-prem trusted control plane: authoring UI backend, global scheduler, dispatcher, registry, outcome consumer.
-- **agent/** — distributed Child / scheduler agents: consume work over Kafka, run the ONE generic DAG, launch typed runtimes via drivers, report outcomes.
-- **schemas/** — source-of-truth ③/④ message contracts (standard envelope + extra_attributes tail).
-- **libs/** — shared core, kafka, identity (② chain), storage, calendar, secrets.
-- **ui/** — ⑤ scheduling UI (Tidal/Control-M/Autosys-like).
-- **runtime_images/** — Artio Orchestra-provided local runtime images.
-- **deploy/** — Helm charts + per-cloud overlays (onprem/aks/gke/eks) + Kafka + external-secrets. `deploy/terraform/` holds only a README describing the cloud IaC still to be written; there is no Terraform code yet.
-- **migration/** — Autosys / Control-M / Tidal importers. AutoSys: real-dump
-	tolerant (comment banners, insert_machine blocks, split job_type lines,
-	box containers as no-op markers with STARTED edges to children, word
-	operators, minute-threshold alarms). Control-M: Command/Script/
-	EmbeddedScript jobs (both field spellings), Defaults.Job scoping,
-	SubFolder nesting, Type:Flow sequences as SUCCESS edges, Automation-API If
-	blocks (Mail → NOTIFY, corrective Run → FORCE_DOWNSTREAM), MonthDays +
-	WeekDays compiled into exact cron. Tidal JSON plus the documented TES servlet XML (the format Tidal's own
-	REST API and Transporter speak — job elements, repeat-interval crons,
-	duration timeouts, concurrency; dependencies/calendars live in separate
-	Tidal objects). Semantics without exact
-	Artio Orchestra equivalents are rejected explicitly, never approximated silently.
-	Validated against public corpora: an 82-job real-world JIL and BMC's
-	official automation-api-quickstart samples.
 
-## Key invariants
-- Master/Child communication = Kafka by default (real-time bus), with an
-  explicit opt-in PostgreSQL transport (`ARTIO_ORCHESTRA_TRANSPORT=postgres`) running the
-  identical MessageBus contract for mature workspaces without Kafka
-  ([ADR 0002](docs/adr/0002-postgres-transport-fallback-and-shared-agent-journal.md)).
-  PostgreSQL may persist Master control-plane state and Airflow metadata, but is
-  never an implicit comms bus.
-- One generic, attribute-driven DAG. New standard field = update it once; new extra_attributes key = zero DAG change.
-- Runtime job = runtime_type (what) x Target Environment (where: k8s_cluster | dedicated cloud project). Agent->environment is 1:N.
-- Master safely on-prem; children/agents distributed across on-prem/AKS/GKE/EKS.
+- **master/** — on-prem trusted control plane: API and console backend, global
+  scheduler, dispatcher, registry, outcome consumer.
+- **agent/** — distributed agents: consume work, run the one generic DAG,
+  launch typed runtimes via drivers, report outcomes.
+- **schemas/** — Avro message contracts (standard envelope plus an opaque
+  `extra_attributes` tail), with full-transitive compatibility checks.
+- **libs/** — shared core, Kafka/PostgreSQL bus, identity broker, storage,
+  calendar, secrets.
+- **ui/** — the operator console, shipped inside the Master image.
+- **runtime_images/** — the local runtime images (Python, SQL, Java, Spark).
+- **deploy/** — Helm charts (master, agent, Kafka via Strimzi, PostgreSQL for
+  smoke/dev), per-cloud overlays, External Secrets contract, IAM notes.
+- **migration/** — AutoSys JIL, Control-M JSON and Tidal JSON/TES XML
+  importers. Semantics without an exact Orchestra equivalent are rejected,
+  never approximated. Validated against an 82-job real-world JIL and BMC's
+  automation-api-quickstart samples.
 
-See docs/ and the "Artio Orchestra" project design docs for the full rationale.
-The [implemented architecture and gap register](docs/architecture.md) shows the
-current runtime topology and production-readiness gaps.
+Key invariants:
 
-## Implemented foundation
+- Master/Agent communication is Kafka by default, with an explicit opt-in
+  PostgreSQL transport (`ARTIO_ORCHESTRA_TRANSPORT=postgres`) running the same
+  MessageBus contract ([ADR 0002](docs/adr/0002-postgres-transport-fallback-and-shared-agent-journal.md)).
+  PostgreSQL holds Master state and Airflow metadata but is never an implicit
+  bus.
+- PostgreSQL is the only store. The Master and the Agent refuse to start
+  without a DSN (`ARTIO_ORCHESTRA_POSTGRES_DSN` for the Master,
+  `ARTIO_ORCHESTRA_JOURNAL_DATABASE` or the bus database for the Agent).
+- One generic, attribute-driven DAG. A new standard field means one DAG
+  change; a new `extra_attributes` key means none.
+- A runtime job is a runtime type (what) times a target environment (where).
+  One Agent may serve many environments.
 
-The first executable vertical slice is available:
+The full capability list is in [docs/capabilities.md](docs/capabilities.md);
+the governance evidence handoff in
+[docs/governance-handoff.md](docs/governance-handoff.md); everything else in
+[docs/](docs/README.md).
 
-- Versioned Avro contracts for `work.dispatch`, `outcome.progress`, and
-	`outcome.final`, with full-transitive registry policy.
-- Python domain models and Avro codecs that preserve `extra_attributes` as
-	opaque bytes.
-- Kafka-shaped transport boundary with deterministic tenant/project topics and
-	an in-memory at-least-once adapter for local tests, plus a production
-	`confluent-kafka` adapter with idempotent publishing and manual commits.
-- Target Environment registry, scoped identity resolution, Master dispatcher,
-	Agent work consumer, local runtime driver, outcome reporter, and Master
-	outcome consumer.
-- PostgreSQL-backed environment/job registry with optimistic versions, persistent
-	agent bindings and delegation grants, environment/dependency references, and
-	dependency-cycle rejection, validated against PostgreSQL 17. The Master and
-	the Agent keep all of their state in PostgreSQL and refuse to start without
-	a DSN (`ARTIO_ORCHESTRA_POSTGRES_DSN` for the Master,
-	`ARTIO_ORCHESTRA_JOURNAL_DATABASE` or the postgres bus database for the Agent).
-- An identity broker that routes `irsa:`, `gke-wi:`, `azure-wi:`, `spiffe:` and
-	`vault:` references to a provider and issues a short-lived lease scoped to
-	the environment, project and agent. Only Vault has a concrete provider
-	(opt-in, given an `hvac`-compatible client; it dispatches a response-wrapped
-	handle). The cloud schemes and SPIFFE are reference providers: they validate
-	the reference and pass it through, and the platform (an EKS service account,
-	GKE/Azure workload identity) exchanges it for credentials; Orchestra makes no
-	STS `AssumeRoleWithWebIdentity` or other cloud SDK call. A native client can be
-	injected per scheme (`workload_identity_broker(native_clients=...)`); none is
-	shipped. See `libs/artio_orchestra_identity`. Job-level identity overrides
-	require an explicit environment grant.
-- Progress/final correlation and downstream signal collection.
-- Project-scoped governance storage and APIs for OpenLineage run events (the
-	run-event shape, with any `schemaURL`; no spec version is pinned, and the tests
-	use the 2-0-2 schema URL),
-	with idempotent append, run/job queries, arbitrary facet preservation, and
-	shared PostgreSQL persistence.
-- Opt-in governance handoff for ETL, parq, and Artio producers. Local executions
-	materialize a private canonical context, collect schema `1.1.0` evidence, and
-	place bundles up to 512 KiB in the final outcome. Larger or managed-runtime
-	bundles use credential-free durable URIs through injected publisher/resolver
-	adapters. Evidence is signed over canonical JSON with Ed25519 and verified
-	against the trusted key bound to the outcome source. Master enforces the
-	outcome correlation root and imports artifacts, dataset versions, evidence
-	events, and OpenLineage events idempotently before acknowledging the outcome.
-	Malformed governance evidence is quarantined without blocking later outcomes.
-- A single generic DAG interpreter that maps every standard dispatch field into
-	an immutable execution plan, selects drivers by `runtime_type`, and forwards
-	opaque job attributes byte-for-byte.
-- Shared named business calendars with holiday/override rules and positive or
-	negative nth-business-day resolution for Master-side time triggers.
-- Master-side evaluation for calendar/cron time triggers, cross-project and
-	named-signal dependencies, events, global resources/concurrency, and start/SLA
-	guards, with local file-watch details forwarded to agents.
-- Agent-side arrival/modify/delete file watches with size, stability, and timeout
-	rules, plus local resource leases that block execution without acknowledging
-	the Kafka work record. A watch may name a **JSON control file (marker)**:
-	its arrival releases the run, its fields become `ARTIO_ORCHESTRA_PARAM_<NAME>` (a
-	`business_date`/`effective_date` becomes the run's effective date), its path
-	travels as `ARTIO_ORCHESTRA_MARKER_FILE` for the job to reconcile what it promises
-	(records, bytes, sha256/md5/sha1/crc32), and the Agent renames a released
-	marker `<name>.used` after its run succeeds — so a restarted Agent does not
-	release it again, and a failed run leaves it alone. A dispatch waiting on a
-	local condition is re-checked every cycle, not once per bus lease.
-- The scheduler runs **dependency-only jobs once per completion of what they
-	wait for** (their slot is the moment their dependencies last finished, not
-	the clock), requires every dependency to have completed *since the job's own
-	last run*, requires dependencies that disagree on identity parameters to
-	settle first, and **settles a slot that came due while the job was disabled
-	as skipped** — enabling a job is not a request to catch up. In-flight
-	dispatches hold the slot; a watcher is silent, so it never becomes a job's
-	latest outcome and stalls its dependents.
-- Run parameters flow through the graph: a dependent run **inherits the
-	parameters of the runs it waited for**, marked as such and ranked lowest —
-	the control file, then the run's own request, outrank them.
-- The Postgres bus commits offsets as a contiguous prefix; an acknowledged
-	record behind a straggler is remembered, not redelivered.
-- Resumable managed-service execution within a live Agent process across
-	Databricks, Lambda, Dataflow, Cloud Functions, EMR, Dataproc, Glue, Azure
-	Synapse, and Azure Functions, with stable run correlation, driver cancellation,
-	and terminal acknowledgement. Managed clients are constructed from chart
-	values (`ARTIO_ORCHESTRA_MANAGED_RUNTIMES`, optional `artio-orchestra[aws|gcp|azure]` SDK extras),
-	retry transient provider faults with capped exponential backoff (client
-	errors fail fast), paginate reconciliation scans, and persist synchronous
-	invocation results durably so agent restarts still deliver terminal
-	outcomes. Live provider-API validation remains deployment-owned.
-- Local executions stream stdout/stderr to per-run log files while running,
-	cap in-memory capture at 1 MiB per stream, kill whole process groups on
-	timeout, and refuse container runtimes without an explicit command.
-- The scheduler jumps cron triggers directly between matching minutes,
-	evaluates jobs in priority order, escalates `must_complete_by` breaches of
-	active work through the notification outbox exactly once per deadline, and
-	is load-tested at 10,000 schedules with concurrent-leader contention drills.
-- Agent Helm deployment pinned to the official Airflow `1.22.0` chart with
-	KubernetesExecutor, triggerer, external metadata Postgres, one mounted generic
-	DAG, and a hardened Kafka consumer pod.
-- Provider-neutral Airflow task specifications mapping local plans to
-	KubernetesPodOperator settings and managed-service plans to deferrable provider
-	operators without importing Airflow into shared orchestration libraries.
-	- Executable Agent process bootstrap with validated environment configuration,
-	  secure Kafka/TLS wiring, continuous polling, and graceful SIGTERM/SIGINT
-	  shutdown for Kubernetes operation.
-- Helm charts for the master and agent: a worker probe timeout value
-	(`health.probeTimeoutSeconds`, 5 s default), agent deployments replaced
-	(`Recreate`) rather than rolled — one agent per state volume — and a
-	`master.updateStrategy` override, because a rolling master needs cluster
-	headroom a small one does not have. The EKS agent reports its heartbeat
-	under its own child-Airflow reference, so two agents no longer share one
-	heartbeat row.
+## Install
 
-## Local development
+### Local development
 
-Requires Python 3.9 or newer.
-
-From the source-only delivery root, use the bootstrap so the bundled governance
-bindings are installed before Artio Orchestra's exact `1.1.0` dependency is resolved:
-
-```bash
-./bootstrap-python.sh artio-orchestra
-artio-orchestra/.venv/bin/python -m pytest artio-orchestra/tests
-```
-
-For a manual install, install the bundled package first:
+Python 3.11 is what CI and the images use (`pyproject.toml` still admits 3.9;
+`constraints.txt` is resolved for 3.11 and newer). Every package, direct and
+transitive, is pinned in [`constraints.txt`](constraints.txt):
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install --upgrade pip setuptools
-.venv/bin/python -m pip install -e ../xogtatech-platform-shared/governance-contract/generated/python
-.venv/bin/python -m pip install -e '.[dev]'
-.venv/bin/pytest
+.venv/bin/python -m pip install -c constraints.txt --upgrade pip
+.venv/bin/python -m pip install -c constraints.txt -e '.[dev,kafka]'
+sh ci/check.sh
 ```
 
-Tests that store anything need PostgreSQL, Orchestra's only database. Point
+The optional `governance` extra installs the published bundle parser
+(`xogtatech-governance-bindings==1.1.0`); without it
+`artio_orchestra_master.governance_bundle` stands in, and CI runs without
+it. The `aws`, `gcp` and `azure` extras add the SDKs the managed
+runtime drivers need.
+
+Tests that store anything need PostgreSQL. Point
 `ARTIO_ORCHESTRA_TEST_POSTGRES_DSN` at a database the tests may create schemas
-in (CI runs a `postgres:17` service for this); each test gets an empty schema
-and drops it afterwards. Without the variable those tests skip and say why.
+in; each test gets an empty schema and drops it afterwards. Without the
+variable those tests skip and say why. `ARTIO_ORCHESTRA_TEST_KAFKA_BOOTSTRAP`
+does the same for the broker-backed tests.
 
-Install the optional native Kafka client when connecting to a broker:
+`tests/integration/test_local_orchestration.py` runs the whole flow without
+external infrastructure. `sh ci/smoke-kind.sh` validates the charts and, with
+`ARTIO_ORCHESTRA_RUN_KIND_SMOKE=1`, builds the images and installs them on a
+disposable two-node kind cluster with Strimzi.
 
-```bash
-.venv/bin/python -m pip install -e '.[kafka]'
-```
+### Kubernetes
 
-Production clients require `SASL_SSL`, SCRAM credentials, a trusted CA, and
-mounted client certificate/key paths. Broker credentials and private keys are
-never read from repository configuration.
-
-The Strimzi chart in `deploy/helm/kafka` provisions an on-prem KRaft cluster,
-durable topics, and literal per-project ACLs. Render the included example with:
+The charts in `deploy/helm/` install the Master, the Agent (pinned to the
+official Airflow `1.22.0` chart with KubernetesExecutor) and, optionally, a
+Strimzi Kafka cluster with per-project ACLs. Images and charts are published to
+`ghcr.io/xogtatech` on a tag, signed with cosign, with SBOM and provenance.
+Production Kafka clients require `SASL_SSL`, SCRAM credentials and a trusted
+CA; broker credentials and private keys are never read from repository
+configuration. The PostgreSQL chart is for smoke tests and development; a
+production Master points at an external PostgreSQL server.
 
 ```bash
 helm lint deploy/helm/kafka -f deploy/helm/kafka/values.example.yaml
-helm template artio-orchestra-kafka deploy/helm/kafka \
-	--namespace artio-orchestra-kafka \
-	-f deploy/helm/kafka/values.example.yaml
 ```
 
-The integration test in `tests/integration/test_local_orchestration.py` runs the
-whole implemented flow without external infrastructure. For Kubernetes chart
-and API validation, run `sh ci/smoke-kind.sh`; it always runs that flow and can
-create a disposable two-node kind cluster when `ARTIO_ORCHESTRA_RUN_KIND_SMOKE=1`.
-Orchestra's stores are tested against a real PostgreSQL service in CI, as is
-the optional PostgreSQL transport bus (`ARTIO_ORCHESTRA_TEST_POSTGRES_DSN` gates those suites). In postgres
-transport mode agents may run multiple replicas against the shared execution
-journal ([ADR 0002](docs/adr/0002-postgres-transport-fallback-and-shared-agent-journal.md));
-Kafka mode remains single-replica per agent. The kind preflight builds the
-Master and Agent images locally, loads them onto both nodes, installs the
-Strimzi operator, and waits for the Kafka cluster; the remaining installed
-define-to-outcome assertion is tracked as G9 in `docs/architecture.md`.
+Then follow [docs/operator-quickstart.md](docs/operator-quickstart.md): define
+a job, run it, find out what happened.
+
+## Authentication and trust
+
+Orchestra has no identity provider of its own. In full in
+[docs/AUTHENTICATION.md](docs/AUTHENTICATION.md); in short:
+
+- **`jwks`** (the chart's default): RS256 bearer tokens verified against the
+  issuer's JWKS, with issuer and audience checked. Subject, projects and roles
+  come from the token. This is the production mode.
+- **`jwt`**: HS256 tokens with a shared secret.
+- **`header`** (the default outside the chart): operator, project and roles
+  are read from request headers **and not verified**. Safe only behind a proxy
+  that authenticates the caller and overwrites those headers; the
+  administrator role additionally requires `ARTIO_ORCHESTRA_HEADER_TRUST=true`.
+- **Workload identities are mostly pass-through.** Orchestra checks that a
+  project may use an identity in an environment, then dispatches the
+  reference. Only `vault:` is resolved by Orchestra (to a single-use wrapping
+  token); `irsa:`, `gke-wi:`, `azure-wi:` and `spiffe:` are exchanged for
+  credentials by the platform the job runs on, not by Orchestra.
+
+Every mutation, accepted or refused, is recorded in the operator audit table
+and readable per project; each identity lease issued at dispatch is logged
+with a hashed handle. Who may change what is in
+[docs/AUTHORIZATION.md](docs/AUTHORIZATION.md).
+
+## Limits
+
+- **No Terraform or other infrastructure-as-code is provided.** Clusters,
+  networking, IAM, PostgreSQL and Kafka are the deployment's;
+  `deploy/terraform/` contains a note saying so.
+- No login page or browser OIDC flow: in `jwt`/`jwks` mode a proxy must inject
+  the console's bearer token.
+- No native cloud credential exchange (see above).
+- Kafka mode runs one replica per Agent; PostgreSQL transport mode allows
+  several against a shared execution journal.
+- Not run in CI: the kind cluster install, the cloud secret stores behind the
+  External Secrets contract (only the contract is validated), live managed
+  runtimes, and the console end to end in a browser.
 
 ## What CI runs
 
@@ -228,55 +167,19 @@ pytest, the UI's tests and build, and the Helm charts' lint — twice, once
 against a PostgreSQL 17 service and once against PostgreSQL 18, each with a
 single-node Apache Kafka 3.8 (KRaft) service. `ARTIO_ORCHESTRA_TEST_POSTGRES_DSN`
 and `ARTIO_ORCHESTRA_TEST_KAFKA_BOOTSTRAP` are set, so the PostgreSQL-backed
-and broker-backed suites run rather than skip.
+and broker-backed suites run rather than skip. Python packages are installed
+from `constraints.txt`; actions are pinned to commit SHAs.
 
-Not run in CI: `ci/smoke-kind.sh` with `ARTIO_ORCHESTRA_RUN_KIND_SMOKE=1`
-(a two-node kind cluster with Strimzi; too heavy for a hosted runner), the
-cloud secret stores behind the External Secrets contract (only the contract
-is validated), and the operator console end to end in a browser.
+## Security
 
-## Manual governance handoff
+Report vulnerabilities to security@xogtatech.com; see [SECURITY.md](SECURITY.md).
 
-Governance is disabled unless dispatch `extra_attributes` is a JSON object with
-a `artio_orchestra_governance` object. The required fields are `dataset_id`,
-`identity_audit_handle`, `component_version`, and `definition_version`.
-`retention_class`, `classification`, `causation_id`, and `trace_id` are
-optional. Remote executions additionally require credential-free absolute
-`context_uri` and `evidence_uri` values.
+## Licensing
 
-Local jobs receive `--artio-orchestra-context <path> --evidence-out <path>` by default;
-the option names may be overridden with `context_argument` and
-`evidence_argument`. Managed clients pass a versioned URI descriptor through
-their native payload or argument surface. Runtime wrappers are responsible for
-writing context and a signed `{bundle, attestation}` envelope at the declared
-evidence URI. The canonical evidence `correlation_id` is the dispatch message
-ID, which is also the final outcome envelope correlation ID.
-
-Applications using URI transport must inject an adapter with
-`publish_json(path, uri)` into `AgentApplication` and an adapter with
-`read_json(uri)` into `OutcomeConsumerApplication`. These adapters own cloud
-SDK selection and workload credentials; credentials must not be embedded in
-the governance URIs or dispatch metadata.
-
-Governed evidence fails closed unless signing is configured. The Agent reads an
-Ed25519 private PEM from `ARTIO_ORCHESTRA_GOVERNANCE_SIGNING_KEY`; its
-`ARTIO_ORCHESTRA_GOVERNANCE_SIGNING_KEY_ID` defaults to `ARTIO_ORCHESTRA_AGENT_ID`. The Master reads
-`ARTIO_ORCHESTRA_GOVERNANCE_VERIFICATION_KEYS` as a JSON object mapping key IDs to mounted
-public PEM paths. By default an outcome source must equal its attestation key
-ID; rotations can use `ARTIO_ORCHESTRA_GOVERNANCE_SOURCE_KEYS`, a JSON object mapping
-source IDs to trusted key IDs. Private key bytes never enter Kafka metadata.
-
-Inline and URI bundles are verified before any governance write. Invalid
-schema, fields, tenant/project/run linkage, correlation, signature, or missing
-URI configuration raises a governance rejection and is sent to dead letters.
-Resolver and database operational failures retain the normal durable retry
-path. Local context, evidence, and spool directory are deleted after collection
-or failed reporting so governed executions do not accumulate temporary files.
-
-## Operator console
-
-The scheduling UI builds to static assets (`ui/dist`) and ships inside the
-Master image; set `master.api.console.enabled=true` (default) to serve it from
-the API process. Runtime configuration — API base, bus label, auth mode —
-comes from `/ui-config.js` at load time, so one image serves Kafka and
-PostgreSQL transports without rebuilding.
+Artio Orchestra is source-available under the **Business Source License 1.1**
+([LICENSE](LICENSE)), converting to Apache-2.0 four years after each version's
+first public release. Production use is free for an organization that, with its
+affiliates, has fewer than 50 employees and less than US$50 million in annual
+revenue; any other production deployment needs a commercial licence from Xogta
+Technologies Limited. Development, testing and evaluation are free for
+everyone. Third-party dependencies retain their respective licenses.

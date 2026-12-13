@@ -1,9 +1,17 @@
 # Artio Orchestra documentation
 
+- [Authentication and trust](AUTHENTICATION.md) — what is verified and what is trusted from the proxy in front
+- [Who may change what](AUTHORIZATION.md)
+- [Operator quickstart](operator-quickstart.md)
+- [Job onboarding](job-onboarding.md)
 - [Implemented architecture and gap register](architecture.md)
+- [Retention and recovery](retention.md)
+- [Scheduler benchmark](scheduler-benchmark.md)
+- [Spot preemption](SPOT_PREEMPTION.md)
+- [Definition compatibility](definition-compatibility.md)
 - [Governance layer needs and OCDS profile](governance-layer-needs.md)
 - [Authoritative master specification](../artio-orchestra-master-spec.md)
-- [ADR 0001: Kafka and PostgreSQL boundaries](adr/0001-kafka-and-postgresql-boundaries.md)
+- [ADRs](adr/)
 
 The master specification captures product decisions. The architecture page is a
 living implementation snapshot and should be updated as gaps close or decisions
