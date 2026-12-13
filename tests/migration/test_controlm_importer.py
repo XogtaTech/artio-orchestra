@@ -434,46 +434,46 @@ def test_rejects_unmappable_script_and_cyclic_semantics(
         import_controlm_json(json.dumps({"job": definition}), context())
 
 
-def _bmc_fixture(name: str) -> str:
+def _fixture(name: str) -> str:
     from pathlib import Path
 
     return (Path(__file__).parent / "fixtures" / "controlm" / name).read_text()
 
 
-def test_imports_official_bmc_sample_with_defaults_flows_and_monthdays() -> None:
+def test_imports_sample_flow_with_defaults_flows_and_monthdays() -> None:
     imported = import_controlm_json(
-        _bmc_fixture("bmc_official_sample_flow.json"), context()
+        _fixture("depot_nightly_flow.json"), context()
     )
 
     by_id = {item.job.job_id: item for item in imported}
-    assert set(by_id) == {"CommandJob", "ScriptJob"}
+    assert set(by_id) == {"RefreshStock", "PublishPriceFile"}
 
-    command = by_id["CommandJob"]
+    command = by_id["RefreshStock"]
     trigger = command.schedule.time_trigger
     # MonthDays + WeekDays + FromTime compile into one exact cron expression;
     # standard cron ORs day-of-month and day-of-week like Control-M does.
-    assert trigger.cron == "0 3 22,1,11 * 0,1,2,3,4"
-    assert trigger.months == frozenset({1, 10, 12})
+    assert trigger.cron == "30 2 5,15,25 * 0,2,4"
+    assert trigger.months == frozenset({3, 6, 9, 12})
     # Defaults.Job mail actions route failure notifications on both jobs.
     assert [
         (action.on.value, action.action_type.value, action.parameters["channel"])
         for action in command.schedule.actions
-    ] == [("FAILURE", "NOTIFY", "team@mycomp.com")]
+    ] == [("FAILURE", "NOTIFY", "depot-oncall@example.com")]
 
-    script = by_id["ScriptJob"]
-    assert script.job.launch_spec.command == ["/bin/sh", "-c", "SCRIPT_PATH SCRIPT_NAME"]
+    script = by_id["PublishPriceFile"]
+    assert script.job.launch_spec.command == ["/bin/sh", "-c", "/opt/depot/scripts publish-prices.sh"]
     assert [
         (dependency.job_id, dependency.condition.value)
         for dependency in script.schedule.dependencies
-    ] == [("CommandJob", "SUCCESS")]
+    ] == [("RefreshStock", "SUCCESS")]
 
 
-def test_imports_bmc_subfolder_sample_and_tolerates_folder_metadata() -> None:
+def test_imports_subfolder_sample_and_tolerates_folder_metadata() -> None:
     imported = import_controlm_json(
-        _bmc_fixture("bmc_subfolder_editing.json"), context()
+        _fixture("depot_maintenance_subfolders.json"), context()
     )
 
-    assert [item.job.job_id for item in imported] == ["job_to_modify", "good_Job"]
+    assert [item.job.job_id for item in imported] == ["rotate_spool", "check_label_stock"]
     assert all(item.schedule is None for item in imported)
 
 

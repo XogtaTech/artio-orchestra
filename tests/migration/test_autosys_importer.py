@@ -237,7 +237,7 @@ REAL_WORLD_FIXTURE = (
     __import__("pathlib").Path(__file__).parent
     / "fixtures"
     / "autosys"
-    / "example_realworld.jil"
+    / "warehouse_nightly.jil"
 )
 
 
@@ -267,26 +267,26 @@ def test_realworld_dump_imports_boxes_conditions_and_alarms() -> None:
     )
     imported = import_jil(document, _realworld_context())
 
-    assert len(imported) == 82
+    assert len(imported) == 28
     scheduled = [item for item in imported if item.schedule is not None]
-    assert len(scheduled) == 82
+    assert len(scheduled) == 28
     noops = [
         item
         for item in imported
         if item.job.launch_spec.command == ["/bin/sh", "-c", ":"]
     ]
-    assert len(noops) == 8  # the eight box containers
+    assert len(noops) == 7  # five box containers and two file watchers
     conditions = sum(len(item.schedule.dependencies) for item in scheduled)
-    assert conditions == 111
+    assert conditions == 36
     time_triggers = sum(1 for item in scheduled if item.schedule.time_trigger)
-    assert time_triggers == 29
+    assert time_triggers == 6
     notifies = sum(
         1
         for item in scheduled
         for action in item.schedule.actions
         if action.action_type.value == "NOTIFY"
     )
-    assert notifies == 103
+    assert notifies == 27
 
 
 def test_realworld_dump_rejects_notrunning_with_actionable_message() -> None:

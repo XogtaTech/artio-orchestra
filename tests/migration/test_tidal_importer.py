@@ -315,25 +315,38 @@ def test_imports_documented_tes_xml_contract() -> None:
     from pathlib import Path
 
     document = (
-        Path(__file__).parent / "fixtures" / "tidal" / "tes_job_create.xml"
+        Path(__file__).parent / "fixtures" / "tidal" / "tes_cold_chain_jobs.xml"
     ).read_text()
 
     imported = import_tidal_xml(document, context())
 
     by_id = {item.job.job_id: item for item in imported}
-    assert set(by_id) == {"abc_job1", "abc_job2"}
+    assert set(by_id) == {"dock_temp_poll", "dock_temp_archive", "cold_chain_rollup"}
 
-    cyclic = by_id["abc_job1"]
-    assert cyclic.job.launch_spec.command == ["/bin/sh", "-c", "hostname"]
-    assert cyclic.job.timeout_seconds == 3600
-    assert cyclic.job.launch_spec.resources.max_concurrent == 2
-    assert cyclic.schedule.group_id == "Finance Group"
+    cyclic = by_id["dock_temp_poll"]
+    assert cyclic.job.name == "Poll dock temperature sensors"
+    assert cyclic.job.launch_spec.command == [
+        "/bin/sh", "-c", "/opt/coldchain/bin/poll-sensors.sh --dock all"
+    ]
+    assert cyclic.job.timeout_seconds == 2700
+    assert cyclic.job.launch_spec.resources.max_concurrent == 3
+    # An agent id with no configured agent list keeps the default binding.
+    assert cyclic.job.launch_spec.target_environment_ref == "finance-default"
+    assert cyclic.schedule.group_id == "Cold Chain"
     # Even 15-minute repeat intervals map to exact cron steps.
     assert cyclic.schedule.time_trigger.cron == "*/15 * * * *"
 
-    disabled = by_id["abc_job2"]
+    disabled = by_id["dock_temp_archive"]
     assert disabled.job.enabled is False
     assert disabled.schedule is None
+
+    # Whole-hour intervals that divide the day map to hour steps, and a
+    # configured agent list selects its binding.
+    rollup = by_id["cold_chain_rollup"]
+    assert rollup.schedule.time_trigger.cron == "0 */2 * * *"
+    assert rollup.schedule.group_id is None
+    assert rollup.job.launch_spec.target_environment_ref == "finance-eks-ha"
+    assert rollup.job.launch_spec.runtime_identity_ref == "irsa:finance-ha"
 
 
 def test_rejects_tes_xml_with_uneven_repeat_interval() -> None:

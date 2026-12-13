@@ -1,0 +1,25 @@
+{
+  "DepotMaintenance": {
+    "Type": "Folder",
+    "ControlmServer": "ctm-depot",
+    "CreatedBy": "depot.ops",
+    "Comment": "Hand-run maintenance tasks, grouped by area",
+    "Revision": 7,
+    "Housekeeping": {
+      "Type": "SubFolder",
+      "Description": "Log and spool housekeeping",
+      "rotate_spool": {
+        "Type": "Job:Command",
+        "Command": "/opt/depot/bin/rotate-spool.sh --keep 14",
+        "RunAs": "depotsvc",
+        "Host": "depot-runner-02"
+      }
+    },
+    "check_label_stock": {
+      "Type": "Job:Command",
+      "Command": "/opt/depot/bin/label-stock.sh --warn-below 500",
+      "RunAs": "depotsvc",
+      "Host": "depot-runner-02"
+    }
+  }
+}

@@ -77,8 +77,8 @@ run per environment).
   smoke/dev), per-cloud overlays, External Secrets contract, IAM notes.
 - **migration/** — AutoSys JIL, Control-M JSON and Tidal JSON/TES XML
   importers. Semantics without an exact Orchestra equivalent are rejected,
-  never approximated. Validated against an 82-job real-world JIL and BMC's
-  automation-api-quickstart samples.
+  never approximated. Tested against original fixtures that cover each
+  format's constructs.
 
 Key invariants:
 

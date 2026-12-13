@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Original fixture written for the Artio Orchestra Tidal importer tests.
+     Job names, groups and commands are invented; the element names follow
+     the TES servlet XML job contract. -->
+<feed xmlns="http://purl.org/atom/ns#">
+  <entry>
+    <tes:Job.create xmlns:tes="http://www.tidalsoftware.com/client/tesservlet">
+      <tes:job>
+        <tes:id>4101</tes:id>
+        <tes:name>dock_temp_poll</tes:name>
+        <tes:description>Poll dock temperature sensors</tes:description>
+        <tes:type>2</tes:type>
+        <tes:parentname>Cold Chain</tes:parentname>
+        <tes:agentid>dock-sensor-agent</tes:agentid>
+        <tes:command>/opt/coldchain/bin/poll-sensors.sh --dock all</tes:command>
+        <tes:repeatinterval>15</tes:repeatinterval>
+        <tes:durationmaximum>45</tes:durationmaximum>
+        <tes:concurrency>3</tes:concurrency>
+        <tes:active>Y</tes:active>
+      </tes:job>
+    </tes:Job.create>
+  </entry>
+  <entry>
+    <tes:Job.create xmlns:tes="http://www.tidalsoftware.com/client/tesservlet">
+      <tes:job>
+        <tes:id>4102</tes:id>
+        <tes:name>dock_temp_archive</tes:name>
+        <tes:type>2</tes:type>
+        <tes:parentname>Cold Chain</tes:parentname>
+        <tes:command>/opt/coldchain/bin/archive-readings.sh --older-than 30d</tes:command>
+        <tes:active>N</tes:active>
+      </tes:job>
+    </tes:Job.create>
+  </entry>
+  <entry>
+    <tes:Job.create xmlns:tes="http://www.tidalsoftware.com/client/tesservlet">
+      <tes:job>
+        <tes:id>4103</tes:id>
+        <tes:name>cold_chain_rollup</tes:name>
+        <tes:description>Two-hourly excursion rollup</tes:description>
+        <tes:type>2</tes:type>
+        <tes:agentid>finance-agents</tes:agentid>
+        <tes:command>/opt/coldchain/bin/rollup.sh</tes:command>
+        <tes:repeatinterval>120</tes:repeatinterval>
+        <tes:active>Y</tes:active>
+      </tes:job>
+    </tes:Job.create>
+  </entry>
+</feed>

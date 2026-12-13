@@ -1,8 +1,11 @@
 # Tidal fixture provenance
 
-No public Tidal job-definition dumps exist (exports require the licensed
-Transporter utility). `tes_job_create.xml` follows the documented TES servlet
-XML contract from Cisco's official "TWA REST API Reference Guide" (Job.create
-example, page 38) — the format every Tidal customer can dump through their own
-REST API. The legacy `finance_close.json` shape is Artio Orchestra-defined and kept for
-regression only.
+All fixtures in this directory are original, written for this repository.
+Group, job and command names are invented; only the TES servlet XML element
+names are taken from the format itself.
+
+- `tes_cold_chain_jobs.xml`: command jobs as TES XML job elements, covering
+  minute and hour repeat intervals, maximum duration, concurrency, parent
+  group, agent-list binding, and an inactive job.
+- `finance_close.json`: the Artio Orchestra-defined JSON shape, kept for
+  regression.

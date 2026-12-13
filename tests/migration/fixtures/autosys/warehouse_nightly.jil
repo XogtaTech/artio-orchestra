@@ -1,0 +1,253 @@
+/* -----------------------------------------------------------------
+ * Warehouse nightly cycle
+ *
+ * Original fixture written for the Artio Orchestra AutoSys importer
+ * tests. Job names, hosts, paths and commands are invented. It is laid
+ * out the way an autorep dump is: comment banners, machine definitions,
+ * boxes, and jobs that split their job_type onto its own line.
+ * ----------------------------------------------------------------- */
+
+/* ------------------------- machines ------------------------------ */
+
+insert_machine: whbatch01
+type: a
+max_load: 80
+factor: 1.0
+description: "Primary warehouse batch host"
+
+insert_machine: whbatch02
+type: a
+max_load: 40
+factor: 0.5
+
+/* --------------------- wh_inbound_box ---------------------------- */
+
+insert_job: wh_inbound_box   job_type: BOX
+owner: whops
+permission:
+date_conditions: 1
+days_of_week: mo,tu,we,th,fr
+start_times: "21:00"
+run_calendar: wh_operating_days
+description: "Inbound receipts"
+alarm_if_fail: 1
+
+insert_job: wh_rcv_poll_asn
+job_type: CMD
+box_name: wh_inbound_box
+command: /opt/wh/bin/poll-asn.sh --site north
+machine: whbatch01
+owner: whops
+std_out_file: /var/log/wh/poll-asn.out
+std_err_file: /var/log/wh/poll-asn.err
+n_retrys: 2
+max_run_alarm: 30
+alarm_if_fail: 1
+
+insert_job: wh_rcv_asn_arrival
+job_type: FW
+box_name: wh_inbound_box
+machine: whbatch01
+watch_file: /data/wh/inbound/asn_*.xml
+watch_file_min_size: 2048
+watch_interval: 60
+alarm_if_fail: 1
+
+insert_job: wh_rcv_load_asn   job_type: c
+box_name: wh_inbound_box
+command: /opt/wh/bin/load-asn.sh /* reads every pending ASN file */ --strict
+machine: whbatch01
+condition: s(wh_rcv_poll_asn) and s(wh_rcv_asn_arrival)
+term_run_time: 40
+alarm_if_fail: 1
+alarm_if_terminated: 1
+
+insert_job: wh_rcv_match_po   job_type: c
+box_name: wh_inbound_box
+command: /opt/wh/bin/match-po.sh
+machine: whbatch02
+condition: s(wh_rcv_load_asn, 06.00)
+n_retrys: 1
+alarm_if_fail: 1
+
+insert_job: wh_rcv_exceptions   job_type: c
+box_name: wh_inbound_box
+description: "Raise receiving exceptions"
+command: /opt/wh/bin/receiving-exceptions.sh
+machine: whbatch02
+condition: f(wh_rcv_match_po) | f(wh_rcv_load_asn)
+alarm_if_fail: 1
+
+insert_job: wh_rcv_putaway   job_type: c
+box_name: wh_inbound_box
+command: /opt/wh/bin/putaway.sh --zone all
+machine: whbatch01
+condition: s(wh_rcv_match_po) & s(wh_inbound_box)
+alarm_if_fail: 1
+
+# Somebody once tried to retune this from the command line; the update is
+# part of the dump and carries nothing the importer maps.
+update_job: wh_rcv_putaway
+n_retrys: 4
+
+/* --------------------- wh_outbound_box --------------------------- */
+
+insert_job: wh_outbound_box
+job_type: box
+date_conditions: 1
+days_of_week: mo,tu,we,th,fr,sa
+start_times: "22:30"
+condition: s(wh_inbound_box)
+description: "Outbound waves and dispatch"
+alarm_if_fail: 1
+
+insert_job: wh_out_wave_plan   job_type: cmd
+box_name: wh_outbound_box
+command: /opt/wh/bin/wave-plan.sh --cutoff 23:00
+machine: whbatch01
+max_run_alarm: 45
+min_run_alarm: 1
+alarm_if_fail: 1
+
+insert_job: wh_out_pick_release   job_type: c
+box_name: wh_outbound_box
+command: /opt/wh/bin/pick-release.sh
+machine: whbatch01
+condition: s(wh_out_wave_plan) AND s(wh_rcv_putaway)
+n_retrys: 3
+alarm_if_fail: 1
+
+insert_job: wh_out_carrier_feed   job_type: c
+box_name: wh_outbound_box
+command: /opt/wh/bin/carrier-feed.sh "north dock"
+machine: whbatch02
+condition: exitcode(wh_out_pick_release) = 0
+alarm_if_fail: 1
+
+insert_job: wh_out_label_print   job_type: c
+box_name: wh_outbound_box
+command: /opt/wh/bin/label-print.sh --printer dock-3
+machine: whbatch02
+condition: s(wh_out_pick_release) & notrunning(wh_out_carrier_feed)
+alarm_if_fail: 1
+
+insert_job: wh_out_manifest_close   job_type: c
+box_name: wh_outbound_box
+command: /opt/wh/bin/manifest-close.sh
+machine: whbatch02
+condition: s(wh_out_carrier_feed) and (s(wh_out_label_print) or d(wh_out_pick_release))
+term_run_time: 20
+alarm_if_fail: 1
+
+/* --------------- wh_inventory_box (inside outbound) -------------- */
+
+insert_job: wh_inventory_box   job_type: b
+box_name: wh_outbound_box
+description: "Stock position"
+
+insert_job: wh_inv_snapshot   job_type: c
+box_name: wh_inventory_box
+command: /opt/wh/bin/stock-snapshot.sh
+machine: whbatch01
+date_conditions: 0
+
+insert_job: wh_inv_reconcile   job_type: c
+box_name: wh_inventory_box
+command: /opt/wh/bin/stock-reconcile.sh --tolerance 0.5
+machine: whbatch01
+condition: s(wh_inv_snapshot)
+alarm_if_fail: 1
+alarm_if_terminated: 1
+
+insert_job: wh_inv_variance_report   job_type: c
+box_name: wh_inventory_box
+command: /opt/wh/bin/variance-report.sh
+machine: whbatch02
+condition: notrunning(wh_inv_reconcile)
+alarm_if_fail: 1
+
+/* ---------------------- wh_reports_box --------------------------- */
+
+insert_job: wh_reports_box   job_type: box
+date_conditions: 1
+days_of_week: tu,we,th,fr,sa
+start_times: "05:00"
+condition: d(wh_outbound_box)
+description: "Morning reports"
+
+insert_job: wh_rpt_daily_kpi   job_type: c
+box_name: wh_reports_box
+command: /opt/wh/bin/kpi.sh --day yesterday
+machine: whbatch02
+condition: d(wh_inv_variance_report) or (s(wh_inv_reconcile) and s(wh_out_label_print))
+alarm_if_fail: 1
+
+insert_job: wh_rpt_publish   job_type: c
+box_name: wh_reports_box
+description: 'Publish KPI pack'
+command: /opt/wh/bin/publish.sh --to intranet
+machine: whbatch02
+condition: s(wh_rpt_daily_kpi)
+max_run_alarm: 15
+alarm_if_fail: 1
+
+insert_job: wh_rpt_archive   job_type: c
+box_name: wh_reports_box
+command: /opt/wh/bin/archive-reports.sh
+machine: whbatch02
+date_conditions: 0
+condition: d(wh_rpt_publish, 12.00)
+
+delete_job: wh_rpt_legacy_fax
+
+/* ------------------------ standalone ----------------------------- */
+
+insert_job: wh_ref_carrier_rates   job_type: c
+command: /opt/wh/bin/carrier-rates.sh
+machine: whbatch02
+date_conditions: 1
+days_of_week: su
+start_times: "03:15"
+alarm_if_fail: 1
+
+insert_job: wh_ref_sku_sync   job_type: c
+command: /opt/wh/bin/sku-sync.sh --full
+machine: whbatch01
+date_conditions: 1
+days_of_week: monday,wednesday,friday
+start_times: "01:00, 13:00"
+n_retrys: 2
+
+insert_job: wh_ftp_returns_in   job_type: f
+machine: whbatch02
+watch_file: /data/wh/returns/RMA_*.csv
+alarm_if_fail: 1
+
+insert_job: wh_returns_load   job_type: c
+command: /opt/wh/bin/returns-load.sh
+machine: whbatch02
+condition: s(wh_ftp_returns_in)
+alarm_if_fail: 1
+alarm_if_terminated: 1
+
+/* --------------------- wh_weekend_box ---------------------------- */
+
+insert_job: wh_weekend_box   job_type: box
+date_conditions: 1
+days_of_week: sa,su
+start_times: "08:00, 20:00"
+description: "Weekend housekeeping"
+alarm_if_fail: 1
+
+insert_job: wh_wkd_slotting   job_type: c
+box_name: wh_weekend_box
+command: /opt/wh/bin/re-slot.sh --fast-movers
+machine: whbatch01
+term_run_time: 180
+
+insert_job: wh_wkd_purge   job_type: c
+box_name: wh_weekend_box
+command: /opt/wh/bin/purge.sh --older-than 400d
+machine: whbatch01
+condition: s(wh_wkd_slotting)
+n_retrys: 0

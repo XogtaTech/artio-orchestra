@@ -1,0 +1,46 @@
+{
+  "Defaults": {
+    "ControlmServer": "ctm-depot",
+    "Application": "DepotOps",
+    "SubApplication": "Nightly",
+    "RunAs": "depotsvc",
+    "Host": "depot-runner-01",
+    "Job": {
+      "NotifyOnFailure": {
+        "Type": "If",
+        "CompletionStatus": "NOTOK",
+        "PageOnCall": {
+          "Type": "Mail",
+          "To": "depot-oncall@example.com",
+          "Subject": "Depot nightly job failed",
+          "Message": "Check the job output before the morning shift."
+        }
+      }
+    }
+  },
+  "DepotNightly": {
+    "Type": "Folder",
+    "Comment": "Stock refresh followed by the price file for the stores",
+    "RefreshStock": {
+      "Type": "Job:Command",
+      "Description": "Refresh stock positions",
+      "Command": "/opt/depot/bin/refresh-stock.sh --all-sites",
+      "When": {
+        "Months": ["MAR", "JUN", "SEP", "DEC"],
+        "MonthDays": ["5", "15", "25"],
+        "WeekDays": ["MON", "WED", "FRI"],
+        "FromTime": "0230"
+      }
+    },
+    "PublishPriceFile": {
+      "Type": "Job:Script",
+      "Description": "Publish the store price file",
+      "FilePath": "/opt/depot/scripts/",
+      "FileName": "publish-prices.sh"
+    },
+    "StockThenPrices": {
+      "Type": "Flow",
+      "Sequence": ["RefreshStock", "PublishPriceFile"]
+    }
+  }
+}
