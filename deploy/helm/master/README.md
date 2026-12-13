@@ -91,6 +91,24 @@ ServiceAccount. `master.podLabels` supports identity-webhook selectors such as
 Azure Workload Identity. Service-account token automount remains disabled; these
 hooks do not place cloud credentials or application secrets in chart values.
 
+## Native cloud credential exchange
+
+Off by default. `master.identityExchange.enabled` with at least one profile in
+`master.identityExchange.profiles` lets jobs name `oidc-exchange:<profile>`
+and receive short-lived AWS, GCP or Azure credentials per run
+([docs/design/identity-exchange.md](../../../docs/design/identity-exchange.md);
+example profiles in `deploy/iam/identity-exchange.example.json`). Profiles
+render into a ConfigMap. Profiles using Orchestra-issued tokens need
+`issuer.url` (https, no trailing slash) and the Secret `issuer.secretName`
+holding `signing-key.pem` (RSA ≥ 2048, mounted 0400 into the scheduler and
+outcome-consumer only) and `public-keys.pem` (mounted into the API, which
+serves `/.well-known/openid-configuration` and `/.well-known/jwks.json`
+unauthenticated while `issuer.serveDiscovery` is true). The clouds must reach
+those documents over HTTPS at the issuer URL: route that path through your
+ingress, or set `serveDiscovery: false` and host them statically. The Agent
+chart's `agent.identityExchange.enabled` must be on as well. Tested against
+fake token services, not live clouds.
+
 ## Network isolation
 
 `master.networkPolicy.ingressEnabled` defaults to true. Artio Orchestra Master pods deny

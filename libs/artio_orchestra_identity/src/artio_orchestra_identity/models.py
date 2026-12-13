@@ -11,6 +11,11 @@ class IdentityRequest:
     project_id: str
     agent_id: str
     ttl_seconds: int = 900
+    # The run the identity is for. Reference and Vault leases ignore them;
+    # the identity exchange signs them into the run's token.
+    job_id: str = ""
+    run_id: str = ""
+    attempt_id: str = ""
 
     def __post_init__(self) -> None:
         for name in ("identity_ref", "target_environment_id", "project_id", "agent_id"):

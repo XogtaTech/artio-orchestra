@@ -50,6 +50,7 @@ spec:
               value: {{ .Values.master.consumerRetry.maxBackoffSeconds | quote }}
             - name: ARTIO_ORCHESTRA_TRANSPORT
               value: {{ .Values.transport | quote }}
+            {{- include "artio-orchestra-master.identityExchangeDispatchEnv" . | nindent 12 }}
             {{- if eq .Values.transport "postgres" }}
             - name: ARTIO_ORCHESTRA_BUS_DATABASE
               valueFrom:
@@ -96,9 +97,11 @@ spec:
               mountPath: /var/run/artio-orchestra/kafka
               readOnly: true
             {{- end }}
+            {{- include "artio-orchestra-master.identityExchangeDispatchMounts" . | nindent 12 }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- include "artio-orchestra-master.identityExchangeVolumes" . | nindent 8 }}
         {{- if eq .Values.transport "kafka" }}
         - name: kafka-tls
           secret:

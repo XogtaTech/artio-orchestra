@@ -1,0 +1,12 @@
+{{- if .Values.master.identityExchange.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "artio-orchestra-master.name" . }}-identity-exchange
+  labels:
+    {{- include "artio-orchestra-master.labels" . | nindent 4 }}
+data:
+  # Profiles only: role ARNs, service accounts, client ids, scopes. No
+  # secret belongs here; the issuer's signing key is a Secret.
+  exchange.json: {{ dict "profiles" .Values.master.identityExchange.profiles | toJson | quote }}
+{{- end }}

@@ -114,6 +114,23 @@ spec:
             - name: ARTIO_ORCHESTRA_AGENT_LOG_DIRECTORY
               value: {{ .Values.agent.logs.path | quote }}
             {{- end }}
+            {{- with .Values.agent.identityExchange }}
+            {{- if .enabled }}
+            # Redeem oidc-exchange: handles for short-lived cloud credentials
+            # (docs/design/identity-exchange.md); written to the memory-backed
+            # runtime-credentials volume and removed when the run ends.
+            - name: ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_ENABLED
+              value: "true"
+            - name: ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_DIRECTORY
+              value: /var/run/artio-orchestra/runtime-credentials/cloud
+            - name: ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_ALLOWED_ENDPOINTS
+              value: {{ join "," .allowedEndpoints | quote }}
+            {{- if .upstreamToken.enabled }}
+            - name: ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_TOKEN_FILES
+              value: /var/run/secrets/artio-orchestra/upstream-token
+            {{- end }}
+            {{- end }}
+            {{- end }}
             - name: ARTIO_ORCHESTRA_TRANSPORT
               value: {{ .Values.transport | quote }}
             {{- if eq .Values.transport "postgres" }}
@@ -159,6 +176,11 @@ spec:
               mountPath: /tmp
             - name: runtime-credentials
               mountPath: /var/run/artio-orchestra/runtime-credentials
+            {{- if and .Values.agent.identityExchange.enabled .Values.agent.identityExchange.upstreamToken.enabled }}
+            - name: identity-exchange-upstream-token
+              mountPath: /var/run/secrets/artio-orchestra
+              readOnly: true
+            {{- end }}
             {{- if eq .Values.transport "kafka" }}
             - name: kafka-tls
               mountPath: /var/run/artio-orchestra/kafka
@@ -197,6 +219,17 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 16Mi
+        {{- if and .Values.agent.identityExchange.enabled .Values.agent.identityExchange.upstreamToken.enabled }}
+        # The Agent's own service-account token, for profiles with
+        # token_source file:/var/run/secrets/artio-orchestra/upstream-token.
+        - name: identity-exchange-upstream-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: upstream-token
+                  audience: {{ .Values.agent.identityExchange.upstreamToken.audience | quote }}
+                  expirationSeconds: {{ .Values.agent.identityExchange.upstreamToken.expirationSeconds }}
+        {{- end }}
         {{- if eq .Values.transport "kafka" }}
         - name: kafka-tls
           secret:

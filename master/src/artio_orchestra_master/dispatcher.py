@@ -2,8 +2,9 @@ import logging
 from dataclasses import replace
 from typing import Optional
 
-from artio_orchestra_core import ContractCodec, WorkDispatch
+from artio_orchestra_core import ContractCodec, ExecutionMode, WorkDispatch
 from artio_orchestra_identity import IdentityBroker, IdentityRequest, workload_identity_broker
+from artio_orchestra_identity.exchange import SCHEME as EXCHANGE_SCHEME
 from artio_orchestra_kafka import MessageBus, TopicNames
 from artio_orchestra_master.dispatch_outbox import DispatchRecord
 from artio_orchestra_master.postgres_registry import PostgresEnvironmentRegistry
@@ -37,12 +38,24 @@ class Dispatcher:
         identity_ref = (
             work.launch_spec.runtime_identity_ref or environment.runtime_identity_ref
         )
+        if (
+            identity_ref.startswith(EXCHANGE_SCHEME + ":")
+            and work.launch_spec.execution_mode is not ExecutionMode.LOCAL_POD
+        ):
+            # Exchanged credentials are delivered as files to a local run; a
+            # managed runtime would be handed the run's token instead.
+            raise ValueError(
+                "{} identities deliver credentials to LOCAL_POD runs only".format(EXCHANGE_SCHEME)
+            )
         identity_lease = self._identity_broker.mint(
             IdentityRequest(
                 identity_ref=identity_ref,
                 target_environment_id=environment.environment_id,
                 project_id=work.envelope.project_id,
                 agent_id=agent_id,
+                job_id=work.job_id,
+                run_id=work.schedule_instance_id,
+                attempt_id=work.attempt_id,
             ),
             authorizer=lambda request: self._registry.is_identity_granted(
                 request.target_environment_id,

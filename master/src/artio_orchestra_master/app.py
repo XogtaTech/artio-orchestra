@@ -12,7 +12,11 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 from artio_orchestra_calendar import CalendarRegistry
 from artio_orchestra_core import ContractCodec, Ed25519BundleVerifier
 from artio_orchestra_core.health import mark_ready
-from artio_orchestra_identity import IdentityBroker
+from artio_orchestra_identity import (
+    IdentityBroker,
+    exchange_provider_from_environment,
+    workload_identity_broker,
+)
 from artio_orchestra_kafka import (
     ConsumerRetryCoordinator,
     ConsumerRetrySettings,
@@ -147,6 +151,17 @@ class MasterSettings:
             governance_source_keys=source_keys or None,
             workload_allowances=workload_allowances or None,
         )
+
+
+def _identity_broker(environment: Optional[Mapping[str, str]] = None) -> IdentityBroker:
+    """The dispatchers' identity broker, with the identity exchange when
+    ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_FILE configures it. A broken exchange
+    configuration stops the process at startup rather than at a dispatch."""
+    return workload_identity_broker(
+        exchange_provider=exchange_provider_from_environment(
+            environment if environment is not None else os.environ
+        )
+    )
 
 
 def _bus_for(settings: MasterSettings):
@@ -318,7 +333,7 @@ class OutcomeConsumerApplication:
                 registry,
                 self._bus,
                 codec,
-                identity_broker=identity_broker,
+                identity_broker=identity_broker or _identity_broker(),
                 workload_meter=workload_meter,
             )
             action_executor = PostRunActionExecutor(
@@ -436,7 +451,7 @@ class SchedulerApplication:
                 registry,
                 bus,
                 ContractCodec(settings.repository_root),
-                identity_broker=identity_broker,
+                identity_broker=identity_broker or _identity_broker(),
                 outbox=outbox,
                 workload_meter=workload_meter,
             )

@@ -54,6 +54,31 @@ master:
     audience: artio-orchestra
     jwksUrl: https://identity.example.com/.well-known/jwks.json
     jwksCacheSeconds: 300
+  # Native cloud credential exchange: jobs naming oidc-exchange:<profile>
+  # get short-lived AWS, GCP or Azure credentials minted for each run. Off
+  # by default; see docs/design/identity-exchange.md and
+  # deploy/iam/identity-exchange.example.json for the profile format.
+  # The Agent must also enable it (agent.identityExchange.enabled).
+  identityExchange:
+    enabled: false
+    # name -> profile. Each profile names its provider, the environments
+    # (and optionally projects) it applies to, and the role, service account
+    # or application. No secrets: rendered into a ConfigMap.
+    profiles: {}
+    issuer:
+      # The OIDC issuer the clouds trust: https, no trailing slash. Required
+      # when any profile uses token_source "orchestra" (the default). The
+      # discovery document and JWKS must be reachable at this URL by the
+      # cloud; serveDiscovery publishes them from the Master API, or
+      # publish them statically (python -m artio_orchestra_identity.oidc_issuer publish).
+      url: ""
+      serveDiscovery: true
+      # Secret with the RSA signing key (PEM, >= 2048 bits; mounted only into
+      # the scheduler and outcome-consumer) and the public key bundle the API
+      # publishes (current key, plus the next or previous one during rotation).
+      secretName: artio-orchestra-identity-issuer
+      signingKeyKey: signing-key.pem
+      publicKeysKey: public-keys.pem
   observability:
     serviceMonitor:
       enabled: false
