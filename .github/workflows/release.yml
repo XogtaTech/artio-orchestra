@@ -83,6 +83,9 @@ jobs:
           set -eu
           version=${VERSION#v}
           mkdir -p dist/charts
+          # The master and agent charts depend on Apache Airflow's chart; a
+          # fresh runner has no definition for its repository.
+          helm repo add apache-airflow https://airflow.apache.org --force-update >/dev/null
           for chart in kafka master agent postgres; do
             if grep -q '^dependencies:' "deploy/helm/${chart}/Chart.yaml"; then
               helm dependency build "deploy/helm/${chart}"

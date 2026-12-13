@@ -64,4 +64,9 @@ def test_release_publishes_signed_sbom_images_and_oci_charts() -> None:
     assert 'cosign sign --yes "${IMAGE}@${DIGEST}"' in workflow
     assert "for chart in kafka master agent postgres" in workflow
     assert "helm push" in workflow
+    # helm dependency build needs the Airflow repository defined, and cosign
+    # needs Docker-config credentials, which helm registry login does not write.
+    assert "helm repo add apache-airflow https://airflow.apache.org" in workflow
+    charts_job = workflow[workflow.index("\n  charts:"):]
+    assert re.search(r"docker/login-action@[0-9a-f]{40}", charts_job)
     assert 'cosign sign --yes "ghcr.io/xogtatech/charts/artio-orchestra-${chart}@${digest}"' in workflow
