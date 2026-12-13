@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import time
 import os
@@ -19,6 +20,57 @@ class AuthenticationError(ValueError):
 
 ADMIN_ROLE_ENV = "ARTIO_ORCHESTRA_ADMIN_ROLE"
 HEADER_TRUST_ENV = "ARTIO_ORCHESTRA_HEADER_TRUST"
+TRUSTED_PROXIES_ENV = "ARTIO_ORCHESTRA_TRUSTED_PROXIES"
+
+
+def trusted_proxy_networks(raw: str) -> tuple:
+    """The networks header mode accepts identity headers from.
+
+    Header mode believes X-Artio-Orchestra-Operator-ID and its siblings as
+    written, so they mean something only when they were written by a proxy
+    that authenticated the caller first. Without a list of such proxies any
+    caller who can reach the port is whoever it says, so header mode does not
+    start without one. Entries are IP addresses or CIDR networks, separated by
+    commas or whitespace; a single bad entry refuses the whole setting rather
+    than silently trusting less (or more) than was meant.
+    """
+    entries = [part for part in raw.replace(",", " ").split() if part]
+    if not entries:
+        raise ValueError(
+            "ARTIO_ORCHESTRA_AUTH_MODE=header requires {} — the addresses or CIDR "
+            "networks of the proxies that authenticate callers and set the "
+            "X-Artio-Orchestra-* identity headers (for a single-user machine where "
+            "the API binds loopback: 127.0.0.1/32,::1/128). Requests from any other "
+            "address are refused. Or use ARTIO_ORCHESTRA_AUTH_MODE=jwt/jwks"
+            .format(TRUSTED_PROXIES_ENV)
+        )
+    networks = []
+    for entry in entries:
+        try:
+            networks.append(ipaddress.ip_network(entry, strict=False))
+        except ValueError as error:
+            raise ValueError(
+                "{} entry {!r} is not an IP address or CIDR network".format(TRUSTED_PROXIES_ENV, entry)
+            ) from error
+    return tuple(networks)
+
+
+def peer_is_trusted(host: Optional[str], networks: Sequence) -> bool:
+    """Whether the connecting peer's address is inside one of the networks.
+
+    A peer that is not an IP address (no client at all, a Unix socket, a test
+    harness's placeholder name) is never trusted.
+    """
+    if not host:
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+
+    return any(address.version == network.version and address in network for network in networks)
 
 
 def admin_role() -> str:
@@ -147,9 +199,16 @@ class JwtClaims:
 
     def validate(self, claims: Mapping[str, Any]) -> None:
         now = self._clock()
+        # A token with no expiry is valid for ever once it leaks, so one is
+        # required rather than checked only when present.
+        if claims.get("exp") is None:
+            raise AuthenticationError("token exp claim is required")
         for name in ("exp", "nbf"):
             value = claims.get(name)
-            if value is not None and (not isinstance(value, (int, float)) or (name == "exp" and now >= value) or (name == "nbf" and now < value)):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or (name == "exp" and now >= value) or (name == "nbf" and now < value)
+            ):
                 raise AuthenticationError("token {} claim is invalid".format(name))
         if self._issuer is not None and claims.get("iss") != self._issuer:
             raise AuthenticationError("token issuer is invalid")

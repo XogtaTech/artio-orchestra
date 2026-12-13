@@ -14,6 +14,7 @@ its own headers and does not rely on this.
 import os
 
 import pytest
+from starlette.testclient import TestClient
 
 
 ADMIN_ROLE = "artio-orchestra-admins"
@@ -27,6 +28,15 @@ def _name_an_admin_role(monkeypatch):
     # The suite runs in header mode, so it declares one; the tests that are
     # about that declaration delete it and assert the refusal.
     monkeypatch.setenv("ARTIO_ORCHESTRA_HEADER_TRUST", "true")
+    # Header mode accepts identity headers only from a trusted proxy's
+    # address. Starlette's TestClient reports its peer as "testclient", which
+    # is not an address at all, so the suite's clients connect from loopback
+    # and loopback is declared the proxy. tests/unit/test_trusted_proxies.py
+    # is where the check itself is under test.
+    monkeypatch.setenv("ARTIO_ORCHESTRA_TRUSTED_PROXIES", "127.0.0.1/32")
+    defaults = TestClient.__init__.__defaults__
+    assert defaults[-1] == ("testclient", 50000), "TestClient's client default moved"
+    monkeypatch.setattr(TestClient.__init__, "__defaults__", defaults[:-1] + (("127.0.0.1", 50000),))
 
 
 # PostgreSQL is Orchestra's only database, so every test that stores anything

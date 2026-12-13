@@ -140,6 +140,26 @@ def test_master_api_defaults_to_rotating_jwks_authentication() -> None:
     assert auth["properties"]["jwksCacheSeconds"]["minimum"] == 1
 
 
+def test_header_mode_requires_trusted_proxies_and_sees_the_real_peer() -> None:
+    values = read("values.yaml")
+    deployment = read("templates/control-plane.yaml")
+    schema = json.loads(read("values.schema.json"))
+    dockerfile = (REPOSITORY_ROOT / "master/Dockerfile").read_text(encoding="utf-8")
+
+    assert "trustedProxies: []" in values
+    assert "ARTIO_ORCHESTRA_TRUSTED_PROXIES" in deployment
+    # The peer checked against trustedProxies must be the connection's own,
+    # not one uvicorn rewrote from X-Forwarded-For.
+    assert "- --no-proxy-headers" in deployment
+    assert '"--no-proxy-headers"' in dockerfile
+    auth = schema["properties"]["master"]["properties"]["auth"]
+    assert auth["properties"]["trustedProxies"]["type"] == "array"
+    header_rule = next(rule for rule in auth["allOf"]
+                       if rule["if"]["properties"]["mode"].get("const") == "header")
+    assert header_rule["then"]["required"] == ["trustedProxies"]
+    assert header_rule["then"]["properties"]["trustedProxies"]["minItems"] == 1
+
+
 def test_master_containers_have_dependency_aware_health_probes() -> None:
     control = read("templates/control-plane.yaml")
     outcome = read("templates/outcome-consumer.yaml")

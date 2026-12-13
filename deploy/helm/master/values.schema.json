@@ -199,6 +199,13 @@
             "jwksCacheSeconds": {
               "type": "integer",
               "minimum": 1
+            },
+            "trustedProxies": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           },
           "allOf": [
@@ -219,6 +226,25 @@
                     "type": "string",
                     "format": "uri",
                     "pattern": "^https://"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "mode": {
+                    "const": "header"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "trustedProxies"
+                ],
+                "properties": {
+                  "trustedProxies": {
+                    "minItems": 1
                   }
                 }
               }

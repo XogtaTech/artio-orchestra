@@ -84,7 +84,9 @@ project scope, method, path, response status, and UTC time. Bodies are never
 audited, preventing credentials or opaque extension data from entering the audit
 log. Rejected mutations are retained, and audit reads are project-scoped.
 `ARTIO_ORCHESTRA_AUTH_MODE=header` remains an explicit local-development adapter for the
-existing UI and tests; it must not be used for a production Service. JWT mode
+existing UI and tests; it must not be used for a production Service. It accepts
+the identity headers only from peers listed in `ARTIO_ORCHESTRA_TRUSTED_PROXIES`
+and does not start without that list (see docs/AUTHENTICATION.md). JWT mode
 uses a configured HMAC verification secret and is intended to sit behind an OIDC
 issuer or token broker until asymmetric JWKS and mTLS principal verification are
 added.

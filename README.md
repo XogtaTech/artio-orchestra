@@ -131,9 +131,12 @@ Orchestra has no identity provider of its own. In full in
   come from the token. This is the production mode.
 - **`jwt`**: HS256 tokens with a shared secret.
 - **`header`** (the default outside the chart): operator, project and roles
-  are read from request headers **and not verified**. Safe only behind a proxy
-  that authenticates the caller and overwrites those headers; the
-  administrator role additionally requires `ARTIO_ORCHESTRA_HEADER_TRUST=true`.
+  are read from request headers **and not verified**, and only from peers in
+  `ARTIO_ORCHESTRA_TRUSTED_PROXIES` (required; the Master does not start in
+  this mode without it). Safe only behind a proxy that authenticates the
+  caller and overwrites those headers; the administrator role additionally
+  requires `ARTIO_ORCHESTRA_HEADER_TRUST=true`.
+- Tokens in `jwt` and `jwks` mode must carry `exp`.
 - **Workload identities are mostly pass-through.** Orchestra checks that a
   project may use an identity in an environment, then dispatches the
   reference. Only `vault:` is resolved by Orchestra (to a single-use wrapping

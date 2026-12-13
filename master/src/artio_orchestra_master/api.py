@@ -71,7 +71,10 @@ from artio_orchestra_master.scheduler import EventTrigger, ResourceRequirement, 
 from artio_orchestra_master.retention import PostgresRetentionMetrics
 from artio_orchestra_master.reporting import ReportDefinition, PostgresReportStore, render_report
 from artio_orchestra_master.metering import METER_NAME, PostgresWorkloadMeter
-from artio_orchestra_master.auth import admin_channel_problem, admin_role, AuthenticationError, HmacJwtAuthenticator, JwksJwtAuthenticator, Principal
+from artio_orchestra_master.auth import (
+    admin_channel_problem, admin_role, AuthenticationError, HmacJwtAuthenticator, JwksJwtAuthenticator,
+    peer_is_trusted, Principal, TRUSTED_PROXIES_ENV, trusted_proxy_networks,
+)
 
 
 LOGGER = logging.getLogger("artio-orchestra.master.api")
@@ -1035,6 +1038,18 @@ def create_api(
     bus_lag_source: Optional[Callable[[], str]] = None,
     agent_groups: Optional[PostgresAgentGroupStore] = None,
 ) -> FastAPI:
+    # Authentication is configured before anything else is opened, so a
+    # deployment that would serve forgeable identities fails on its
+    # configuration rather than after connecting to its database.
+    selected_auth_mode = (auth_mode or os.environ.get("ARTIO_ORCHESTRA_AUTH_MODE", "header")).lower()
+    if selected_auth_mode not in {"header", "jwt", "jwks"}:
+        raise ValueError("ARTIO_ORCHESTRA_AUTH_MODE must be header, jwt, or jwks")
+    # Header mode believes the identity headers as written, so it accepts
+    # them only from the proxies named here, and does not start without them.
+    proxy_networks = (
+        trusted_proxy_networks(os.environ.get(TRUSTED_PROXIES_ENV, ""))
+        if selected_auth_mode == "header" else ()
+    )
     supplied = (
         registry, schedules, states, audits, calendars, run_requests, notifications,
         heartbeats, dispatch_outbox, retention_metrics, datasets, evidence, projects,
@@ -1071,7 +1086,6 @@ def create_api(
         os.environ.get("ARTIO_ORCHESTRA_REPOSITORY_ROOT", str(Path(__file__).resolve().parents[3]))
     )
     codec = codec or ContractCodec(repository_root)
-    selected_auth_mode = (auth_mode or os.environ.get("ARTIO_ORCHESTRA_AUTH_MODE", "header")).lower()
     _admin_problem = admin_channel_problem(
         selected_auth_mode,
         os.environ.get("ARTIO_ORCHESTRA_OIDC_ISSUER", ""),
@@ -1083,8 +1097,6 @@ def create_api(
         # from the caller's side and the cause is one environment variable.
         LOGGER.warning("settings changes are refused on this deployment: %s",
                        _admin_problem)
-    if selected_auth_mode not in {"header", "jwt", "jwks"}:
-        raise ValueError("ARTIO_ORCHESTRA_AUTH_MODE must be header, jwt, or jwks")
     if selected_auth_mode == "jwt":
         authenticator = authenticator or HmacJwtAuthenticator(
             os.environ.get("ARTIO_ORCHESTRA_OIDC_HMAC_SECRET", ""),
@@ -1159,6 +1171,24 @@ def create_api(
             media_type="text/plain; version=0.0.4",
         )
 
+    def request_principal(request: Request) -> Principal:
+        if selected_auth_mode in {"jwt", "jwks"}:
+            return authenticator.authenticate(request.headers.get("authorization", ""))
+        # The address checked is the one the ASGI server reports as the peer.
+        # Uvicorn rewrites it from X-Forwarded-For only when the connection
+        # comes from FORWARDED_ALLOW_IPS (default 127.0.0.1); the chart and
+        # the image turn that off so the check sees the real peer.
+        peer = request.client.host if request.client is not None else None
+        if not peer_is_trusted(peer, proxy_networks):
+            raise AuthenticationError(
+                "identity headers are accepted only from a trusted proxy; "
+                "this connection's address is not in {}".format(TRUSTED_PROXIES_ENV)
+            )
+        subject = request.headers.get("X-Artio-Orchestra-Operator-ID", "").strip()
+        project = request.headers.get("X-Artio-Orchestra-Project-ID", "").strip()
+        return Principal(subject, frozenset({project}) if project else frozenset(),
+                         _header_roles(request), {})
+
     @application.middleware("http")
     async def authenticate_requests(request: Request, call_next):
         if request.url.path in {"/health/live", "/health/ready", "/metrics", "/ui-config.js"} or (
@@ -1166,14 +1196,7 @@ def create_api(
         ):
             return await call_next(request)
         try:
-            if selected_auth_mode in {"jwt", "jwks"}:
-                principal = authenticator.authenticate(request.headers.get("authorization", ""))
-            else:
-                subject = request.headers.get("X-Artio-Orchestra-Operator-ID", "").strip()
-                project = request.headers.get("X-Artio-Orchestra-Project-ID", "").strip()
-                principal = Principal(subject, frozenset({project}) if project else frozenset(),
-                                      _header_roles(request), {})
-            request.state.principal = principal
+            request.state.principal = request_principal(request)
             return await call_next(request)
         except AuthenticationError as error:
             return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": str(error)})
@@ -1199,19 +1222,7 @@ def create_api(
             return await call_next(request)
         if not hasattr(request.state, "principal"):
             try:
-                if selected_auth_mode in {"jwt", "jwks"}:
-                    request.state.principal = authenticator.authenticate(
-                        request.headers.get("authorization", "")
-                    )
-                else:
-                    subject = request.headers.get("X-Artio-Orchestra-Operator-ID", "").strip()
-                    project = request.headers.get("X-Artio-Orchestra-Project-ID", "").strip()
-                    request.state.principal = Principal(
-                        subject,
-                        frozenset({project}) if project else frozenset(),
-                        _header_roles(request),
-                        {},
-                    )
+                request.state.principal = request_principal(request)
             except AuthenticationError as error:
                 return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": str(error)})
         request_id = request.headers.get("X-Request-ID", str(uuid4()))

@@ -195,7 +195,7 @@ def test_a_groups_claim_names_an_administrator(monkeypatch):
     claim just to name its administrators.
     """
     monkeypatch.setenv("ARTIO_ORCHESTRA_ADMIN_ROLE", ADMIN_ROLE)
-    claims = {"sub": "alice", "projects": ["finance"], "groups": [ADMIN_ROLE]}
+    claims = {"sub": "alice", "projects": ["finance"], "groups": [ADMIN_ROLE], "exp": 60}
 
     principal = A.JwtClaims(None, None, lambda: 0).principal(claims)
 

@@ -56,7 +56,9 @@ emits membership under that name, and a deployment should not have to remap a
 claim to name its administrators. Matching is case-insensitive.
 
 **`ARTIO_ORCHESTRA_AUTH_MODE=header`** (the default) — from
-`X-Artio-Orchestra-Operator-Roles`, comma separated:
+`X-Artio-Orchestra-Operator-Roles`, comma separated, on a request from an
+address in `ARTIO_ORCHESTRA_TRUSTED_PROXIES` (see AUTHENTICATION.md; other
+peers are refused before any header is read):
 
     X-Artio-Orchestra-Operator-ID: alice@corp.example
     X-Artio-Orchestra-Project-ID: finance

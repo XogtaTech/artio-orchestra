@@ -42,6 +42,12 @@ master:
     # ingress that does that, leave this false and use jwt or jwks — the
     # header is written by whoever is calling.
     headerRolesTrusted: false
+    # Required under mode: header, which refuses to start without it: the IP
+    # addresses or CIDR networks of the proxies that authenticate callers and
+    # set the X-Artio-Orchestra-* identity headers. A request from any other
+    # address is refused with 401. kubectl port-forward arrives from
+    # 127.0.0.1/32. Ignored under jwt and jwks.
+    trustedProxies: []
     secretName: artio-orchestra-master-oidc
     secretKey: hmac-secret
     issuer: https://identity.example.com/

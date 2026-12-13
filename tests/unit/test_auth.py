@@ -70,6 +70,7 @@ def test_hmac_jwt_validates_signature_claims_and_project_roles() -> None:
             "roles": ["operator"],
             "iss": "https://issuer.example",
             "aud": "artio-orchestra",
+            "exp": time.time() + 60,
         })
     )
 
@@ -82,8 +83,8 @@ def test_hmac_jwt_rejects_bad_signature_and_missing_claims() -> None:
     authenticator = HmacJwtAuthenticator("test-secret")
 
     for value in (
-        "Bearer " + token({"sub": "operator", "projects": ["finance"]}, "wrong-secret"),
-        "Bearer " + token({"sub": "operator"}),
+        "Bearer " + token({"sub": "operator", "projects": ["finance"], "exp": time.time() + 60}, "wrong-secret"),
+        "Bearer " + token({"sub": "operator", "exp": time.time() + 60}),
     ):
         try:
             authenticator.authenticate(value)
@@ -106,6 +107,7 @@ def test_api_jwt_mode_requires_bearer_and_uses_project_claim() -> None:
         "sub": "operator@example.com",
         "projects": ["finance"],
         "roles": ["operator"],
+        "exp": time.time() + 60,
     })
     assert client.get(
         "/projects/finance/environments", headers={"Authorization": bearer}
@@ -164,6 +166,7 @@ def test_jwks_jwt_rejects_unknown_key_and_wrong_signature() -> None:
         "projects": ["finance"],
         "iss": "https://issuer.example",
         "aud": "artio-orchestra",
+        "exp": time.time() + 60,
     }
 
     for bearer in (
@@ -193,9 +196,58 @@ def test_api_jwks_mode_uses_verified_principal() -> None:
         "roles": ["operator"],
         "iss": "https://issuer.example",
         "aud": "artio-orchestra",
+        "exp": time.time() + 60,
     }, private_key, "active")
 
     assert client.get(
         "/projects/finance/environments",
         headers={"Authorization": "Bearer " + bearer},
     ).status_code == 200
+
+
+def _refused(authenticator, bearer) -> str:
+    try:
+        authenticator.authenticate("Bearer " + bearer)
+    except AuthenticationError as error:
+        return str(error)
+    raise AssertionError("token was accepted")
+
+
+def test_hmac_jwt_requires_an_expiry() -> None:
+    authenticator = HmacJwtAuthenticator("test-secret")
+    claims = {"sub": "operator", "projects": ["finance"], "roles": ["operator"]}
+
+    assert _refused(authenticator, token(claims)) == "token exp claim is required"
+    assert _refused(authenticator, token({**claims, "exp": None})) == "token exp claim is required"
+    assert _refused(authenticator, token({**claims, "exp": time.time() - 1})) == "token exp claim is invalid"
+    assert _refused(authenticator, token({**claims, "exp": "tomorrow"})) == "token exp claim is invalid"
+    assert _refused(authenticator, token({**claims, "exp": True})) == "token exp claim is invalid"
+    assert authenticator.authenticate("Bearer " + token({**claims, "exp": time.time() + 60})).subject == "operator"
+
+
+def test_jwks_jwt_requires_an_expiry() -> None:
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    authenticator = JwksJwtAuthenticator(
+        "https://issuer.example/jwks",
+        issuer="https://issuer.example",
+        audience="artio-orchestra",
+        fetch=lambda _url: {"keys": [jwk(private_key, "active")]},
+    )
+    claims = {
+        "sub": "operator",
+        "projects": ["finance"],
+        "iss": "https://issuer.example",
+        "aud": "artio-orchestra",
+    }
+
+    assert _refused(authenticator, rsa_token(claims, private_key, "active")) == "token exp claim is required"
+
+
+def test_api_refuses_a_token_without_an_expiry() -> None:
+    client = TestClient(create_api(auth_mode="jwt", authenticator=HmacJwtAuthenticator("test-secret")))
+    bearer = "Bearer " + token({"sub": "operator@example.com", "projects": ["finance"], "roles": ["operator"]})
+
+    response = client.get("/projects/finance/environments", headers={"Authorization": bearer})
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "token exp claim is required"

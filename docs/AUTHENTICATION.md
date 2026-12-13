@@ -13,9 +13,9 @@ headers set by somebody else. Which one is chosen by `ARTIO_ORCHESTRA_AUTH_MODE`
 
 | Mode | How the caller is identified | What Orchestra verifies | What it trusts |
 |---|---|---|---|
-| `jwks` (Helm chart default) | `Authorization: Bearer <RS256 JWT>` | The RS256 signature against keys fetched from `ARTIO_ORCHESTRA_OIDC_JWKS_URL` (cached, default 300 s, refetched at once for an unknown `kid`); `iss` and `aud` (both required in this mode); `exp` and `nbf` when the token carries them; a non-empty `sub`; a non-empty project claim | The issuer: whoever holds its signing key decides `sub`, the project list and the roles |
-| `jwt` | `Authorization: Bearer <HS256 JWT>` | The HS256 signature with the shared secret `ARTIO_ORCHESTRA_OIDC_HMAC_SECRET`; `iss` and `aud` only if configured; `exp`/`nbf` when present; `sub`; a project claim | Everyone holding the shared secret, who can mint any identity |
-| `header` (default outside the chart) | `X-Artio-Orchestra-Operator-ID`, `X-Artio-Orchestra-Project-ID`, `X-Artio-Orchestra-Operator-Roles` | Nothing. The headers are read as written | Everything. Any caller who can reach the port is whoever the headers say |
+| `jwks` (Helm chart default) | `Authorization: Bearer <RS256 JWT>` | The RS256 signature against keys fetched from `ARTIO_ORCHESTRA_OIDC_JWKS_URL` (cached, default 300 s, refetched at once for an unknown `kid`); `iss` and `aud` (both required in this mode); `exp` (required) and `nbf` (when present); a non-empty `sub`; a non-empty project claim | The issuer: whoever holds its signing key decides `sub`, the project list and the roles |
+| `jwt` | `Authorization: Bearer <HS256 JWT>` | The HS256 signature with the shared secret `ARTIO_ORCHESTRA_OIDC_HMAC_SECRET`; `iss` and `aud` only if configured; `exp` (required) and `nbf` (when present); `sub`; a project claim | Everyone holding the shared secret, who can mint any identity |
+| `header` (default outside the chart) | `X-Artio-Orchestra-Operator-ID`, `X-Artio-Orchestra-Project-ID`, `X-Artio-Orchestra-Operator-Roles` | That the connection comes from an address in `ARTIO_ORCHESTRA_TRUSTED_PROXIES`; any other peer is refused with 401 before a header is read. The headers themselves are read as written | The proxies listed: whatever authenticates the caller and sets the headers. Anything that can connect from a listed address is whoever the headers say |
 
 Details that follow from the code (`master/src/artio_orchestra_master/auth.py`,
 `api.py`):
@@ -24,22 +24,52 @@ Details that follow from the code (`master/src/artio_orchestra_master/auth.py`,
   `project` or `project_id`, first non-empty wins; `*` means every project.
   Roles from `roles`, `role`, `groups` or `group`, first non-empty wins,
   matched case-insensitively.
-- **Token lifetime is the issuer's job.** A token with no `exp` is accepted.
-  Configure the identity provider to always issue one.
+- **Every token must expire.** A token without an `exp` claim is refused
+  (`token exp claim is required`), as is one whose `exp` is not a number or
+  has passed. There is no setting to accept tokens without one; a token that
+  never expires is valid for ever once it leaks. How long a token lives is
+  still the issuer's choice.
+- **Header mode needs a list of trusted proxies.** With
+  `ARTIO_ORCHESTRA_AUTH_MODE=header`, `ARTIO_ORCHESTRA_TRUSTED_PROXIES` must
+  name the IP addresses or CIDR networks (comma- or space-separated, e.g.
+  `10.42.0.0/16,127.0.0.1/32`) of the proxies that authenticate callers and set
+  the identity headers. The Master refuses to start when it is unset or empty,
+  or when an entry is not an address or network. A request whose peer address
+  is outside the list gets 401 on every authenticated path, whatever headers it
+  carries (IPv4-mapped IPv6 peers are matched as IPv4; a peer with no IP
+  address, such as a Unix socket, is never trusted). In the Helm chart this is
+  `master.auth.trustedProxies`, which the chart's schema requires under
+  `mode: header`. The variable is ignored under `jwt` and `jwks`.
+- **The peer address is the connection's own.** The check uses the address
+  the ASGI server reports. Uvicorn rewrites that from `X-Forwarded-For` when
+  the connection comes from `FORWARDED_ALLOW_IPS` (by default 127.0.0.1), so
+  the image and the Helm chart run it with `--no-proxy-headers`. A deployment
+  that starts uvicorn itself should do the same, or a client that can reach
+  it through a listed address could choose the address that is checked.
+  `kubectl port-forward` connections arrive in the pod from loopback, so a
+  port-forward-only deployment lists `127.0.0.1/32` (and `::1/128`); a
+  single-user machine where the API binds loopback lists the same.
 - **The JWKS URL is fetched with a 5 s timeout.** The Helm chart refuses a
   non-HTTPS URL; a deployment that sets the environment variable directly is
   not checked.
 - **Header mode gives every caller the write role.** The `operator` role is
-  always present, so anyone who sets an operator ID may define jobs, schedule
-  them and request runs in the project they name. The administrator role is
+  always present, so anyone who can send through a trusted proxy and sets an
+  operator ID may define jobs, schedule them and request runs in the project
+  they name. The proxy has to overwrite the headers, not pass on the client's. The administrator role is
   only granted from the roles header when `ARTIO_ORCHESTRA_HEADER_TRUST=true`
   says an ingress strips that header from clients and sets it from an
   authenticated identity (see AUTHORIZATION.md). Orchestra cannot check that
   assertion.
 - **Unauthenticated paths.** `/health/live`, `/health/ready`, `/metrics`,
   `/ui-config.js` and the console's static `/assets/` are served without
-  authentication. `/metrics` carries counters, not job data; put it behind the
-  network policy you use for other scrape targets.
+  authentication, and in header mode without the trusted-proxy check, so
+  probes and scrapers need not be listed. `/health/ready` names any store that
+  failed its check. `/metrics` carries counters, not job data, but under the
+  PostgreSQL transport its bus-lag series are labelled with topic and consumer
+  group names, which include project and Agent IDs; put it behind the network
+  policy you use for other scrape targets. `GET /calendar-presets` checks no
+  project: it lists the built-in business-calendar presets, which are the same
+  for every caller.
 - **The operator console has no OIDC flow.** In `jwt`/`jwks` mode a proxy in
   front must inject the bearer token (`window.__ARTIO_ORCHESTRA_API_TOKEN__`);
   in header mode it sends the headers itself.
@@ -49,12 +79,14 @@ Details that follow from the code (`master/src/artio_orchestra_master/auth.py`,
 Every mutation, accepted or refused, is written to `operator_audit_records`
 with the authenticated subject, project, method, path and status, and is
 readable per project at `GET /projects/{project_id}/audit`. Under header mode
-that subject is whatever the caller wrote.
+that subject is whatever the trusted proxy forwarded.
 
 **Production:** use `jwks` with `ARTIO_ORCHESTRA_OIDC_ISSUER` and
-`ARTIO_ORCHESTRA_OIDC_AUDIENCE` set, and an identity provider that always sets
-`exp`. Use `header` only behind a proxy that authenticates the caller and
-overwrites all three headers, or on a single-user development machine.
+`ARTIO_ORCHESTRA_OIDC_AUDIENCE` set. Use `header` only behind a proxy that
+authenticates the caller and overwrites all three headers, with
+`ARTIO_ORCHESTRA_TRUSTED_PROXIES` naming that proxy and nothing else that
+untrusted callers can send through, or on a single-user development machine
+with the API bound to loopback and `ARTIO_ORCHESTRA_TRUSTED_PROXIES=127.0.0.1/32,::1/128`.
 
 ## Workloads: the identity broker
 
