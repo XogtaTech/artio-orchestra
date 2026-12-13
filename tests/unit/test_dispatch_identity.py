@@ -167,3 +167,32 @@ def test_dispatch_publishes_only_vault_wrapping_handle(environments) -> None:
     assert encoded.launch_spec.runtime_identity_ref == "vault-wrap:one-time-token"
     assert "database/creds" not in record.value.decode("latin1")
     environments.close()
+
+
+def test_dispatch_logs_the_lease_audit_handle_not_the_credential(environments, caplog) -> None:
+    class VaultClient:
+        def read(self, *, path, wrap_ttl):
+            return {"wrap_info": {"token": "one-time-token", "ttl": 300, "creation_path": path}}
+
+    identity_ref = "vault:database/creds/finance"
+    environments.grant_identity("prod-eks", "finance", identity_ref)
+    dispatcher = Dispatcher(
+        environments,
+        InMemoryBus(),
+        ContractCodec(REPOSITORY_ROOT),
+        identity_broker=workload_identity_broker(vault_client=VaultClient()),
+    )
+
+    with caplog.at_level("INFO", logger="artio-orchestra.master.dispatcher"):
+        resolved = dispatcher.dispatch(work(identity_ref))
+
+    issued = [r for r in caplog.records if r.getMessage() == "identity lease issued"]
+    assert len(issued) == 1
+    record = issued[0]
+    assert record.message_id == resolved.envelope.message_id
+    assert record.agent_id == "finance-agent-a"
+    assert record.identity_audit_handle.startswith(record.identity_provider + ":")
+    for value in vars(record).values():
+        assert "one-time-token" not in str(value)
+        assert "database/creds" not in str(value)
+    environments.close()

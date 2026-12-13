@@ -1,3 +1,4 @@
+import logging
 from dataclasses import replace
 from typing import Optional
 
@@ -6,6 +7,8 @@ from artio_orchestra_identity import IdentityBroker, IdentityRequest, workload_i
 from artio_orchestra_kafka import MessageBus, TopicNames
 from artio_orchestra_master.dispatch_outbox import DispatchRecord
 from artio_orchestra_master.postgres_registry import PostgresEnvironmentRegistry
+
+LOGGER = logging.getLogger("artio-orchestra.master.dispatcher")
 
 
 class Dispatcher:
@@ -46,6 +49,23 @@ class Dispatcher:
                 request.project_id,
                 request.identity_ref,
             ),
+        )
+        # The lease's audit handle is a hash of the credential handle, so it can
+        # be logged: it ties this dispatch to the identity it was issued
+        # without putting a role name, a Vault path or a wrapping token in the
+        # log. It is the only record of which identity a dispatch carried.
+        LOGGER.info(
+            "identity lease issued",
+            extra={
+                "service": "master-dispatcher",
+                "message_id": work.envelope.message_id,
+                "project_id": work.envelope.project_id,
+                "target_environment_id": environment.environment_id,
+                "agent_id": agent_id,
+                "identity_provider": identity_lease.provider,
+                "identity_audit_handle": identity_lease.audit_handle,
+                "identity_expires_at": identity_lease.expires_at.isoformat(),
+            },
         )
         resolved = replace(
             work,

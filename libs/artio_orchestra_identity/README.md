@@ -56,10 +56,16 @@ dispatches therefore require TLS, strict project/agent ACLs, and retention no
 longer than operational replay requirements. The wrapper is not a substitute
 for those controls.
 
-Concrete cloud-provider SDK integrations, remote-client credential factories,
-Airflow worker shared-volume/sidecar delivery, rotation scheduling, revocation
-recovery after abrupt process or node failure, and audit sinks remain TODOs until
-the identity model is finalized. Reference-provider lease renewal is performed
+The Master's dispatcher logs every lease it issues (`identity lease issued`,
+logger `artio-orchestra.master.dispatcher`) with its `audit_handle`, provider,
+expiry, project, environment and agent; that log line is the audit record of
+which identity a dispatch carried. There is no separate audit sink.
+
+Not provided: concrete cloud-provider SDK integrations (IRSA, GKE and Azure
+workload identity and SPIFFE references are passed through for the platform to
+exchange), remote-client credential factories, Airflow worker
+shared-volume/sidecar delivery, rotation scheduling, and revocation recovery
+after abrupt process or node failure. See `docs/AUTHENTICATION.md`. Reference-provider lease renewal is performed
 by re-minting; provider-native refresh and revocation callbacks are not claimed
 by this package.
 
