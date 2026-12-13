@@ -75,8 +75,8 @@ the governance evidence handoff in
 
 ### Local development
 
-Python 3.11 is what CI and the images use (`pyproject.toml` still admits 3.9;
-`constraints.txt` is resolved for 3.11 and newer). Every package, direct and
+Python 3.11 is what CI and the images use, and the minimum `pyproject.toml`
+admits; `constraints.txt` is resolved for 3.11 and newer. Every package, direct and
 transitive, is pinned in [`constraints.txt`](constraints.txt):
 
 ```bash

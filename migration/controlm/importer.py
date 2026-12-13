@@ -199,7 +199,7 @@ def _flow_edges(
             return []
         raise ValueError("{}: Flow requires a Sequence list".format(flow_name))
     edges = []
-    for before, after in zip(sequence, sequence[1:]):
+    for before, after in zip(sequence, sequence[1:], strict=False):
         before_name, after_name = str(before), str(after)
         for member in (before_name, after_name):
             member_definition = folder.get(member)

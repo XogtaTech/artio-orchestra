@@ -99,8 +99,8 @@ class QuantileSlaPredictor:
         learning_rate = 0.03
         for iteration in range(self._iterations):
             gradient = [0.0, 0.0, 0.0]
-            for row, target in zip(features, targets):
-                residual = target - sum(value * weight for value, weight in zip(row, coefficients))
+            for row, target in zip(features, targets, strict=True):
+                residual = target - sum(value * weight for value, weight in zip(row, coefficients, strict=True))
                 derivative = -quantile if residual >= 0 else 1.0 - quantile
                 for column, value in enumerate(row):
                     gradient[column] += derivative * value
@@ -113,11 +113,11 @@ class QuantileSlaPredictor:
             (upstream_completion_ms / 1000.0 - means[1]) / scales[1],
         )
         residuals = sorted(
-            target - sum(value * weight for value, weight in zip(row, coefficients))
-            for row, target in zip(features, targets)
+            target - sum(value * weight for value, weight in zip(row, coefficients, strict=True))
+            for row, target in zip(features, targets, strict=True)
         )
         calibration = residuals[max(0, math.ceil(quantile * len(residuals)) - 1)]
         estimate = sum(
-            value * weight for value, weight in zip(requested, coefficients)
+            value * weight for value, weight in zip(requested, coefficients, strict=True)
         ) + calibration
         return max(0.0, estimate * 3600.0)

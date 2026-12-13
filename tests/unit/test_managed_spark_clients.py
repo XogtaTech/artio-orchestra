@@ -158,7 +158,7 @@ def test_emr_client_reconciles_request_id_before_adding_steps() -> None:
             "Name": step["Name"],
         }
         for step_id, step in zip(
-            ("s-1", "s-2"), service.added[0]["Steps"]
+            ("s-1", "s-2"), service.added[0]["Steps"], strict=True
         )
     )
     second = client.submit(target, "irsa:ledger", b"", request_id="message-1")
