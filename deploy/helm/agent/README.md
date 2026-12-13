@@ -63,6 +63,18 @@ pod identity remains separately configurable through the Airflow Kubernetes
 worker service account. Service-account token automount remains disabled on the
 Artio Orchestra consumer, and no cloud credentials belong in chart values.
 
+`agent.identityExchange.enabled` turns on the native cloud credential exchange
+([docs/design/identity-exchange.md](../../../docs/design/identity-exchange.md)):
+the Agent redeems `oidc-exchange:` dispatches with AWS STS, Google STS / IAM
+Credentials or Microsoft Entra just before the run and writes the credentials
+under the memory-backed volume below, removed when the run ends. It contacts
+only the public token-service hosts and the origins in
+`agent.identityExchange.allowedEndpoints` (allow them in
+`agent.networkPolicy.egressRules` if egress is restricted).
+`agent.identityExchange.upstreamToken` projects the Agent's own
+service-account token for profiles with an upstream `token_source`. Tested
+against fake token services, not live clouds.
+
 The consumer mounts a `Memory`-backed `emptyDir` at
 `/var/run/artio-orchestra/runtime-credentials` for per-run Vault credential files. Configure
 the Agent composition root with an authenticated Vault client and inject

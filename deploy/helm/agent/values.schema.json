@@ -307,6 +307,47 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "identityExchange": {
+          "type": "object",
+          "required": [
+            "enabled",
+            "allowedEndpoints",
+            "upstreamToken"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "allowedEndpoints": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(https://[^/?#]+|http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]+)?)$"
+              }
+            },
+            "upstreamToken": {
+              "type": "object",
+              "required": [
+                "enabled",
+                "audience",
+                "expirationSeconds"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "audience": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "expirationSeconds": {
+                  "type": "integer",
+                  "minimum": 600
+                }
+              }
+            }
+          }
         }
       }
     },

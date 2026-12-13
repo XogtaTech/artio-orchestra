@@ -67,6 +67,7 @@ def workload_identity_broker(
     clock: Optional[Clock] = None,
     vault_client: Any = None,
     native_clients: Optional[Dict[str, Any]] = None,
+    exchange_provider: Optional[IdentityProvider] = None,
 ) -> IdentityBroker:
     providers = (
         native_identity_providers(native_clients)
@@ -81,6 +82,7 @@ def workload_identity_broker(
                 if vault_client is not None
                 else ReferenceIdentityProvider("vault")
             ),
+            *((exchange_provider,) if exchange_provider is not None else ()),
         ),
         clock=clock,
     )

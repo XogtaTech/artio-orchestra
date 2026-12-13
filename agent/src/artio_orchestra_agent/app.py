@@ -30,7 +30,13 @@ from artio_orchestra_agent.postgres_managed_results import PostgresManagedResult
 from artio_orchestra_agent.heartbeat import ChildHeartbeatReporter
 from artio_orchestra_agent.reporter import OutcomeReporter
 from artio_orchestra_agent.governance import GovernanceEvidenceCollector
-from artio_orchestra_agent.runtime_credentials import RuntimeCredentialSessionFactory
+from artio_orchestra_agent.runtime_credentials import (
+    CloudCredentialSessionFactory,
+    CompositeCredentialSessionFactory,
+    ExchangeDisabledSessionFactory,
+    RuntimeCredentialSessionFactory,
+)
+from artio_orchestra_identity import EndpointPolicy, IdentityExchanger
 from artio_orchestra_core.observability import configure_json_logging
 
 
@@ -90,6 +96,11 @@ class AgentSettings:
     governance_signing_key_id: Optional[str] = None
     managed_runtimes: tuple = ()
     log_directory: Optional[Path] = None
+    # Native cloud credential exchange (docs/design/identity-exchange.md).
+    identity_exchange: bool = False
+    identity_exchange_directory: Optional[Path] = None
+    identity_exchange_allowed_endpoints: tuple = ()
+    identity_exchange_token_files: tuple = ()
 
     @classmethod
     def from_environment(cls, environment: Optional[Mapping[str, str]] = None) -> "AgentSettings":
@@ -152,6 +163,14 @@ class AgentSettings:
             for item in values.get("ARTIO_ORCHESTRA_MANAGED_RUNTIMES", "").split(",")
             if item.strip()
         )
+        raw_exchange = values.get("ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_ENABLED", "false").strip().lower()
+        if raw_exchange not in {"true", "false"}:
+            raise ValueError("ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_ENABLED must be true or false")
+
+        def listed(name: str) -> tuple:
+            return tuple(
+                item.strip() for item in values.get(name, "").replace(" ", ",").split(",") if item.strip()
+            )
         return cls(
             agent_id=agent_id,
             tenant_id=required("ARTIO_ORCHESTRA_TENANT_ID"),
@@ -185,6 +204,14 @@ class AgentSettings:
                 or agent_id
             ),
             managed_runtimes=managed_runtimes,
+            identity_exchange=raw_exchange == "true",
+            identity_exchange_directory=(
+                Path(values["ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_DIRECTORY"])
+                if values.get("ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_DIRECTORY", "").strip()
+                else None
+            ),
+            identity_exchange_allowed_endpoints=listed("ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_ALLOWED_ENDPOINTS"),
+            identity_exchange_token_files=listed("ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_TOKEN_FILES"),
             log_directory=(
                 Path(values["ARTIO_ORCHESTRA_AGENT_LOG_DIRECTORY"])
                 if values.get("ARTIO_ORCHESTRA_AGENT_LOG_DIRECTORY", "").strip()
@@ -212,6 +239,23 @@ class AgentApplication:
         self._bus = bus or _bus_for(settings)
         self._owned_closeables = []
         if consumer is None:
+            if settings.identity_exchange:
+                # Built before anything else so a bad endpoint list stops the
+                # Agent at startup, not at a run.
+                credential_sessions = CompositeCredentialSessionFactory(
+                    CloudCredentialSessionFactory(
+                        IdentityExchanger(
+                            endpoint_policy=EndpointPolicy(settings.identity_exchange_allowed_endpoints),
+                            token_files=settings.identity_exchange_token_files,
+                        ),
+                        root=settings.identity_exchange_directory,
+                    ),
+                    credential_sessions,
+                )
+            else:
+                credential_sessions = CompositeCredentialSessionFactory(
+                    ExchangeDisabledSessionFactory(), credential_sessions
+                )
             if governance_signer is None and settings.governance_signing_key is not None:
                 governance_signer = Ed25519BundleSigner.from_pem(
                     settings.governance_signing_key_id or settings.agent_id,

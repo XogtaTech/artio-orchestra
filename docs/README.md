@@ -2,6 +2,7 @@
 
 - [Authentication and trust](AUTHENTICATION.md) — what is verified and what is trusted from the proxy in front
 - [Who may change what](AUTHORIZATION.md)
+- [Native cloud credential exchange](design/identity-exchange.md) — per-run AWS, GCP and Azure credentials from an Orchestra-signed OIDC token
 - [Operator quickstart](operator-quickstart.md)
 - [Job onboarding](job-onboarding.md)
 - [Implemented architecture and gap register](architecture.md)

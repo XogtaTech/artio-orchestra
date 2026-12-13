@@ -41,6 +41,9 @@ from artio_orchestra_agent.governance import (
 )
 from artio_orchestra_agent.remote_drivers import ManagedServiceDriver, RemoteExecution, RemoteStatus
 from artio_orchestra_agent.runtime_credentials import (
+	CloudCredentialSession,
+	CloudCredentialSessionFactory,
+	CompositeCredentialSessionFactory,
 	RuntimeCredentialSession,
 	RuntimeCredentialSessionFactory,
 	VaultFileCredentialSession,
@@ -80,6 +83,9 @@ __all__ = [
 	"PostgresExecutionStore",
 	"RemoteExecution",
 	"RemoteStatus",
+	"CloudCredentialSession",
+	"CloudCredentialSessionFactory",
+	"CompositeCredentialSessionFactory",
 	"RuntimeCredentialSession",
 	"RuntimeCredentialSessionFactory",
 	"VaultFileCredentialSession",

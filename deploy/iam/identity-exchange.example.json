@@ -1,0 +1,50 @@
+{
+  "$comment": "Example ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_FILE (Helm: master.identityExchange.profiles). A job or environment names oidc-exchange:<profile>; the profile applies only in the environments (and projects) listed, and only after the usual delegation grant check. See docs/design/identity-exchange.md.",
+  "profiles": {
+    "finance-ledger-s3": {
+      "$comment": "AWS: AssumeRoleWithWebIdentity. Trust policy: aws-identity-exchange-trust-policy.example.json.",
+      "provider": "aws",
+      "environments": ["prod-eks"],
+      "projects": ["finance"],
+      "role_arn": "arn:aws:iam::123456789012:role/artio-finance-ledger",
+      "region": "eu-west-1",
+      "duration_seconds": 3600,
+      "token_ttl_seconds": 300,
+      "session_tags": true,
+      "session_policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": "arn:aws:s3:::finance-ledger/*"}
+        ]
+      }
+    },
+    "finance-ledger-gcs": {
+      "$comment": "GCP: STS token exchange against a workload identity pool provider, then generateAccessToken on the service account.",
+      "provider": "gcp",
+      "environments": ["prod-gke"],
+      "projects": ["finance"],
+      "workload_identity_provider": "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/artio-orchestra/providers/orchestra",
+      "service_account": "finance-ledger@finance-prod.iam.gserviceaccount.com",
+      "scopes": ["https://www.googleapis.com/auth/devstorage.read_write"],
+      "lifetime_seconds": 3600
+    },
+    "finance-ledger-blob": {
+      "$comment": "Azure: client-credentials grant with the run's token as a federated client assertion. subject 'project' keeps to one federated credential per project (Entra allows 20 per application).",
+      "provider": "azure",
+      "environments": ["prod-aks"],
+      "projects": ["finance"],
+      "tenant_id": "0b3c8c1e-1111-4222-8333-944455556666",
+      "client_id": "6f1c2c1e-7a55-4b52-9d3a-1f6d6c1c0a11",
+      "scope": "https://storage.azure.com/.default",
+      "subject": "project"
+    },
+    "finance-ledger-s3-upstream": {
+      "$comment": "AWS with an upstream token: the Agent pod's projected service-account token is presented instead of one Orchestra signs. Nothing exchangeable travels on the bus, but the cloud sees the Agent, not the job.",
+      "provider": "aws",
+      "environments": ["prod-eks"],
+      "projects": ["finance"],
+      "token_source": "file:/var/run/secrets/artio-orchestra/upstream-token",
+      "role_arn": "arn:aws:iam::123456789012:role/artio-finance-agent"
+    }
+  }
+}

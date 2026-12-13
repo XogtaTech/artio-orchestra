@@ -14,6 +14,7 @@ applied by Artio Orchestra's charts.
 | `azure-wi:` | Managed identity + federated identity credential on the cluster OIDC issuer (`azure-federated-credential.example.json`) | Pod label `azure.workload.identity/use: "true"`, `runtime_identity_ref: azure-wi:<client-id-or-name>` |
 | `spiffe:` | SPIFFE server / trust domain registration | `runtime_identity_ref: spiffe://<trust-domain>/<path>` |
 | `vault:` | Vault auth backend + policy granting `read` on the referenced credential path | `ARTIO_ORCHESTRA_VAULT_*` session configuration, `identity_ref: vault:<path>` |
+| `oidc-exchange:` | Per cloud: an IAM OIDC provider + role trusting Orchestra's issuer with pinned `sub` (`aws-identity-exchange-trust-policy.example.json`); a workload identity pool provider + `roles/iam.workloadIdentityUser` binding; or an Entra federated identity credential | A profile in `ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_FILE` (`identity-exchange.example.json`), the issuer key pair, `runtime_identity_ref: oidc-exchange:<profile>`; see [docs/design/identity-exchange.md](../../docs/design/identity-exchange.md) |
 
 ## Live credential round-trip
 

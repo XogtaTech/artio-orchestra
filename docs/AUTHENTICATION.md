@@ -61,7 +61,9 @@ Details that follow from the code (`master/src/artio_orchestra_master/auth.py`,
   authenticated identity (see AUTHORIZATION.md). Orchestra cannot check that
   assertion.
 - **Unauthenticated paths.** `/health/live`, `/health/ready`, `/metrics`,
-  `/ui-config.js` and the console's static `/assets/` are served without
+  `/ui-config.js`, the console's static `/assets/` and, when the identity
+  issuer is published here, `/.well-known/openid-configuration` and
+  `/.well-known/jwks.json` are served without
   authentication, and in header mode without the trusted-proxy check, so
   probes and scrapers need not be listed. `/health/ready` names any store that
   failed its check. `/metrics` carries counters, not job data, but under the
@@ -95,7 +97,8 @@ through the identity broker (`libs/artio_orchestra_identity`). What the broker
 checks is the same for every scheme:
 
 - The reference names a known scheme: `irsa:`, `gke-wi:`, `azure-wi:`,
-  `spiffe:` or `vault:`.
+  `spiffe:`, `vault:`, or `oidc-exchange:` when the identity exchange is
+  configured.
 - The project may use that identity in that target environment: the
   environment's own identity, or one an administrator delegated with a grant.
   Anything else is refused before anything is published.
@@ -109,10 +112,17 @@ What happens next depends on the scheme:
 | `vault:` | With an `hvac`-compatible client injected, reads the path with response wrapping and dispatches only the single-use wrapping token (`vault-wrap:…`); the secret path is not in the message | Vault |
 | `irsa:`, `gke-wi:`, `azure-wi:` | **Pass-through.** Validates the reference and dispatches it unchanged. No STS `AssumeRoleWithWebIdentity`, no GCP or Azure token exchange, no cloud SDK call | The platform: the EKS service account, GKE or Azure workload identity bound to the pod that runs the job |
 | `spiffe:` | **Pass-through**, as above | The SPIFFE workload API on the node |
+| `oidc-exchange:<profile>` | Checks the profile allows the environment and project, signs a short-lived RS256 OIDC token for the run (`sub` = project/job, `aud` per cloud, `run_id`), and dispatches it. The Agent presents it to the cloud's token service immediately before the run and writes the returned credentials to the run's 0600 files | AWS STS (`AssumeRoleWithWebIdentity`), Google STS + IAM Credentials, or Microsoft Entra, trusting Orchestra's issuer. See [design/identity-exchange.md](design/identity-exchange.md); tested against fakes, not live clouds |
 
 A native client may be injected per scheme
 (`workload_identity_broker(native_clients=...)`) to mint, renew and revoke real
-provider credentials; none is shipped. For the pass-through schemes, the
+provider credentials; none is shipped. The identity exchange is the shipped
+native path, under its own scheme; it is off unless
+`ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_FILE` (Master) and
+`ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_ENABLED` (Agent) turn it on. When the
+issuer is published from the Master API, `/.well-known/openid-configuration`
+and `/.well-known/jwks.json` are served without authentication (public keys
+only). For the pass-through schemes, the
 security of a job's cloud access therefore rests on the cloud-side trust policy
 (`deploy/iam/` documents each provider's) and on Kubernetes binding the right
 service account to the right pod. Orchestra decides *which* identity a job may
@@ -141,7 +151,8 @@ the Master against the key bound to the outcome's source.
   a README only. Clusters, Kafka, PostgreSQL, IAM roles and DNS are provisioned
   by the deployment.
 - **A login page, user store, SCIM or session management.**
-- **Native cloud credential exchange** for IRSA, GKE and Azure workload
-  identity or SPIFFE (see above).
+- **Native cloud credential exchange for `irsa:`, `gke-wi:`, `azure-wi:` or
+  `spiffe:`** — those stay pass-through; use `oidc-exchange:` for an exchange
+  Orchestra performs (see above).
 - **mTLS between Master and Agents** beyond what the Kafka or PostgreSQL
   connection provides.

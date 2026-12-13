@@ -46,6 +46,13 @@ from artio_orchestra_core import (
     reset_trace_context,
     set_trace_context,
 )
+from artio_orchestra_identity.oidc_issuer import (
+    DISCOVERY_PATH,
+    JWKS_PATH,
+    discovery_document,
+    jwks_document,
+    load_public_keys,
+)
 from artio_orchestra_kafka import TopicNames
 from artio_orchestra_master.dispatch_outbox import DispatchRecord, PostgresDispatchOutbox
 from artio_orchestra_master.dataset_registry import PostgresDatasetRegistry
@@ -1171,6 +1178,21 @@ def create_api(
             media_type="text/plain; version=0.0.4",
         )
 
+    # The identity issuer's public half: what AWS, Google and Entra fetch to
+    # verify the tokens Orchestra signs for runs. Served only when configured,
+    # from public keys alone; the signing key never reaches this process.
+    identity_documents = _identity_issuer_documents(os.environ)
+    if identity_documents is not None:
+        discovery_body, jwks_body = identity_documents
+
+        @application.get(DISCOVERY_PATH, include_in_schema=False)
+        def identity_discovery():
+            return JSONResponse(discovery_body, headers={"Cache-Control": "public, max-age=300"})
+
+        @application.get(JWKS_PATH, include_in_schema=False)
+        def identity_jwks():
+            return JSONResponse(jwks_body, headers={"Cache-Control": "public, max-age=300"})
+
     def request_principal(request: Request) -> Principal:
         if selected_auth_mode in {"jwt", "jwks"}:
             return authenticator.authenticate(request.headers.get("authorization", ""))
@@ -1191,7 +1213,9 @@ def create_api(
 
     @application.middleware("http")
     async def authenticate_requests(request: Request, call_next):
-        if request.url.path in {"/health/live", "/health/ready", "/metrics", "/ui-config.js"} or (
+        if request.url.path in {
+            "/health/live", "/health/ready", "/metrics", "/ui-config.js", DISCOVERY_PATH, JWKS_PATH,
+        } or (
             request.url.path.startswith("/assets/")
         ):
             return await call_next(request)
@@ -2484,6 +2508,22 @@ def _mount_console(application: FastAPI) -> None:
 
     application.get("/ui-config.js", include_in_schema=False)(ui_config)
     application.mount("/", StaticFiles(directory=str(root), html=True), name="console")
+
+
+def _identity_issuer_documents(environment):
+    """Discovery and JWKS documents, or None when the issuer is not published here."""
+    issuer_url = environment.get("ARTIO_ORCHESTRA_IDENTITY_ISSUER_URL", "").strip()
+    public_keys = environment.get("ARTIO_ORCHESTRA_IDENTITY_ISSUER_PUBLIC_KEYS_FILE", "").strip()
+    if not public_keys:
+        return None
+    if not issuer_url:
+        raise ValueError(
+            "ARTIO_ORCHESTRA_IDENTITY_ISSUER_PUBLIC_KEYS_FILE needs ARTIO_ORCHESTRA_IDENTITY_ISSUER_URL"
+        )
+    return (
+        discovery_document(issuer_url),
+        jwks_document(load_public_keys(Path(public_keys))),
+    )
 
 
 def __getattr__(name: str):

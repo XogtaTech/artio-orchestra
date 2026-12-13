@@ -28,18 +28,25 @@ What has not been proven here: the installed two-node kind flow from
 definition to outcome (`ci/smoke-kind.sh`, gap G9 in
 [docs/architecture.md](docs/architecture.md)), live calls to the managed
 runtimes (Databricks, EMR, Dataproc, Glue, Synapse and the rest — the drivers
-are tested against fakes, live validation is the deployment's), and the cloud
+are tested against fakes, live validation is the deployment's), the cloud
 identity providers against real IAM (`ci/livecheck_credentials.py` exists to
-run per environment).
+run per environment), and the native credential exchange against real AWS,
+Google and Entra token services (tested against fakes modelled on their
+documented APIs).
 
 ## What it does not do
 
-- **No native cloud credential exchange.** Orchestra checks that a project may
-  use a workload identity in an environment and dispatches the reference; only
-  `vault:` is resolved by Orchestra itself (to a single-use wrapping token).
-  `irsa:`, `gke-wi:`, `azure-wi:` and `spiffe:` are exchanged by the platform
-  the job runs on, which already owns that trust; see
-  [Authentication and trust](#authentication-and-trust).
+- **Native cloud credential exchange is tested against fakes, not live
+  clouds, and is opt-in.** `oidc-exchange:<profile>` mints short-lived AWS
+  (STS `AssumeRoleWithWebIdentity`), GCP (Workload Identity Federation) or
+  Azure (Entra workload identity federation) credentials per run from a token
+  Orchestra signs; no cloud account was available to run it against a real
+  cloud ([docs/design/identity-exchange.md](docs/design/identity-exchange.md)).
+  The credentials are not refreshed: a run longer than their lifetime (AWS
+  ≤ 12 h, GCP 1 h by default, Entra about an hour) loses cloud access, and they
+  are delivered to `LOCAL_POD` runs only. `irsa:`, `gke-wi:`, `azure-wi:` and
+  `spiffe:` remain pass-through: exchanged by the platform the job runs on;
+  see [Authentication and trust](#authentication-and-trust).
 - **Managed runtime drivers are tested against fakes, not live services.**
   Databricks, EMR, Dataproc, Glue, Synapse and the rest have no live account in
   CI; validating them is the deployment's, and
@@ -166,11 +173,15 @@ Orchestra has no identity provider of its own. In full in
   caller and overwrites those headers; the administrator role additionally
   requires `ARTIO_ORCHESTRA_HEADER_TRUST=true`.
 - Tokens in `jwt` and `jwks` mode must carry `exp`.
-- **Workload identities are mostly pass-through.** Orchestra checks that a
-  project may use an identity in an environment, then dispatches the
-  reference. Only `vault:` is resolved by Orchestra (to a single-use wrapping
-  token); `irsa:`, `gke-wi:`, `azure-wi:` and `spiffe:` are exchanged for
-  credentials by the platform the job runs on, not by Orchestra.
+- **Workload identities.** Orchestra checks that a project may use an
+  identity in an environment before anything is issued. `vault:` is resolved
+  to a single-use wrapping token; `oidc-exchange:<profile>` (opt-in) is
+  exchanged per run for short-lived AWS, GCP or Azure credentials from an
+  OIDC token Orchestra signs, by the Agent, just before the run — no
+  long-lived cloud secret in Orchestra, tested against fakes only
+  ([design](docs/design/identity-exchange.md)); `irsa:`, `gke-wi:`,
+  `azure-wi:` and `spiffe:` are pass-through, exchanged by the platform the
+  job runs on.
 
 Every mutation, accepted or refused, is recorded in the operator audit table
 and readable per project; each identity lease issued at dispatch is logged

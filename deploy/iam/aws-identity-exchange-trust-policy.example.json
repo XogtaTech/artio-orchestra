@@ -1,0 +1,20 @@
+{
+  "$comment": "Example trust policy for a role used through an Orchestra identity exchange profile. ISSUER_HOST_AND_PATH is ARTIO_ORCHESTRA_IDENTITY_ISSUER_URL without https:// (register it first as an IAM OIDC identity provider with audience sts.amazonaws.com). Pin sub to the project/job (or the project, with subject: project) that may assume the role: the audience alone admits every job Orchestra signs for. sts:TagSession is needed when the profile sets session_tags: true (Orchestra then sends project, job and run as session tags); without session tags, drop it and the aws:RequestTag condition.",
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Federated": "arn:aws:iam::ACCOUNT_ID:oidc-provider/ISSUER_HOST_AND_PATH"
+      },
+      "Action": ["sts:AssumeRoleWithWebIdentity", "sts:TagSession"],
+      "Condition": {
+        "StringEquals": {
+          "ISSUER_HOST_AND_PATH:aud": "sts.amazonaws.com",
+          "ISSUER_HOST_AND_PATH:sub": "finance/daily-ledger",
+          "aws:RequestTag/project": "finance"
+        }
+      }
+    }
+  ]
+}

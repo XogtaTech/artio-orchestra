@@ -251,6 +251,166 @@
             }
           ]
         },
+        "identityExchange": {
+          "type": "object",
+          "required": [
+            "enabled",
+            "profiles",
+            "issuer"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "profiles": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "required": [
+                  "provider",
+                  "environments"
+                ],
+                "properties": {
+                  "provider": {
+                    "enum": [
+                      "aws",
+                      "gcp",
+                      "azure"
+                    ]
+                  },
+                  "environments": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "projects": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "token_source": {
+                    "type": "string",
+                    "pattern": "^(orchestra|file:/.+)$"
+                  },
+                  "token_ttl_seconds": {
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 3600
+                  },
+                  "subject": {
+                    "enum": [
+                      "job",
+                      "project"
+                    ]
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "provider": {
+                          "const": "aws"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "role_arn"
+                      ]
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "provider": {
+                          "const": "gcp"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "workload_identity_provider",
+                        "service_account"
+                      ]
+                    }
+                  },
+                  {
+                    "if": {
+                      "properties": {
+                        "provider": {
+                          "const": "azure"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "tenant_id",
+                        "client_id",
+                        "scope"
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            "issuer": {
+              "type": "object",
+              "required": [
+                "url",
+                "serveDiscovery",
+                "secretName",
+                "signingKeyKey",
+                "publicKeysKey"
+              ],
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "pattern": "^(|https://[^?#]*[^/?#])$"
+                },
+                "serveDiscovery": {
+                  "type": "boolean"
+                },
+                "secretName": {
+                  "$ref": "#/definitions/id"
+                },
+                "signingKeyKey": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "publicKeysKey": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "enabled": {
+                    "const": true
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "profiles": {
+                    "minProperties": 1
+                  }
+                }
+              }
+            }
+          ]
+        },
         "observability": {
           "type": "object",
           "required": [
