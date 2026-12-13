@@ -32,6 +32,35 @@ are tested against fakes, live validation is the deployment's), and the cloud
 identity providers against real IAM (`ci/livecheck_credentials.py` exists to
 run per environment).
 
+## What it does not do
+
+- **No native cloud credential exchange.** Orchestra checks that a project may
+  use a workload identity in an environment and dispatches the reference; only
+  `vault:` is resolved by Orchestra itself (to a single-use wrapping token).
+  `irsa:`, `gke-wi:`, `azure-wi:` and `spiffe:` are exchanged by the platform
+  the job runs on, which already owns that trust; see
+  [Authentication and trust](#authentication-and-trust).
+- **Managed runtime drivers are tested against fakes, not live services.**
+  Databricks, EMR, Dataproc, Glue, Synapse and the rest have no live account in
+  CI; validating them is the deployment's, and
+  `ci/livecheck_credentials.py` does the same for the cloud identity
+  providers against real IAM.
+- **PostgreSQL only, by design.** The Master's state, dispatch ledger and
+  scheduler leases rely on PostgreSQL transactions and row locks; the SQLite
+  backends were removed and there is no MySQL backend. Retired SQLite
+  settings are refused at startup
+  ([ADR 0001](docs/adr/0001-kafka-and-postgresql-boundaries.md)).
+- **No Terraform or other infrastructure-as-code is provided.** Clusters,
+  networking, IAM, PostgreSQL and Kafka are the deployment's;
+  `deploy/terraform/` contains a note saying so.
+- **No login page or browser OIDC flow.** In `jwt`/`jwks` mode a proxy must
+  inject the console's bearer token.
+- **Kafka mode runs one replica per Agent**; PostgreSQL transport mode allows
+  several against a shared execution journal.
+- **Not run in CI:** the kind cluster install, the cloud secret stores behind
+  the External Secrets contract (only the contract is validated), live managed
+  runtimes, and the console end to end in a browser.
+
 ## Shape
 
 - **master/** — on-prem trusted control plane: API and console backend, global
@@ -147,20 +176,6 @@ Every mutation, accepted or refused, is recorded in the operator audit table
 and readable per project; each identity lease issued at dispatch is logged
 with a hashed handle. Who may change what is in
 [docs/AUTHORIZATION.md](docs/AUTHORIZATION.md).
-
-## Limits
-
-- **No Terraform or other infrastructure-as-code is provided.** Clusters,
-  networking, IAM, PostgreSQL and Kafka are the deployment's;
-  `deploy/terraform/` contains a note saying so.
-- No login page or browser OIDC flow: in `jwt`/`jwks` mode a proxy must inject
-  the console's bearer token.
-- No native cloud credential exchange (see above).
-- Kafka mode runs one replica per Agent; PostgreSQL transport mode allows
-  several against a shared execution journal.
-- Not run in CI: the kind cluster install, the cloud secret stores behind the
-  External Secrets contract (only the contract is validated), live managed
-  runtimes, and the console end to end in a browser.
 
 ## What CI runs
 
