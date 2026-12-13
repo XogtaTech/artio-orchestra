@@ -12,7 +12,7 @@ RUN groupadd --gid 10001 artio-orchestra \
 
 COPY --chown=artio-orchestra:artio-orchestra . /app
 
-RUN python -m pip install --no-cache-dir ".[kafka]" \
+RUN python -m pip install --no-cache-dir -c constraints.txt ".[kafka]" \
     && mkdir -p /var/lib/artio-orchestra \
     && chown artio-orchestra:artio-orchestra /var/lib/artio-orchestra
 

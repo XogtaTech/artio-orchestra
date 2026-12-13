@@ -24,7 +24,7 @@ COPY --chown=artio-orchestra:artio-orchestra . /app
 # ARTIO_ORCHESTRA_CONSOLE_DIST when the chart enables it.
 COPY --from=console /build/dist /app/console-dist
 
-RUN python -m pip install --no-cache-dir ".[kafka]" \
+RUN python -m pip install --no-cache-dir -c constraints.txt ".[kafka]" \
     && mkdir -p /var/lib/artio-orchestra \
     && chown artio-orchestra:artio-orchestra /var/lib/artio-orchestra
 

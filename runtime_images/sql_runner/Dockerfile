@@ -1,6 +1,10 @@
 FROM python:3.12-slim-bookworm
 
-RUN pip install --no-cache-dir "psycopg[binary]>=3.2,<4" \
+# Built from the repository root; constraints.txt pins psycopg and its
+# dependencies to the versions CI tests.
+COPY constraints.txt /tmp/constraints.txt
+RUN pip install --no-cache-dir -c /tmp/constraints.txt "psycopg[binary]" \
+    && rm /tmp/constraints.txt \
     && useradd --create-home --uid 10001 --shell /usr/sbin/nologin artio-orchestra \
     && install --directory --owner artio-orchestra --group artio-orchestra /work /opt/artio-orchestra
 

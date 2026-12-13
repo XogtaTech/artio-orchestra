@@ -128,7 +128,8 @@ def test_sql_image_runs_as_non_root_with_exec_entrypoint() -> None:
     dockerfile = (RUNNER_ROOT / "Dockerfile").read_text(encoding="utf-8")
 
     assert "FROM python:3.12-slim-bookworm" in dockerfile
-    assert '"psycopg[binary]>=3.2,<4"' in dockerfile
+    assert 'pip install --no-cache-dir -c /tmp/constraints.txt "psycopg[binary]"' in dockerfile
+    assert "COPY constraints.txt /tmp/constraints.txt" in dockerfile
     assert "USER 10001:10001" in dockerfile
     assert 'ENTRYPOINT ["/usr/local/bin/artio-orchestra-sql-runner"]' in dockerfile
     assert "libs/artio_orchestra_secrets/src/artio_orchestra_secrets" in dockerfile

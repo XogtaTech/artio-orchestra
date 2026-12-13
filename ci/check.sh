@@ -19,7 +19,7 @@ python deploy/external_secrets/validate.py
 
 # Lint: correctness rules only (configured in pyproject [tool.ruff.lint]).
 # Style rules are deliberately not enforced.
-python -m pip install --quiet 'ruff>=0.6,<1'
+python -m pip install --quiet -c constraints.txt ruff
 ruff check master/src agent/src libs tools migration tests ci deploy
 
 # Stale bytecode has produced a false failure here before: a .pyc left by a

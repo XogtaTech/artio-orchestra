@@ -1,0 +1,61 @@
+# Security Policy
+
+## Supported versions
+
+| Version | Status |
+|---|---|
+| `main` | Security fixes land here first |
+| Tagged releases | None yet; once there are, the latest minor is supported |
+
+Artio Orchestra is pre-1.0. Pin a commit and read the diff before moving.
+
+## Reporting a vulnerability
+
+**Email: security@xogtatech.com**
+
+Please do not open a public issue for anything exploitable. Include the
+component (Master API, scheduler, Agent, identity broker, a Helm chart, an
+importer), the auth mode and transport in use, and a reproduction if you have
+one. We aim to acknowledge within 3 business days and to publish a fix or
+mitigation within 90 days, sooner for something being exploited. Coordinated
+disclosure is expected in return, and reporters are credited unless they ask
+not to be.
+
+There is no bug bounty.
+
+## What is in scope
+
+Orchestra decides what runs where, and with which identity. In scope:
+
+- **Authentication bypass in `jwt` or `jwks` mode**: a token accepted that
+  should not be (signature, algorithm, issuer, audience, `exp`/`nbf`), or a
+  JWKS key used that the issuer did not publish.
+- **Authorization bypass**: a principal reading or changing another project's
+  jobs, runs, audit records or evidence, or changing a setting
+  (environments, delegation grants, resource pools, calendars) without the
+  administrator role. See `docs/AUTHORIZATION.md`.
+- **Identity escalation**: a job dispatched with an identity its project was
+  not granted in that environment, or a lease that outlives its bound.
+- **Secret disclosure**: a Vault path, wrapping token, Kafka credential,
+  signing key or job secret reaching a log, an audit record, an API response
+  or a Kafka message it should not.
+- **Governance evidence forgery**: an outcome's evidence accepted without a
+  valid Ed25519 signature from the key bound to its source.
+- **Importer input**: an AutoSys, Control-M or Tidal file that causes code
+  execution, unbounded resource use, or a silently different schedule.
+- **The Helm charts**: a default that exposes a service, runs privileged, or
+  weakens TLS or authentication.
+
+Out of scope, because they are documented trust decisions rather than defects
+(`docs/AUTHENTICATION.md`):
+
+- Forged headers in `header` auth mode. That mode believes its headers; it is
+  for use behind an authenticating proxy.
+- What a cloud identity can do once the platform exchanges it. `irsa:`,
+  `gke-wi:`, `azure-wi:` and `spiffe:` references are passed through.
+- A principal with write access to a project's Kafka work topic dispatching
+  work to that project's Agent.
+
+Also out of scope: vulnerabilities in Airflow, Kafka, PostgreSQL, FastAPI or
+other dependencies themselves. Report those upstream and we will take the
+fixed version; `constraints.txt` pins what we ship.

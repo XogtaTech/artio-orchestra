@@ -1,0 +1,76 @@
+# Exact versions of every Python package artio-orchestra installs, direct and
+# transitive, for all extras (dev, kafka, aws, gcp, azure). pyproject.toml keeps
+# the compatible ranges; this file is what CI, the images and the runtime
+# images actually install, so a build today and a build next month get the
+# same bytes.
+#
+# Use it as a constraints file:   python -m pip install -c constraints.txt -e ".[dev,kafka]"
+# Regenerate (resolved for Python >= 3.11 on every platform):
+#   uv pip compile pyproject.toml --extra dev --extra kafka --extra aws \
+#     --extra gcp --extra azure --universal --python-version 3.11 \
+#     --no-header --annotation-style line -o constraints.txt
+# then restore this header and run ci/check.sh.
+#
+# pip itself is pinned here too.
+pip==26.3.1
+annotated-doc==0.0.7      # via fastapi
+annotated-types==0.8.0    # via pydantic
+anyio==4.16.0             # via fastapi, httpx, starlette
+avro==1.12.2              # via artio-orchestra (pyproject.toml)
+azure-core==1.41.0        # via azure-mgmt-core
+azure-mgmt-core==1.6.0    # via azure-mgmt-datafactory
+azure-mgmt-datafactory==9.3.0  # via artio-orchestra (pyproject.toml)
+boto3==1.44.23            # via artio-orchestra (pyproject.toml)
+botocore==1.44.23         # via boto3, s3transfer
+certifi==2026.11.20       # via httpcore, httpx, requests
+cffi==2.1.1 ; platform_python_implementation != 'PyPy'  # via cryptography
+charset-normalizer==3.5.3  # via requests
+click==8.5.1              # via uvicorn
+colorama==0.4.6 ; sys_platform == 'win32'  # via pytest
+confluent-kafka==2.16.2   # via artio-orchestra (pyproject.toml)
+croniter==6.2.4           # via artio-orchestra (pyproject.toml)
+cryptography==46.0.7      # via google-auth, artio-orchestra (pyproject.toml)
+fastapi==0.168.0          # via artio-orchestra (pyproject.toml)
+fastavro==1.14.0          # via artio-orchestra (pyproject.toml)
+google-api-core==2.46.1   # via google-cloud-dataproc, google-cloud-functions, google-cloud-run
+google-auth==2.63.5       # via google-api-core, google-cloud-dataproc, google-cloud-functions, google-cloud-run
+google-cloud-dataproc==5.35.0  # via artio-orchestra (pyproject.toml)
+google-cloud-functions==1.25.0  # via artio-orchestra (pyproject.toml)
+google-cloud-run==0.16.3  # via artio-orchestra (pyproject.toml)
+googleapis-common-protos==1.76.0  # via google-api-core, grpc-google-iam-v1, grpcio-status
+grpc-google-iam-v1==0.14.6  # via google-cloud-dataproc, google-cloud-functions, google-cloud-run
+grpcio==1.86.0            # via google-api-core, google-cloud-dataproc, google-cloud-functions, google-cloud-run, googleapis-common-protos, grpc-google-iam-v1, grpcio-status
+grpcio-status==1.86.0     # via google-api-core
+h11==0.16.0               # via httpcore, uvicorn
+httpcore==1.0.9           # via httpx
+httpx==0.29.0             # via artio-orchestra (pyproject.toml)
+idna==3.22                # via anyio, httpx, requests
+iniconfig==2.3.1          # via pytest
+isodate==0.7.2            # via azure-mgmt-datafactory
+jmespath==1.1.0           # via boto3, botocore
+opentelemetry-api==1.46.1  # via fastapi, google-api-core
+packaging==26.4           # via pytest
+pluggy==1.7.0             # via pytest
+proto-plus==1.29.0        # via google-api-core, google-cloud-dataproc, google-cloud-functions, google-cloud-run
+protobuf==7.37.0          # via google-api-core, google-cloud-dataproc, google-cloud-functions, google-cloud-run, googleapis-common-protos, grpc-google-iam-v1, grpcio-status, proto-plus
+psycopg==3.3.10           # via artio-orchestra (pyproject.toml)
+psycopg-binary==3.3.10 ; implementation_name != 'pypy'  # via psycopg
+pyasn1==0.6.5             # via pyasn1-modules
+pyasn1-modules==0.4.2     # via google-auth
+pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'  # via cffi
+pydantic==2.14.4          # via fastapi
+pydantic-core==2.50.5     # via pydantic
+pygments==2.21.0          # via pytest
+pytest==8.4.2             # via artio-orchestra (pyproject.toml)
+python-dateutil==2.9.0.post0  # via botocore, croniter
+pyyaml==6.0.4             # via artio-orchestra (pyproject.toml)
+requests==2.34.2          # via azure-core, google-api-core
+ruff==0.17.7              # via artio-orchestra (pyproject.toml)
+s3transfer==0.19.3        # via boto3
+six==1.17.0               # via python-dateutil
+starlette==1.10.0         # via fastapi
+typing-extensions==4.16.0  # via anyio, azure-core, azure-mgmt-datafactory, fastapi, grpcio, opentelemetry-api, psycopg, pydantic, pydantic-core, starlette, typing-inspection
+typing-inspection==0.4.5  # via fastapi, pydantic
+tzdata==2026.6 ; sys_platform == 'win32'  # via psycopg
+urllib3==2.8.0            # via botocore, requests
+uvicorn==0.56.0           # via artio-orchestra (pyproject.toml)

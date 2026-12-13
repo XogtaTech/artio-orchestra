@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 
@@ -13,7 +14,7 @@ def test_master_image_installs_runtime_and_runs_unprivileged() -> None:
 
     assert "FROM python:3.11-slim-bookworm" in dockerfile
     assert "ARTIO_ORCHESTRA_REPOSITORY_ROOT=/app" in dockerfile
-    assert 'python -m pip install --no-cache-dir ".[kafka]"' in dockerfile
+    assert 'python -m pip install --no-cache-dir -c constraints.txt ".[kafka]"' in dockerfile
     assert "USER 10001:10001" in dockerfile
     assert 'CMD ["uvicorn", "artio_orchestra_master.api:app"' in dockerfile
 
@@ -23,7 +24,7 @@ def test_agent_image_installs_runtime_and_runs_unprivileged() -> None:
 
     assert "FROM python:3.11-slim-bookworm" in dockerfile
     assert "ARTIO_ORCHESTRA_REPOSITORY_ROOT=/app" in dockerfile
-    assert 'python -m pip install --no-cache-dir ".[kafka]"' in dockerfile
+    assert 'python -m pip install --no-cache-dir -c constraints.txt ".[kafka]"' in dockerfile
     assert "USER 10001:10001" in dockerfile
     assert 'CMD ["python", "-m", "artio_orchestra_agent"]' in dockerfile
 
@@ -41,7 +42,7 @@ def test_release_publishes_signed_sbom_images_and_oci_charts() -> None:
     assert 'tags:\n      - "v*"' in workflow
     assert "id-token: write" in workflow
     assert "packages: write" in workflow
-    assert "docker/build-push-action@v6" in workflow
+    assert re.search(r"docker/build-push-action@[0-9a-f]{40} # v\d+\.\d+\.\d+", workflow)
     assert "platforms: linux/amd64,linux/arm64" in workflow
     assert "sbom: true" in workflow
     assert "provenance: mode=max" in workflow
