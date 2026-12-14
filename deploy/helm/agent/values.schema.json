@@ -294,7 +294,7 @@
             },
             "tag": {
               "type": "string",
-              "minLength": 1
+              "description": "Image tag; empty means the chart's appVersion"
             },
             "pullPolicy": {
               "enum": [

@@ -31,7 +31,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: outcome-consumer
-          image: "{{ .Values.master.image.repository }}:{{ .Values.master.image.tag }}"
+          image: "{{ .Values.master.image.repository }}:{{ .Values.master.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.master.image.pullPolicy }}
           args: ["python", "-m", "artio_orchestra_master", "outcome-consumer"]
           env:

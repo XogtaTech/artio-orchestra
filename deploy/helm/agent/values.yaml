@@ -25,7 +25,9 @@ agent:
   podLabels: {}
   image:
     repository: ghcr.io/xogtatech/artio-orchestra-agent
-    tag: "0.1.0"
+    # Empty means the chart's appVersion: a released chart names the image it
+    # was released with. Set it to run another build.
+    tag: ""
     pullPolicy: IfNotPresent
   replicas: 1
   # The group the pod runs with when there is no scratch disk (with one,

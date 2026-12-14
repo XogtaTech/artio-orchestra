@@ -191,3 +191,17 @@ def test_postgres_transport_enables_multi_replica_and_shared_journal() -> None:
     assert "secretName: artio-orchestra-agent-journal" in values
     schema = json.loads(read("values.schema.json"))
     assert "journal" in schema["properties"]["agent"]["required"]
+
+
+def test_image_tag_defaults_to_the_chart_app_version() -> None:
+    # A hard-coded default tag named an image no registry held; the release
+    # workflow sets --app-version, so the chart's appVersion is the image.
+    values = read("values.yaml")
+    chart = read("Chart.yaml")
+    assert 'tag: ""' in values
+    assert 'appVersion: "0.1.0"' not in chart
+    for template in sorted((CHART_ROOT / "templates").glob("*.yaml")):
+        text = template.read_text(encoding="utf-8")
+        if ".Values.agent.image.repository" in text:
+            assert ".Values.agent.image.tag }}" not in text, template.name
+            assert ".Values.agent.image.tag | default .Chart.AppVersion }}" in text, template.name

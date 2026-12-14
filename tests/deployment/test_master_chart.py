@@ -217,3 +217,17 @@ def test_control_pod_delivers_notifications_from_secret_backed_channels() -> Non
     assert "mountPath: /var/lib/artio-orchestra" not in deployment
     assert "notifications" in schema["properties"]["master"]["required"]
     assert schema["properties"]["master"]["properties"]["notifications"]["properties"]["batchSize"]["minimum"] == 1
+
+
+def test_image_tag_defaults_to_the_chart_app_version() -> None:
+    # A hard-coded default tag named an image no registry held; the release
+    # workflow sets --app-version, so the chart's appVersion is the image.
+    values = read("values.yaml")
+    chart = read("Chart.yaml")
+    assert 'tag: ""' in values
+    assert 'appVersion: "0.1.0"' not in chart
+    for template in sorted((CHART_ROOT / "templates").glob("*.yaml")):
+        text = template.read_text(encoding="utf-8")
+        if ".Values.master.image.repository" in text:
+            assert ".Values.master.image.tag }}" not in text, template.name
+            assert ".Values.master.image.tag | default .Chart.AppVersion }}" in text, template.name

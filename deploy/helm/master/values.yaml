@@ -122,7 +122,9 @@ master:
     timeoutSeconds: 10
   image:
     repository: ghcr.io/xogtatech/artio-orchestra-master
-    tag: "0.1.0"
+    # Empty means the chart's appVersion: a released chart names the image it
+    # was released with. Set it to run another build.
+    tag: ""
     pullPolicy: IfNotPresent
   resources:
     requests:
