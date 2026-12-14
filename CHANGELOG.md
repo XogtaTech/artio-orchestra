@@ -1,0 +1,33 @@
+# Changelog
+
+## Unreleased
+
+### Upgrade notes
+
+- **Breaking: secrets are read from files by default.** A secret supplied as a
+  plain environment variable is now refused at startup, with an error naming
+  the variable and its `_FILE` form. Move each one to an owner-only file and
+  set `NAME_FILE` to its path: `ARTIO_ORCHESTRA_POSTGRES_DSN` (and the older
+  `ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN`), `ARTIO_ORCHESTRA_BUS_DATABASE` and
+  `ARTIO_ORCHESTRA_JOURNAL_DATABASE` when the DSN carries a password,
+  `ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD`, `ARTIO_ORCHESTRA_OIDC_HMAC_SECRET`,
+  `ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS` and
+  `ARTIO_ORCHESTRA_LIVECHECK_VAULT_TOKEN`. The Helm charts already do this;
+  a deployment of its own must change. **To keep the old behaviour for now:
+  pass `--allow-env-secrets` or set `ARTIO_ALLOW_ENV_SECRETS=1`** (each
+  variable is then accepted with a warning).
+- `--require-secret-files` and `ARTIO_REQUIRE_SECRET_FILES` are accepted as
+  aliases of the new default and win over the opt-in when both are set.
+- Variables a library reads by itself, such as libpq's `PGPASSWORD` or a cloud
+  SDK's credentials, are outside Orchestra's reach and unchanged.
+- The Helm charts mount every secret as a file with `defaultMode: 0400` and set
+  the pods' `fsGroup` (new values `master.fsGroup` and `agent.fsGroup`, 10001)
+  so the non-root image can read them. The Kafka Secret keeps its keys; it is
+  no longer used through `envFrom`.
+
+### Changed
+
+- Secrets are read through one helper, `artio_orchestra_core.secretenv`, which
+  checks a secret file's type, size and permissions and removes a secret
+  variable from the process environment once it has been read, so jobs the
+  Agent starts do not inherit it.

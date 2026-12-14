@@ -41,7 +41,12 @@ def test_outcome_consumer_is_executable_hardened_and_secret_backed() -> None:
     assert "mountPath: /var/run/artio-orchestra/kafka" in deployment
     assert "ARTIO_ORCHESTRA_POSTGRES_DSN" in deployment
     assert "ARTIO_ORCHESTRA_STATE_DATABASE" not in deployment
-    assert "secretRef:" in deployment
+    # Secrets are owner-only files named by NAME_FILE, never variables:
+    # Orchestra refuses a secret in the environment by default.
+    assert "envFrom" not in deployment
+    assert "ARTIO_ORCHESTRA_POSTGRES_DSN_FILE" in deployment
+    assert "artio-orchestra-master.kafkaSaslEnv" in deployment
+    assert "fsGroup: {{ .Values.master.fsGroup }}" in deployment
     for forbidden in ("sasl.password", "private-key", "password:"):
         assert forbidden not in deployment.lower()
 
@@ -113,9 +118,13 @@ def test_every_master_process_reads_the_secret_backed_postgres_dsn() -> None:
 
     assert "  postgres:\n    secretName: artio-orchestra-master-postgres\n    secretKey: dsn" in values
     # api, scheduler and notification-delivery in the control pod.
-    assert deployment.count("- name: ARTIO_ORCHESTRA_POSTGRES_DSN") == 3
-    assert deployment.count(".Values.master.postgres.secretName") == 3
-    assert outcome.count("- name: ARTIO_ORCHESTRA_POSTGRES_DSN") == 1
+    # Mounted as a file and named by ARTIO_ORCHESTRA_POSTGRES_DSN_FILE.
+    assert deployment.count("- name: ARTIO_ORCHESTRA_POSTGRES_DSN_FILE") == 3
+    assert deployment.count("mountPath: /var/run/artio-orchestra/secrets/postgres") == 3
+    assert outcome.count("- name: ARTIO_ORCHESTRA_POSTGRES_DSN_FILE") == 1
+    assert "- name: ARTIO_ORCHESTRA_POSTGRES_DSN\n" not in deployment + outcome
+    helpers = read("templates/_helpers.tpl")
+    assert "secretName: {{ .Values.master.postgres.secretName }}\n    defaultMode: 0400" in helpers
     master = schema["properties"]["master"]
     assert "postgres" in master["required"]
     assert master["properties"]["postgres"]["required"] == ["secretName", "secretKey"]
@@ -200,8 +209,8 @@ def test_control_pod_delivers_notifications_from_secret_backed_channels() -> Non
     schema = json.loads(read("values.schema.json"))
 
     assert 'args: ["python", "-m", "artio_orchestra_master", "notification-delivery"]' in deployment
-    assert "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS" in deployment
-    assert "secretKeyRef:" in deployment
+    assert "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS_FILE" in deployment
+    assert "secretName: {{ .Values.master.notifications.secretName }}" in deployment
     assert "ARTIO_ORCHESTRA_NOTIFICATION_RETRY_SECONDS" in deployment
     assert "ARTIO_ORCHESTRA_NOTIFICATION_LEASE_SECONDS" in deployment
     assert "ARTIO_ORCHESTRA_NOTIFICATION_BATCH_SIZE" in deployment

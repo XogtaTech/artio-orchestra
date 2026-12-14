@@ -15,8 +15,17 @@ and Kafka mTLS/SCRAM material from a referenced Secret.
 The Master API, scheduler, and notification-delivery worker run as separate
 containers in one hardened control pod. Every durable Master store and consumer
 retry record lives in PostgreSQL: `master.postgres.secretName` and `secretKey`
-name the Secret entry holding the DSN, which every Master process reads as
-`ARTIO_ORCHESTRA_POSTGRES_DSN`. The pods keep no state volume, so control
+name the Secret entry holding the DSN, which is mounted into every Master
+process as an owner-only file and named by `ARTIO_ORCHESTRA_POSTGRES_DSN_FILE`.
+
+Every secret reaches the Master as a file in the same way, never as an environment
+variable: the DSNs, the Kafka SASL password (read from the mounted Kafka Secret
+through `ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD_FILE`), the HS256 secret under
+`master.auth.mode: jwt`, and the notification routes. Artio Orchestra refuses a
+secret in a plain variable unless the operator opts in (`ARTIO_ALLOW_ENV_SECRETS=1`;
+see "Secrets" in the repository README). The secret volumes use `defaultMode: 0400`,
+and the pods' `fsGroup` (`master.fsGroup`, 10001 to match the image) is what lets
+the non-root user read them. The pods keep no state volume, so control
 replicas roll and may run more than one; the dispatch ledger's per-slot claims
 keep every due slot to one dispatch whatever the replicas do. Backups follow
 the PostgreSQL chart or managed-service backup policy.
@@ -60,8 +69,10 @@ What that means for sizing:
   claims still decide, but wasted work).
 
 Set `master.notifications.secretName` and `secretKey` to a Secret entry containing
-the `ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS` JSON channel-to-URL object. The value is exposed
-only to the delivery container. Poll, retry, lease, batch, and HTTP timeout values
+the `ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS` JSON channel-to-URL object. It is mounted
+only into the delivery container, as a file named by
+`ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS_FILE`: Slack webhook URLs and PagerDuty
+routing keys are secrets. Poll, retry, lease, batch, and HTTP timeout values
 are independently constrained by the chart schema.
 
 Include an `"sla"` channel in that object — SLA deadline breaches enqueue their

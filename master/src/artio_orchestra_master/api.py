@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from artio_orchestra_calendar import BusinessCalendar
 from artio_orchestra_calendar.presets import PresetError, preset_calendar, preset_summaries
+from artio_orchestra_core import secretenv
 from artio_orchestra_core import (
     ActionEvent,
     ActionType,
@@ -1106,7 +1107,7 @@ def create_api(
                        _admin_problem)
     if selected_auth_mode == "jwt":
         authenticator = authenticator or HmacJwtAuthenticator(
-            os.environ.get("ARTIO_ORCHESTRA_OIDC_HMAC_SECRET", ""),
+            secretenv.load("ARTIO_ORCHESTRA_OIDC_HMAC_SECRET"),
             issuer=os.environ.get("ARTIO_ORCHESTRA_OIDC_ISSUER") or None,
             audience=os.environ.get("ARTIO_ORCHESTRA_OIDC_AUDIENCE") or None,
         )
@@ -1122,6 +1123,14 @@ def create_api(
     heartbeat_stale_seconds = float(os.environ.get("ARTIO_ORCHESTRA_HEARTBEAT_STALE_SECONDS", "90"))
     if heartbeat_stale_seconds <= 0:
         raise ValueError("ARTIO_ORCHESTRA_HEARTBEAT_STALE_SECONDS must be positive")
+    # Read once, here, rather than on each scrape: the secret is removed from
+    # the environment once read, and a refused one should stop the API at
+    # startup rather than blank a metric.
+    metrics_bus_database = ""
+    if bus_lag_source is None and (
+        os.environ.get("ARTIO_ORCHESTRA_TRANSPORT", "kafka").strip().lower() == "postgres"
+    ):
+        metrics_bus_database = secretenv.load("ARTIO_ORCHESTRA_BUS_DATABASE", dsn=True)
     application = FastAPI(title="Artio Orchestra Master API", version="0.1.0")
     checks = readiness_checks or {
         "registry": lambda: registry.list_for_project("__artio_orchestra_health__"),
@@ -1159,13 +1168,10 @@ def create_api(
     def metrics():
         body = retention_metrics.prometheus()
         lag_source = bus_lag_source
-        if lag_source is None:
-            transport = os.environ.get("ARTIO_ORCHESTRA_TRANSPORT", "kafka").strip().lower()
-            bus_database = os.environ.get("ARTIO_ORCHESTRA_BUS_DATABASE", "").strip()
-            if transport == "postgres" and bus_database:
-                from artio_orchestra_kafka.postgres_bus import bus_lag_prometheus
+        if lag_source is None and metrics_bus_database:
+            from artio_orchestra_kafka.postgres_bus import bus_lag_prometheus
 
-                lag_source = lambda: bus_lag_prometheus(bus_database)  # noqa: E731
+            lag_source = lambda: bus_lag_prometheus(metrics_bus_database)  # noqa: E731
         if lag_source is not None:
             try:
                 lag_lines = lag_source()

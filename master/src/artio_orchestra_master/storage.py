@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import Mapping
 
+from artio_orchestra_core import secretenv
 from artio_orchestra_master.actions import PostgresActionExecutionStore
 from artio_orchestra_master.audit import PostgresAuditStore
 from artio_orchestra_master.calendar_store import PostgresCalendarStore
@@ -55,8 +56,11 @@ def postgres_dsn_from_environment(environment: Mapping[str, str]) -> str:
             "ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND={} is no longer supported: "
             "PostgreSQL is the only Master storage".format(backend)
         )
-    dsn = environment.get(POSTGRES_DSN_VARIABLE, "").strip()
-    legacy = environment.get(LEGACY_POSTGRES_DSN_VARIABLE, "").strip()
+    # A DSN carrying a password is a secret: read from NAME_FILE, and from the
+    # plain variable only under -allow-env-secrets. One without a password is
+    # configuration and is accepted as it is. See artio_orchestra_core.secretenv.
+    dsn = secretenv.load(POSTGRES_DSN_VARIABLE, environment, dsn=True)
+    legacy = secretenv.load(LEGACY_POSTGRES_DSN_VARIABLE, environment, dsn=True)
     if dsn and legacy and dsn != legacy:
         raise ValueError(
             "{} and {} name different databases; set only {}".format(
@@ -65,7 +69,8 @@ def postgres_dsn_from_environment(environment: Mapping[str, str]) -> str:
         )
     dsn = dsn or legacy
     if not dsn:
-        raise ValueError("{} is required".format(POSTGRES_DSN_VARIABLE))
+        raise ValueError("{} is required (or {}{}, a file holding it)".format(
+            POSTGRES_DSN_VARIABLE, POSTGRES_DSN_VARIABLE, secretenv.FILE_SUFFIX))
     return dsn
 
 

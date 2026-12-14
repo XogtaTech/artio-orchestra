@@ -67,7 +67,7 @@ cd artio-orchestra
 python tools/benchmark_scheduler.py --jobs 10000 --postgres-dsn postgresql://...
 ```
 
-`--postgres-dsn` defaults to `ARTIO_ORCHESTRA_POSTGRES_DSN`. The run creates a scratch schema in that database and drops it afterwards, so it starts from an empty ledger and leaves nothing behind. The script rejects fewer than 10,000 jobs and prints machine-readable JSON.
+`--postgres-dsn` defaults to `ARTIO_ORCHESTRA_POSTGRES_DSN`, or to the file `ARTIO_ORCHESTRA_POSTGRES_DSN_FILE` names when the DSN carries a password. The run creates a scratch schema in that database and drops it afterwards, so it starts from an empty ledger and leaves nothing behind. The script rejects fewer than 10,000 jobs and prints machine-readable JSON.
 
 ## Scope and next benchmark
 

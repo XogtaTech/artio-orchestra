@@ -169,6 +169,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "fsGroup": {
+          "type": "integer",
+          "minimum": 1
+        },
         "managedRuntimes": {
           "type": "array",
           "uniqueItems": true,

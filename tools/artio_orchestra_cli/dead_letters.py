@@ -2,7 +2,7 @@ import hashlib
 import os
 from typing import Dict, List, Mapping
 
-from artio_orchestra_core import ContractCodec
+from artio_orchestra_core import ContractCodec, secretenv
 from artio_orchestra_kafka import KafkaBus, KafkaClientConfig, MessageBus, TopicNames
 
 
@@ -66,7 +66,7 @@ def kafka_bus_from_environment(
     return KafkaBus.from_config(KafkaClientConfig(
         bootstrap_servers=required("ARTIO_ORCHESTRA_KAFKA_BOOTSTRAP_SERVERS"),
         sasl_username=required("ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME"),
-        sasl_password=required("ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD"),
+        sasl_password=secretenv.require("ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD", environment),
         ssl_ca_location=required("ARTIO_ORCHESTRA_KAFKA_SSL_CA_LOCATION"),
         ssl_certificate_location=required("ARTIO_ORCHESTRA_KAFKA_SSL_CERTIFICATE_LOCATION"),
         ssl_key_location=required("ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION"),

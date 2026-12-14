@@ -39,6 +39,18 @@ def _name_an_admin_role(monkeypatch):
     monkeypatch.setattr(TestClient.__init__, "__defaults__", defaults[:-1] + (("127.0.0.1", 50000),))
 
 
+@pytest.fixture(autouse=True)
+def _fresh_secret_settings():
+    """secretenv keeps the command-line switches and the secrets it has
+    already taken out of os.environ for the life of the process; a test is
+    a process of its own."""
+    from artio_orchestra_core import secretenv
+
+    secretenv._reset()
+    yield
+    secretenv._reset()
+
+
 # PostgreSQL is Orchestra's only database, so every test that stores anything
 # needs one. ARTIO_ORCHESTRA_TEST_POSTGRES_DSN names it (CI always sets it);
 # without it those tests skip, saying why, and the rest of the suite still runs.

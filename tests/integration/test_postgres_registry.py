@@ -15,6 +15,7 @@ from artio_orchestra_master import (
 )
 from artio_orchestra_master.api import create_api
 from artio_orchestra_cli.app import main
+from tests.secret_files import secret_file
 
 
 DSN = os.environ.get("ARTIO_ORCHESTRA_TEST_POSTGRES_DSN")
@@ -95,7 +96,7 @@ def test_postgres_registry_rolls_back_dependency_cycle() -> None:
 
 def test_api_registers_job_with_recovery_policy_through_postgres(monkeypatch) -> None:
     # The stores the test does not hand create_api() come from the same database.
-    monkeypatch.setenv("ARTIO_ORCHESTRA_POSTGRES_DSN", DSN)
+    monkeypatch.setenv("ARTIO_ORCHESTRA_POSTGRES_DSN_FILE", secret_file(DSN))
     registry = PostgresEnvironmentRegistry(DSN)
     headers = {
         "X-Artio-Orchestra-Project-ID": "finance",
@@ -164,7 +165,7 @@ def test_cli_registers_and_lists_environments_through_postgres(
         "runtime_identity_ref": "gcp:analytics-runner",
         "serving_agents": ["analytics-agent"],
     }), encoding="utf-8")
-    monkeypatch.setenv("ARTIO_ORCHESTRA_POSTGRES_DSN", DSN)
+    monkeypatch.setenv("ARTIO_ORCHESTRA_POSTGRES_DSN_FILE", secret_file(DSN))
 
     assert main([
         "environment", "register", "--project-id", "analytics",

@@ -96,7 +96,8 @@ Key invariants:
   bus.
 - PostgreSQL is the only store. The Master and the Agent refuse to start
   without a DSN (`ARTIO_ORCHESTRA_POSTGRES_DSN` for the Master,
-  `ARTIO_ORCHESTRA_JOURNAL_DATABASE` or the bus database for the Agent).
+  `ARTIO_ORCHESTRA_JOURNAL_DATABASE` or the bus database for the Agent; a DSN
+  with a password is read from the `_FILE` form, see [Secrets](#secrets)).
 - One generic, attribute-driven DAG. A new standard field means one DAG
   change; a new `extra_attributes` key means none.
 - A runtime job is a runtime type (what) times a target environment (where).
@@ -106,6 +107,48 @@ The full capability list is in [docs/capabilities.md](docs/capabilities.md);
 the governance evidence handoff in
 [docs/governance-handoff.md](docs/governance-handoff.md); everything else in
 [docs/](docs/README.md).
+
+## Secrets
+
+Every secret Orchestra reads is read from a file: set `NAME_FILE` to the path of
+an owner-only file (mode 0400 or 0600; group-readable only through the process's
+own group, which is how Kubernetes mounts a secret under the pod's `fsGroup`)
+holding the value. A secret given as the plain variable `NAME` is refused at
+startup, with an error naming `NAME` and `NAME_FILE`, because anything that can
+read a process's environment can read it, and every job the Agent starts inherits
+the Agent's.
+
+| Secret | Read by |
+| --- | --- |
+| `ARTIO_ORCHESTRA_POSTGRES_DSN` (and the older `ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN`) | Master API, scheduler, outcome consumer, notification delivery, `artio-orchestra environment`, the scheduler benchmark |
+| `ARTIO_ORCHESTRA_BUS_DATABASE` | Master and Agent on the postgres transport |
+| `ARTIO_ORCHESTRA_JOURNAL_DATABASE` | Agent |
+| `ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD` | Master, Agent, `artio-orchestra dead-letter` |
+| `ARTIO_ORCHESTRA_OIDC_HMAC_SECRET` | Master API under `ARTIO_ORCHESTRA_AUTH_MODE=jwt` |
+| `ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS` | notification delivery (Slack URLs and PagerDuty routing keys) |
+| `ARTIO_ORCHESTRA_LIVECHECK_VAULT_TOKEN` | `ci/livecheck_credentials.py` |
+
+A PostgreSQL DSN with no password in it (the password in a `passfile=` or
+`PGPASSFILE` file, or certificate authentication) is configuration, not a secret,
+and may still be set in the plain variable.
+
+To accept the plain variables while moving to files, opt in for the process with
+`--allow-env-secrets` (the Master workers, the Agent and the tools take it) or
+`ARTIO_ALLOW_ENV_SECRETS=1` (the only form the Master API, run by uvicorn,
+takes). Each variable is then accepted with one warning, and removed from the
+process environment once read. Note that the environment form of the opt-in is
+inherited by the jobs the Agent starts; the flag is not. `--require-secret-files`
+and `ARTIO_REQUIRE_SECRET_FILES=1`, the opt-in to this behaviour before it was the
+default, are still accepted, change nothing on their own, and win over the opt-in
+when both are set. A value of either variable that is not a boolean is an error.
+
+What this cannot reach: variables a library or a job reads by itself. libpq reads
+`PGPASSWORD`, the cloud SDKs read their own credential variables, and a job reads
+whatever its code reads; `agent.extraEnvFrom` in the Agent chart exists to hand a
+job exactly such variables. Keep those out of the environment by configuration (a
+passfile, a role, workload identity) rather than by this switch. The test suite's
+`ARTIO_ORCHESTRA_TEST_POSTGRES_DSN` is read by the tests, not by Orchestra, and is
+not covered either.
 
 ## Install
 

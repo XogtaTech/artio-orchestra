@@ -39,7 +39,14 @@ def test_agent_consumer_is_hardened_and_uses_secret_reference() -> None:
     assert "allowPrivilegeEscalation: false" in deployment
     assert 'drop: ["ALL"]' in deployment
     assert "readOnlyRootFilesystem: true" in deployment
-    assert "secretRef:" in deployment
+    # Secrets are owner-only files named by NAME_FILE, never variables:
+    # Orchestra refuses a secret in the environment by default.
+    assert "secretRef:" not in deployment.replace("extraEnvFrom", "")
+    assert "ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD_FILE" in deployment
+    assert "- name: ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD\n" not in deployment
+    assert "ARTIO_ORCHESTRA_JOURNAL_DATABASE_FILE" in deployment
+    assert deployment.count("defaultMode: 0400") == 3
+    assert "fsGroup: {{ .Values.agent.fsGroup }}" in deployment
     assert "mountPath: /var/run/artio-orchestra/kafka" in deployment
     assert "mountPath: /var/run/artio-orchestra/runtime-credentials" in deployment
     assert "name: runtime-credentials" in deployment
@@ -49,7 +56,7 @@ def test_agent_consumer_is_hardened_and_uses_secret_reference() -> None:
     assert "ARTIO_ORCHESTRA_REPOSITORY_ROOT" in deployment
     assert "ARTIO_ORCHESTRA_STATE_DATABASE" not in deployment
     assert "ARTIO_ORCHESTRA_JOURNAL_DATABASE" in deployment
-    assert "name: {{ .Values.agent.journal.secretName }}" in deployment
+    assert "secretName: {{ .Values.agent.journal.secretName }}" in deployment
     assert "ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_ATTEMPTS" in deployment
     assert "ARTIO_ORCHESTRA_CONSUMER_RETRY_BASE_SECONDS" in deployment
     assert "ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_SECONDS" in deployment
