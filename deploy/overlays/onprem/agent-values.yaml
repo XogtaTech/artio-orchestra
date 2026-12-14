@@ -9,7 +9,7 @@ agent:
   podLabels: {}
   image:
     repository: REPLACE_PRIVATE_REGISTRY/artio-orchestra-agent
-    tag: "0.1.0"
+    # No tag: the chart's appVersion, mirrored under the same tag.
     pullPolicy: IfNotPresent
   targetEnvironments:
     - finance-onprem
