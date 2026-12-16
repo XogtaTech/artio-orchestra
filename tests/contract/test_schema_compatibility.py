@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from avro import schema
 
-from ci.check_schema_compatibility import (
+from artio_orchestra_cli.schema_compatibility import (
     _git_environment,
     check_repository,
     compatibility_errors,

@@ -5,7 +5,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
-from ci.check_schema_compatibility import check_repository
+from artio_orchestra_cli.schema_compatibility import check_repository
 from artio_orchestra_core import ContractCodec, secretenv
 from artio_orchestra_master import (
     EnvironmentKind,

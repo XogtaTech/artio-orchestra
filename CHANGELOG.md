@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- Installing the package from the full-source download failed with
+  `package directory 'ci' does not exist`, because that download leaves CI
+  files out and the schema compatibility check lived under `ci/`. The check
+  is now part of the CLI package (`artio_orchestra_cli.schema_compatibility`,
+  run by `artio-orchestra schema validate`); `ci/check_schema_compatibility.py`
+  stays as a thin wrapper for `ci/check.sh`.
 - The master and agent charts default their image tag to the chart's
   `appVersion` (`{{ .Values.<chart>.image.tag | default .Chart.AppVersion }}`)
   instead of a hard-coded `0.1.0` that no registry holds. The release workflow
