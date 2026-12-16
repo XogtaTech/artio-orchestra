@@ -28,12 +28,15 @@ gcp = ["google-cloud-dataproc>=5,<6", "google-cloud-functions>=1,<2", "google-cl
 azure = ["azure-mgmt-datafactory>=6,<10"]
 
 [tool.setuptools]
-packages = ["ci", "artio_orchestra_agent", "artio_orchestra_calendar", "artio_orchestra_cli", "artio_orchestra_core", "artio_orchestra_identity", "artio_orchestra_kafka", "artio_orchestra_master", "artio_orchestra_migration", "artio_orchestra_migration.autosys", "artio_orchestra_migration.controlm", "artio_orchestra_migration.tidal", "artio_orchestra_secrets", "artio_orchestra_storage"]
-package-dir = {ci = "ci", artio_orchestra_agent = "agent/src/artio_orchestra_agent", artio_orchestra_calendar = "libs/artio_orchestra_calendar/src/artio_orchestra_calendar", artio_orchestra_cli = "tools/artio_orchestra_cli", artio_orchestra_core = "libs/artio_orchestra_core/src/artio_orchestra_core", artio_orchestra_identity = "libs/artio_orchestra_identity/src/artio_orchestra_identity", artio_orchestra_kafka = "libs/artio_orchestra_kafka/src/artio_orchestra_kafka", artio_orchestra_master = "master/src/artio_orchestra_master", artio_orchestra_migration = "migration", "artio_orchestra_migration.autosys" = "migration/autosys", "artio_orchestra_migration.controlm" = "migration/controlm", "artio_orchestra_migration.tidal" = "migration/tidal", artio_orchestra_secrets = "libs/artio_orchestra_secrets/src/artio_orchestra_secrets", artio_orchestra_storage = "libs/artio_orchestra_storage/src/artio_orchestra_storage"}
+packages = ["artio_orchestra_agent", "artio_orchestra_calendar", "artio_orchestra_cli", "artio_orchestra_core", "artio_orchestra_identity", "artio_orchestra_kafka", "artio_orchestra_master", "artio_orchestra_migration", "artio_orchestra_migration.autosys", "artio_orchestra_migration.controlm", "artio_orchestra_migration.tidal", "artio_orchestra_secrets", "artio_orchestra_storage"]
+package-dir = {artio_orchestra_agent = "agent/src/artio_orchestra_agent", artio_orchestra_calendar = "libs/artio_orchestra_calendar/src/artio_orchestra_calendar", artio_orchestra_cli = "tools/artio_orchestra_cli", artio_orchestra_core = "libs/artio_orchestra_core/src/artio_orchestra_core", artio_orchestra_identity = "libs/artio_orchestra_identity/src/artio_orchestra_identity", artio_orchestra_kafka = "libs/artio_orchestra_kafka/src/artio_orchestra_kafka", artio_orchestra_master = "master/src/artio_orchestra_master", artio_orchestra_migration = "migration", "artio_orchestra_migration.autosys" = "migration/autosys", "artio_orchestra_migration.controlm" = "migration/controlm", "artio_orchestra_migration.tidal" = "migration/tidal", artio_orchestra_secrets = "libs/artio_orchestra_secrets/src/artio_orchestra_secrets", artio_orchestra_storage = "libs/artio_orchestra_storage/src/artio_orchestra_storage"}
 
 [tool.pytest.ini_options]
 addopts = "-q"
 testpaths = ["tests"]
+# ci/ holds the gate's helpers, which some tests exercise; it is not part of
+# the installed package (the full-source download leaves ci/ out).
+pythonpath = ["."]
 
 [tool.ruff.lint]
 # Correctness only: syntax errors, pyflakes, bugbear, PostgreSQL error classes.
