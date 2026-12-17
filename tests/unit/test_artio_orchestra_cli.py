@@ -6,11 +6,11 @@ import pytest
 from artio_orchestra_cli.app import main
 from artio_orchestra_kafka import InMemoryBus
 from artio_orchestra_master import EnvironmentKind, PostgresEnvironmentRegistry, TargetEnvironment
+from tests.schema_history import REPOSITORY_ROOT, SKIP_REASON, has_schema_history
 from tests.secret_files import secret_file
 
 
-REPOSITORY_ROOT = Path(__file__).parents[2]
-HAS_GIT_HISTORY = (REPOSITORY_ROOT / ".git").exists()
+HAS_GIT_HISTORY = has_schema_history()
 
 
 @pytest.fixture
@@ -52,7 +52,7 @@ def environment_file(tmp_path: Path, **changes: object) -> Path:
     return path
 
 
-@pytest.mark.skipif(not HAS_GIT_HISTORY, reason="source-only snapshot has no Git schema history")
+@pytest.mark.skipif(not HAS_GIT_HISTORY, reason=SKIP_REASON)
 def test_schema_validate_reports_compiled_governed_contracts(capsys) -> None:
     exit_code = main(["schema", "validate", "--repository-root", str(REPOSITORY_ROOT)])
 
@@ -64,7 +64,7 @@ def test_schema_validate_reports_compiled_governed_contracts(capsys) -> None:
     assert "child-heartbeat-value" in output.out
 
 
-@pytest.mark.skipif(not HAS_GIT_HISTORY, reason="source-only snapshot has no Git schema history")
+@pytest.mark.skipif(not HAS_GIT_HISTORY, reason=SKIP_REASON)
 def test_schema_validate_can_emit_machine_readable_json(capsys) -> None:
     exit_code = main([
         "schema",
