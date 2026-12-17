@@ -9,10 +9,10 @@ from artio_orchestra_cli.schema_compatibility import (
     check_repository,
     compatibility_errors,
 )
+from tests.schema_history import SKIP_REASON, has_schema_history
 
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-HAS_GIT_HISTORY = (REPOSITORY_ROOT / ".git").exists()
+HAS_GIT_HISTORY = has_schema_history()
 
 
 def record(fields: object) -> schema.Schema:
@@ -43,7 +43,7 @@ def test_required_field_is_rejected_as_backward_incompatible() -> None:
 
 @pytest.mark.skipif(
     not HAS_GIT_HISTORY,
-    reason="source-only delivery excludes Git history required for transitive schema checks",
+    reason=SKIP_REASON,
 )
 def test_current_contracts_are_full_transitive_from_governance_baseline() -> None:
     baseline = Path("ci/schema-baseline.txt").read_text(encoding="utf-8").strip()
