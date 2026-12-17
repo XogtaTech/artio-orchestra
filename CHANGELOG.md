@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.2.1
 
 ### Fixed
 
@@ -15,7 +15,7 @@
   instead of a hard-coded `0.1.0` that no registry holds. The release workflow
   already packages each chart with `--app-version` set to the release, so a
   published chart pulls the image it was released with; in the source tree
-  `appVersion` is the latest release, `1.2.0`. `image.tag` still overrides it,
+  `appVersion` is the latest release, `1.2.1`. `image.tag` still overrides it,
   and the on-prem overlay no longer pins `0.1.0`.
 
 ## v1.2.0
