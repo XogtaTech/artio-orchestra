@@ -205,3 +205,19 @@ def test_image_tag_defaults_to_the_chart_app_version() -> None:
         if ".Values.agent.image.repository" in text:
             assert ".Values.agent.image.tag }}" not in text, template.name
             assert ".Values.agent.image.tag | default .Chart.AppVersion }}" in text, template.name
+
+
+def test_postgres_ca_is_optional_and_mounted_beside_every_dsn() -> None:
+    values = read("values.yaml")
+    helpers = read("templates/_helpers.tpl")
+    schema = json.loads(read("values.schema.json"))
+
+    assert 'postgresTls:\n  caSecretName: ""\n  caSecretKey: ca.crt' in values
+    assert "mountPath: /var/run/artio-orchestra/postgres-ca" in helpers
+    assert "defaultMode: 0444" in helpers
+    assert "path: ca.crt" in helpers
+    assert "postgresTls" in schema["properties"]
+    deployment = read("templates/agent-deployment.yaml")
+    assert deployment.count('include "artio-orchestra-agent.postgresCaMount"') == 1
+    assert deployment.count('include "artio-orchestra-agent.postgresCaVolume"') == 1
+    assert deployment.count("{{- if .Values.postgresTls.caSecretName }}") == 2

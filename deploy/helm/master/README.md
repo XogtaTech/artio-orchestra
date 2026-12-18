@@ -18,6 +18,13 @@ retry record lives in PostgreSQL: `master.postgres.secretName` and `secretKey`
 name the Secret entry holding the DSN, which is mounted into every Master
 process as an owner-only file and named by `ARTIO_ORCHESTRA_POSTGRES_DSN_FILE`.
 
+To verify the PostgreSQL server's certificate, set `postgresTls.caSecretName`
+(and `caSecretKey`, default `ca.crt`) to the Secret holding its CA. The CA is
+mounted at `/var/run/artio-orchestra/postgres-ca/ca.crt` in every container
+that holds a DSN, and a DSN names it:
+`sslmode=verify-full&sslrootcert=/var/run/artio-orchestra/postgres-ca/ca.crt`.
+The master and agent charts take the same option at the same path.
+
 Every secret reaches the Master as a file in the same way, never as an environment
 variable: the DSNs, the Kafka SASL password (read from the mounted Kafka Secret
 through `ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD_FILE`), the HS256 secret under
