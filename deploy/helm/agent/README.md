@@ -20,6 +20,13 @@ postgres transport the bus database holds them, mounted the same way and named b
 `ARTIO_ORCHESTRA_BUS_DATABASE_FILE`. The `ReadWriteOnce` PVC at `/var/lib/artio-orchestra`
 (`agent.state`) now only holds job logs when `agent.logs` is enabled.
 
+To verify the PostgreSQL server's certificate, set `postgresTls.caSecretName`
+(and `caSecretKey`, default `ca.crt`) to the Secret holding its CA. The CA is
+mounted at `/var/run/artio-orchestra/postgres-ca/ca.crt` in every container
+that holds a DSN, and a DSN names it:
+`sslmode=verify-full&sslrootcert=/var/run/artio-orchestra/postgres-ca/ca.crt`.
+The master and agent charts take the same option at the same path.
+
 The Secret must hold `ARTIO_ORCHESTRA_KAFKA_SASL_USERNAME`,
 `ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD`, `ca.crt`, `tls.crt`, and `tls.key`. It is
 mounted read-only at `/var/run/artio-orchestra/kafka`: the TLS files and the

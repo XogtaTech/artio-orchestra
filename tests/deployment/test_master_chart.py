@@ -231,3 +231,21 @@ def test_image_tag_defaults_to_the_chart_app_version() -> None:
         if ".Values.master.image.repository" in text:
             assert ".Values.master.image.tag }}" not in text, template.name
             assert ".Values.master.image.tag | default .Chart.AppVersion }}" in text, template.name
+
+
+def test_postgres_ca_is_optional_and_mounted_beside_every_dsn() -> None:
+    values = read("values.yaml")
+    helpers = read("templates/_helpers.tpl")
+    schema = json.loads(read("values.schema.json"))
+
+    assert 'postgresTls:\n  caSecretName: ""\n  caSecretKey: ca.crt' in values
+    assert "mountPath: /var/run/artio-orchestra/postgres-ca" in helpers
+    assert "defaultMode: 0444" in helpers
+    assert "path: ca.crt" in helpers
+    assert "postgresTls" in schema["properties"]
+    # Every Master container that holds a DSN mounts the CA, only when asked.
+    for template, containers in (("templates/control-plane.yaml", 3), ("templates/outcome-consumer.yaml", 1)):
+        text = read(template)
+        assert text.count('include "artio-orchestra-master.postgresCaMount"') == containers
+        assert text.count('include "artio-orchestra-master.postgresCaVolume"') == 1
+        assert text.count("{{- if .Values.postgresTls.caSecretName }}") == containers + 1

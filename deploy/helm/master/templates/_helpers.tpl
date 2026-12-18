@@ -142,3 +142,30 @@ The username is not a secret and stays a variable.
 - name: ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD_FILE
   value: /var/run/artio-orchestra/kafka/ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD
 {{- end -}}
+
+{{- /*
+An optional CA certificate for the PostgreSQL servers the DSNs name, mounted
+at /var/run/artio-orchestra/postgres-ca/ca.crt in every container that holds a
+DSN, so a DSN can say sslmode=verify-full&sslrootcert=<that path>. Set
+postgresTls.caSecretName to enable it. A CA certificate is not a secret: the
+file is world-readable.
+*/ -}}
+{{- define "artio-orchestra-master.postgresCaMount" -}}
+{{- if .Values.postgresTls.caSecretName }}
+- name: postgres-ca
+  mountPath: /var/run/artio-orchestra/postgres-ca
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "artio-orchestra-master.postgresCaVolume" -}}
+{{- if .Values.postgresTls.caSecretName }}
+- name: postgres-ca
+  secret:
+    secretName: {{ .Values.postgresTls.caSecretName }}
+    defaultMode: 0444
+    items:
+      - key: {{ .Values.postgresTls.caSecretKey }}
+        path: ca.crt
+{{- end }}
+{{- end -}}

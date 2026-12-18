@@ -147,6 +147,15 @@ bus:
     # another replica may reclaim it; also the failover detection window.
     leaseSeconds: 300
 
+# An optional CA for the PostgreSQL servers the DSNs name (the bus, and the
+# registry or journal). When caSecretName is set, the key caSecretKey of that
+# Secret is mounted at /var/run/artio-orchestra/postgres-ca/ca.crt in every
+# container that holds a DSN; a DSN then verifies the server with
+# sslmode=verify-full&sslrootcert=/var/run/artio-orchestra/postgres-ca/ca.crt.
+postgresTls:
+  caSecretName: ""
+  caSecretKey: ca.crt
+
 kafka:
   bootstrapServers: kafka.artio-orchestra.internal:9094
   secretName: artio-orchestra-master-kafka

@@ -89,6 +89,9 @@ spec:
             - name: postgres-dsn
               mountPath: /var/run/artio-orchestra/secrets/postgres
               readOnly: true
+            {{- if .Values.postgresTls.caSecretName }}
+            {{- include "artio-orchestra-master.postgresCaMount" . | nindent 12 }}
+            {{- end }}
             {{- if eq .Values.transport "postgres" }}
             - name: bus-database
               mountPath: /var/run/artio-orchestra/secrets/bus
@@ -105,6 +108,9 @@ spec:
           emptyDir: {}
         {{- include "artio-orchestra-master.identityExchangeVolumes" . | nindent 8 }}
         {{- include "artio-orchestra-master.postgresDsnVolume" . | nindent 8 }}
+        {{- if .Values.postgresTls.caSecretName }}
+        {{- include "artio-orchestra-master.postgresCaVolume" . | nindent 8 }}
+        {{- end }}
         {{- if eq .Values.transport "postgres" }}
         {{- include "artio-orchestra-master.busDatabaseVolume" . | nindent 8 }}
         {{- end }}

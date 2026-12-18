@@ -195,6 +195,9 @@ spec:
               mountPath: /var/run/artio-orchestra/secrets/bus
               readOnly: true
             {{- end }}
+            {{- if .Values.postgresTls.caSecretName }}
+            {{- include "artio-orchestra-agent.postgresCaMount" . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: state
           {{- if eq .Values.transport "postgres" }}
@@ -259,4 +262,7 @@ spec:
             items:
               - key: {{ .Values.bus.postgres.secretKey }}
                 path: dsn
+        {{- end }}
+        {{- if .Values.postgresTls.caSecretName }}
+        {{- include "artio-orchestra-agent.postgresCaVolume" . | nindent 8 }}
         {{- end }}
