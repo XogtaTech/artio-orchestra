@@ -1,38 +1,32 @@
 # Artio Orchestra
 
-Controlled multi-Airflow central orchestration engine — orchestration without a
-DAG per job.
+One scheduler for work that runs on premises and in every cloud, with a
+record of every run.
 
 A central **Master** holds job definitions, schedules, calendars, dependencies
 and resource pools, decides when each job is due, and dispatches it over Kafka
-(or PostgreSQL) to an **Agent** running next to an Airflow in the environment
-where the work belongs — on-prem, AKS, GKE or EKS. Every Agent runs the same
-single generic DAG; a job is data, not code, so adding one never means writing
-or deploying a DAG file. Importers bring AutoSys, Control-M and Tidal
+(or PostgreSQL) to an **Agent** where the work belongs: on premises, EKS, GKE
+or AKS. Each Agent launches the job's runtime there (a local pod, Spark, SQL,
+Python, Java or a managed cloud service) through one generic Airflow DAG, so a
+job is data, not code, and adding one never means writing or deploying a DAG
+file. Every run reports its outcome and parameters back to the Master, and
+its lineage to the governance record, so a chain of jobs across environments
+is provable end to end. Importers bring AutoSys, Control-M and Tidal
 definitions across.
 
 ## Status
 
-**Pre-1.0 (0.1.0), source-available.** The Master, Agent, contracts, Helm
-charts and importers are implemented and tested in CI against PostgreSQL 17
-and 18 and a real Kafka broker. There are no tagged releases yet; pin a commit.
+**v1.2.1** (2026-12-16), source-available under BSL 1.1. The Master, Agent,
+contracts, Helm charts and importers are tested in CI against PostgreSQL 17
+and 18 and a real Kafka broker.
 
-What has been measured, on one machine against PostgreSQL 17
-([docs/scheduler-benchmark.md](docs/scheduler-benchmark.md)): a single
-scheduler dispatches 925–937 due jobs a second through the PostgreSQL dispatch
-ledger; four partitioned schedulers reach 3,015 jobs a second. Those numbers
-exclude Kafka, the dispatch outbox, Agents and workload launch. No
-end-to-end deployment benchmark has been published.
-
-What has not been proven here: the installed two-node kind flow from
-definition to outcome (`ci/smoke-kind.sh`, gap G9 in
-[docs/architecture.md](docs/architecture.md)), live calls to the managed
-runtimes (Databricks, EMR, Dataproc, Glue, Synapse and the rest — the drivers
-are tested against fakes, live validation is the deployment's), the cloud
-identity providers against real IAM (`ci/livecheck_credentials.py` exists to
-run per environment), and the native credential exchange against real AWS,
-Google and Entra token services (tested against fakes modelled on their
-documented APIs).
+In the platform demo's recorded runs it scheduled the jobs across a laptop,
+AWS, Google Cloud and Azure
+([artio-ingest/deploy/platform-demo](https://github.com/xogtatech/artio-ingest/tree/main/deploy/platform-demo)).
+On one machine against PostgreSQL 17, a single scheduler dispatches 925–937
+due jobs a second through its dispatch ledger, and four partitioned schedulers
+reach 3,015 a second; those figures are the scheduler alone
+([docs/scheduler-benchmark.md](docs/scheduler-benchmark.md)).
 
 ## What it does not do
 
@@ -40,8 +34,7 @@ documented APIs).
   clouds, and is opt-in.** `oidc-exchange:<profile>` mints short-lived AWS
   (STS `AssumeRoleWithWebIdentity`), GCP (Workload Identity Federation) or
   Azure (Entra workload identity federation) credentials per run from a token
-  Orchestra signs; no cloud account was available to run it against a real
-  cloud ([docs/design/identity-exchange.md](docs/design/identity-exchange.md)).
+  Orchestra signs ([docs/design/identity-exchange.md](docs/design/identity-exchange.md)).
   The credentials are not refreshed: a run longer than their lifetime (AWS
   ≤ 12 h, GCP 1 h by default, Entra about an hour) loses cloud access, and they
   are delivered to `LOCAL_POD` runs only. `irsa:`, `gke-wi:`, `azure-wi:` and
