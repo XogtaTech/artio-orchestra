@@ -14,6 +14,9 @@ its lineage to the governance record, so a chain of jobs across environments
 is provable end to end. Importers bring AutoSys, Control-M and Tidal
 definitions across.
 
+**Pilots, commercial licences and questions:** contact@xogtatech.com. Part of
+the [Artio data platform](https://github.com/xogtatech/artio).
+
 ## Status
 
 **v1.2.1** (2026-12-16), source-available under BSL 1.1. The Master, Agent,
