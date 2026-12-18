@@ -1,9 +1,12 @@
 name: CI
 
+# A change to Markdown alone runs nothing: no check here reads it.
 on:
   pull_request:
+    paths: ["**", "!**.md"]
   push:
     branches: [main]
+    paths: ["**", "!**.md"]
 
 permissions:
   contents: read
