@@ -134,12 +134,6 @@ class AgentSettings:
                 ssl_key_location=required("ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION"),
                 client_id=agent_id,
             )
-        if values.get("ARTIO_ORCHESTRA_STATE_DATABASE", "").strip():
-            raise ValueError(
-                "ARTIO_ORCHESTRA_STATE_DATABASE no longer configures anything: the "
-                "Agent keeps its state only in PostgreSQL. Remove it and set "
-                "ARTIO_ORCHESTRA_JOURNAL_DATABASE"
-            )
         # On the postgres transport the bus database also serves as the
         # journal unless a separate one is named; on Kafka there is no
         # database at all without one, and the Agent refuses to start.

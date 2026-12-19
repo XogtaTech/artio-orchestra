@@ -13,14 +13,9 @@ Refs: artio-orchestra-kubernetes-deployment § Topology.
 
 The Master keeps all of its state in PostgreSQL. Every Master process (API,
 scheduler, outcome consumer, notification delivery) requires
-`ARTIO_ORCHESTRA_POSTGRES_DSN` and refuses to start without it. The older name
-`ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN` is still read when the new one is unset.
+`ARTIO_ORCHESTRA_POSTGRES_DSN` and refuses to start without it.
 A DSN that carries a password is a secret, supplied as a file named by
 `ARTIO_ORCHESTRA_POSTGRES_DSN_FILE`; see "Secrets" in the repository README.
-The retired SQLite settings (`ARTIO_ORCHESTRA_STATE_DATABASE`,
-`ARTIO_ORCHESTRA_REGISTRY_DATABASE`, `ARTIO_ORCHESTRA_TREND_DATABASE`, and
-`ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND` other than `postgres`) are refused at
-startup rather than ignored.
 
 Each store creates its own tables on first use and records its schema version
 in `artio_orchestra_schema_versions`; startup rejects a database newer than the

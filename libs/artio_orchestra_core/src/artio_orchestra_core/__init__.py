@@ -1,4 +1,3 @@
-import artio_orchestra_core.legacyenv  # noqa: F401  (first: maps RAAGA_* before anything reads it)
 from artio_orchestra_core.codec import ContractCodec, ContractDecodeError
 from artio_orchestra_core.execution_identity import attempt_id, schedule_instance_id
 from artio_orchestra_core.models import (

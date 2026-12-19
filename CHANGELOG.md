@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Removed: compatibility with earlier Artio releases
+
+Artio has no installed base to carry forward, so code that existed only for
+earlier releases is gone:
+
+- The `RAAGA_*` environment copier (`artio_orchestra_core.legacyenv`) and its
+  import in the Master, Agent, core library and CLI.
+- `ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN`, the old name of the PostgreSQL DSN.
+- The start-up refusals of retired SQLite settings
+  (`ARTIO_ORCHESTRA_STATE_DATABASE`, the registry and trend databases,
+  `ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND`): nothing reads them, so they are
+  ignored like any other unknown variable.
+
+### Added
+
+- README "Supported platforms": where Orchestra runs, and where the CDP 7.1.9
+  floor of the jobs it dispatches is stated.
+
 ## v1.3.0
 
 ### Added

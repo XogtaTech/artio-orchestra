@@ -1,4 +1,3 @@
-import artio_orchestra_core.legacyenv  # noqa: F401  (first: maps RAAGA_* before anything reads it)
 from artio_orchestra_master.actions import PostgresActionExecutionStore
 from artio_orchestra_master.audit import AuditRecord, PostgresAuditStore
 from artio_orchestra_master.calendar_store import PostgresCalendarStore

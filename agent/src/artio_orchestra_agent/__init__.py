@@ -1,4 +1,3 @@
-import artio_orchestra_core.legacyenv  # noqa: F401  (first: maps RAAGA_* before anything reads it)
 from artio_orchestra_agent.airflow_adapter import AirflowTaskAdapter, AirflowTaskSpec
 from artio_orchestra_agent.consumer import ActiveExecution, WorkConsumer
 from artio_orchestra_agent.cancellation import CancellationConsumer

@@ -64,11 +64,6 @@ def test_agent_settings_require_complete_secure_environment() -> None:
         AgentSettings.from_environment(invalid)
 
     invalid = environment()
-    invalid["ARTIO_ORCHESTRA_STATE_DATABASE"] = "/var/lib/artio-orchestra/agent.db"
-    with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_STATE_DATABASE"):
-        AgentSettings.from_environment(invalid)
-
-    invalid = environment()
     invalid["ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_ATTEMPTS"] = "0"
     with pytest.raises(ValueError, match="max attempts"):
         AgentSettings.from_environment(invalid)

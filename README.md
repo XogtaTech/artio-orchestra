@@ -31,6 +31,18 @@ due jobs a second through its dispatch ledger, and four partitioned schedulers
 reach 3,015 a second; those figures are the scheduler alone
 ([docs/scheduler-benchmark.md](docs/scheduler-benchmark.md)).
 
+## Supported platforms
+
+Orchestra itself runs on Kubernetes against PostgreSQL 17 or 18 (the Helm
+charts under `deploy/`), Python 3.11 or later; Java jobs need JDK 17 or later (its Java runner image
+ships 21). Nothing Cloudera has deprecated or removed is supported: not Spark 2,
+not RHEL 7.9, not PostgreSQL below 14. It is not installed on a
+Cloudera CDP cluster and makes no call into one: the jobs it dispatches are
+Artio Ingest and Artio ETL runs, and what those read from and write to a CDP
+7.1.9 cluster (the platform's on-premises floor: Hive Metastore 3.1.3000,
+Iceberg 1.3.0, Spark 3.3.2, Kafka 3.4.1, Impala 4.0) is stated, and proved in
+CI, in their own READMEs.
+
 ## What it does not do
 
 - **Native cloud credential exchange is tested against fakes, not live
@@ -50,8 +62,7 @@ reach 3,015 a second; those figures are the scheduler alone
   providers against real IAM.
 - **PostgreSQL only, by design.** The Master's state, dispatch ledger and
   scheduler leases rely on PostgreSQL transactions and row locks; the SQLite
-  backends were removed and there is no MySQL backend. Retired SQLite
-  settings are refused at startup
+  backends were removed and there is no MySQL backend
   ([ADR 0001](docs/adr/0001-kafka-and-postgresql-boundaries.md)).
 - **No Terraform or other infrastructure-as-code is provided.** Clusters,
   networking, IAM, PostgreSQL and Kafka are the deployment's;
@@ -116,7 +127,7 @@ the Agent's.
 
 | Secret | Read by |
 | --- | --- |
-| `ARTIO_ORCHESTRA_POSTGRES_DSN` (and the older `ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN`) | Master API, scheduler, outcome consumer, notification delivery, `artio-orchestra environment`, the scheduler benchmark |
+| `ARTIO_ORCHESTRA_POSTGRES_DSN` | Master API, scheduler, outcome consumer, notification delivery, `artio-orchestra environment`, the scheduler benchmark |
 | `ARTIO_ORCHESTRA_BUS_DATABASE` | Master and Agent on the postgres transport |
 | `ARTIO_ORCHESTRA_JOURNAL_DATABASE` | Agent |
 | `ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD` | Master, Agent, `artio-orchestra dead-letter` |
