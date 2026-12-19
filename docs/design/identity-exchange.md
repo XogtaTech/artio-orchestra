@@ -28,6 +28,11 @@ issuer: RS256, short TTL, discovery and JWKS documents), or, per profile, an
 **upstream token** already on the Agent (for example its projected
 Kubernetes service-account token).
 
+A fourth provider, **`artio-vault`**, is not an exchange: the token Orchestra
+signs is itself the run's credential for the Artio vaults (Artio Custody and
+Artio Keyring), delivered to the run as a file; see
+[Vault workload tokens](#vault-workload-tokens-artio-vault).
+
 Before this change the broker was pass-through for every scheme but `vault:`.
 `irsa:`, `gke-wi:`, `azure-wi:` and `spiffe:` are unchanged and remain
 pass-through; `oidc-exchange:` is new and opt-in.
@@ -176,11 +181,12 @@ example; `$comment` keys are allowed and ignored):
 
 | Key | Providers | Default | Meaning |
 |---|---|---|---|
-| `provider` | all | required | `aws`, `gcp` or `azure` |
+| `provider` | all | required | `aws`, `gcp`, `azure` or `artio-vault` |
 | `environments` | all | required, non-empty | target environments the profile may be used in |
 | `projects` | all | any | projects that may use it (the delegation grant still applies) |
 | `token_source` | all | `orchestra` | or `file:<absolute path on the Agent>` |
-| `audience` | all (orchestra tokens) | per provider | the token's `aud` |
+| `audience` | all (orchestra tokens) | per provider | the token's `aud`; for `artio-vault` a string or a list (default `["artio-custody", "artio-keyring"]`) |
+| `purpose` | artio-vault | none | the `artio_purpose` claim: `^[a-z0-9][a-z0-9._-]{0,63}$`, the syntax the vaults accept |
 | `token_ttl_seconds` | all | 300 | 60–3600; also bounds how long a dispatch may wait |
 | `subject` | all | `job` | `job` → `sub=<project>/<job>`; `project` → `sub=<project>` (Entra allows 20 federated credentials per application) |
 | `role_arn` | aws | required | |
@@ -203,7 +209,7 @@ startup with the profile named.
 
 | Variable | Meaning |
 |---|---|
-| `ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_ENABLED` | `true` to redeem `oidc-exchange:` handles. Default `false`: a dispatch carrying one fails before the run starts, rather than running without the credentials it was dispatched with. |
+| `ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_ENABLED` | `true` to redeem `oidc-exchange:` handles (and to deliver `artio-vault` tokens). Default `false`: a dispatch carrying one fails before the run starts, rather than running without the credentials it was dispatched with. |
 | `ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_DIRECTORY` | Where per-run credential directories are made (default: the system temp dir). |
 | `ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_ALLOWED_ENDPOINTS` | Extra token-service origins (`https://host[:port]`; `http://` only to loopback). |
 | `ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_TOKEN_FILES` | Upstream token files profiles may name. |
@@ -258,6 +264,136 @@ JSON directly). Then, per provider:
 Pin the subject. A trust policy that checks only issuer and audience admits
 every job Orchestra signs for.
 
+## Vault workload tokens (artio-vault)
+
+Artio engines (Artio Ingest, Artio ETL) that re-identify values ask Artio
+Custody or Artio Keyring, and prove who they are with a short-lived workload
+token rather than a vault credential (artio-ingest ADR 0004, section 2). An
+`artio-vault` profile makes Orchestra that token's issuer: the Master signs
+one per run, and the Agent hands it to the run as a file. Nothing is
+exchanged with a cloud, and no vault credential exists anywhere in
+Orchestra.
+
+### Profile
+
+One profile per vault purpose, so the purpose a run may declare is pinned by
+reviewed configuration, not by the job's own arguments:
+
+```json
+{
+  "profiles": {
+    "reveal-chargeback": {
+      "provider": "artio-vault",
+      "environments": ["prod-eks"],
+      "projects": ["cards"],
+      "audience": ["artio-custody", "artio-keyring"],
+      "purpose": "chargeback",
+      "token_ttl_seconds": 900
+    }
+  }
+}
+```
+
+`environments` is required, `projects` optional, `audience` defaults to both
+vaults (a string or a one-element list gives a scalar `aud`), `subject`
+defaults to `job` (`sub=<project>/<job>`, the `principal` a vault grant
+names), `token_ttl_seconds` is 60–3600 (default 300), and `purpose`, when
+set, becomes `artio_purpose`. Cloud keys, `token_source: file:` and
+`session_tags` are refused for this provider. The Master needs the issuer
+(`ARTIO_ORCHESTRA_IDENTITY_ISSUER_URL`, `ARTIO_ORCHESTRA_IDENTITY_ISSUER_KEY_FILE`).
+
+### Selecting it
+
+The job names the profile:
+
+```json
+{"launch_spec": {"runtime_identity_ref": "oidc-exchange:reveal-chargeback", "execution_mode": "LOCAL_POD", "...": "..."}}
+```
+
+and, as for every identity other than the environment's default, the
+project needs a delegation grant for it on the environment:
+
+```http
+POST /projects/cards/environments/prod-eks/delegation-grants
+{"identity_ref": "oidc-exchange:reveal-chargeback"}
+```
+
+Without the grant the dispatch is refused before anything is signed. Only
+`LOCAL_POD` runs can be given the token.
+
+### The token
+
+Minted at dispatch, once per attempt: `run_id` is the dispatch's
+`schedule_instance_id` and `attempt_id` its attempt, so a retry or a rerun
+is a new dispatch and gets a new token with a new `jti`. A decoded payload:
+
+```json
+{
+  "iss": "https://orchestra.example.com/oidc",
+  "sub": "cards/reveal-disputes",
+  "aud": ["artio-custody", "artio-keyring"],
+  "iat": 1797152400, "nbf": 1797152400, "exp": 1797153300,
+  "jti": "4f0d3c1e-1b0a-4c55-9f7e-0e2d3c4b5a69",
+  "project": "cards", "job": "reveal-disputes",
+  "run_id": "2f9c3b1e-7d8a-5c11-9a62-0d0c7e1f4b21",
+  "attempt_id": "2f9c3b1e-7d8a-5c11-9a62-0d0c7e1f4b21-a0",
+  "environment": "prod-eks", "agent": "cards-agent-a",
+  "artio_purpose": "chargeback",
+  "artio_exchange": {"v": 1, "provider": "artio-vault"}
+}
+```
+
+`artio_exchange` carries only the provider name, which is how the Agent tells
+a token to deliver from one to exchange; it names no cloud target and no
+secret. The header is `{"alg": "RS256", "typ": "JWT", "kid": <JWK thumbprint>}`.
+
+### Delivery
+
+On an Agent with `ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_ENABLED=true`, the token
+is written to `token`, mode 0600, in a fresh 0700 directory under
+`ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_DIRECTORY`, and the run gets:
+
+| Variable | Value |
+|---|---|
+| `ARTIO_REVEAL_TOKEN_FILE` | path of the token file; the engines re-read it for every vault request |
+| `ARTIO_ORCHESTRA_WORKLOAD_TOKEN_EXPIRES_AT` | the token's `exp`, RFC 3339 UTC |
+
+The directory is removed when the run ends. A token already within five
+seconds of expiry when the run starts is refused (the run fails; raise
+`token_ttl_seconds` if dispatches wait that long), and the Agent warns when a
+job's timeout outlasts the token. The token is in no log, argument or
+environment value: `ARTIO_ORCHESTRA_RUNTIME_IDENTITY_REF`, which runners
+read, carries only `oidc-exchange` for an exchange handle, never the handle.
+An Agent without the switch fails such runs before they start.
+
+### How the vaults trust it
+
+Each vault's reveal policy names the issuer and a JWKS file, and grants by
+`sub`:
+
+```json
+{
+  "issuers": [{"issuer": "https://orchestra.example.com/oidc", "jwks_file": "jwks.json"}],
+  "grants": [{"id": "chargebacks-2026q4", "principal": "cards/reveal-disputes",
+              "purposes": ["chargeback"], "...": "..."}]
+}
+```
+
+The JWKS is written from the issuer's public keys, offline, so the issuer URL
+need not be reachable from the vault (or at all):
+
+```sh
+python -m artio_orchestra_identity.oidc_issuer publish ./issuer \
+  --issuer https://orchestra.example.com/oidc --public-keys public-keys.pem
+# writes ./issuer/.well-known/openid-configuration and ./issuer/.well-known/jwks.json
+```
+
+Copy `jwks.json` to the vault's `jwks_file`. The Master API also serves it at
+`/.well-known/jwks.json` when `ARTIO_ORCHESTRA_IDENTITY_ISSUER_PUBLIC_KEYS_FILE`
+is set. The vault checks the signature (RS256 only), `iss`, its own audience
+in `aud`, `exp` and `nbf`, and, when `artio_purpose` is present, that the
+request's purpose equals it. During a key rotation, publish both public keys.
+
 ## Audit
 
 All records go to the `artio-orchestra.identity.exchange` logger as structured
@@ -266,7 +402,8 @@ token, a key or a credential.
 
 | Where | Message | Fields |
 |---|---|---|
-| Master | `identity exchange token issued` / `… refused` | `outcome`, `profile`, `provider`, `principal` (role ARN / SA / client id), `subject`, `audience`, `jti`, `project_id`, `job_id`, `run_id`, `attempt_id`, `target_environment_id`, `agent_id`, `expires_at` or `reason` |
+| Master | `identity exchange token issued` / `… refused` | `outcome`, `profile`, `provider`, `principal` (role ARN / SA / client id; `artio-vault:<purpose>`), `subject`, `audience`, `purpose` (artio-vault), `jti`, `project_id`, `job_id`, `run_id`, `attempt_id`, `target_environment_id`, `agent_id`, `expires_at` or `reason` |
+| Agent | `vault workload token delivered` / `… refused` (artio-vault) | `outcome`, `provider`, `purpose`, `jti`, `subject`, `project_id`, `job_id`, `run_id`, `attempt_id`, `target_environment_id`, `agent_id`, `expires_at` or `reason` |
 | Agent | `identity exchange succeeded` / `… failed` | `outcome`, `provider`, `profile`, `principal`, `project_id`, `job_id`, `run_id`, `attempt_id`, `target_environment_id`, `agent_id`, `expires_at` (credentials) or `reason`, `code`, `denied`; `elapsed` |
 
 The existing `identity lease issued` record (hashed handle, expiry) is still

@@ -29,6 +29,22 @@ class AirflowTaskSpec:
     orchestration_metadata: Mapping[str, Any]
 
 
+EXCHANGE_SCHEME = "oidc-exchange"
+
+
+def job_visible_identity_ref(runtime_identity_ref: str) -> str:
+    """The identity reference a job may see.
+
+    A dispatched ``oidc-exchange:`` handle carries the run's signed token
+    (``oidc-exchange:jwt:...``) or its exchange description; the credentials
+    reach the run as files, never through the handle. The job is told only
+    the scheme, so the token is never in its environment or arguments.
+    """
+    if runtime_identity_ref.startswith(EXCHANGE_SCHEME + ":"):
+        return EXCHANGE_SCHEME
+    return runtime_identity_ref
+
+
 class AirflowTaskAdapter:
     REMOTE_OPERATORS = {
         RuntimeType.DATABRICKS: "airflow.providers.databricks.operators.databricks.DatabricksSubmitRunOperator",
@@ -88,7 +104,7 @@ class AirflowTaskAdapter:
             operator_kwargs = {
                 **dict(plan.target_ref),
                 "deferrable": True,
-                "runtime_identity_ref": plan.runtime_identity_ref,
+                "runtime_identity_ref": job_visible_identity_ref(plan.runtime_identity_ref),
                 "extra_attributes_base64": self._tail(plan),
             }
         return AirflowTaskSpec(
@@ -308,7 +324,7 @@ class AirflowTaskAdapter:
             command = [plan.entrypoint]
         environment = dict(plan.environment)
         environment["ARTIO_ORCHESTRA_EXTRA_ATTRIBUTES_BASE64"] = AirflowTaskAdapter._tail(plan)
-        environment["ARTIO_ORCHESTRA_RUNTIME_IDENTITY_REF"] = plan.runtime_identity_ref
+        environment["ARTIO_ORCHESTRA_RUNTIME_IDENTITY_REF"] = job_visible_identity_ref(plan.runtime_identity_ref)
         if plan.artifact_ref:
             environment["ARTIO_ORCHESTRA_ARTIFACT_REF"] = plan.artifact_ref
         if plan.runtime_type is RuntimeType.PYTHON and plan.artifact_ref and plan.entrypoint:

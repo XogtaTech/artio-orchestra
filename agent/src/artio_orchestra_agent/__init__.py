@@ -47,6 +47,8 @@ from artio_orchestra_agent.runtime_credentials import (
 	RuntimeCredentialSessionFactory,
 	VaultFileCredentialSession,
 	VaultFileCredentialSessionFactory,
+	WorkloadTokenSession,
+	WorkloadTokenSessionFactory,
 )
 
 __all__ = [
@@ -89,6 +91,8 @@ __all__ = [
 	"RuntimeCredentialSessionFactory",
 	"VaultFileCredentialSession",
 	"VaultFileCredentialSessionFactory",
+	"WorkloadTokenSession",
+	"WorkloadTokenSessionFactory",
 	"ResumableRuntimeDriver",
 	"WorkConsumer",
 	"ActiveExecution",
