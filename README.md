@@ -19,7 +19,7 @@ the [Artio data platform](https://github.com/xogtatech/artio).
 
 ## Status
 
-**v1.2.1** (2026-12-16), source-available under BSL 1.1. The Master, Agent,
+**v1.2.2** (2026-12-19), source-available under BSL 1.1. The Master, Agent,
 contracts, Helm charts and importers are tested in CI against PostgreSQL 17
 and 18 and a real Kafka broker.
 
