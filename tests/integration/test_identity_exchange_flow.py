@@ -25,6 +25,7 @@ from artio_orchestra_agent import (
     LocalCommandDriver,
     OutcomeReporter,
     WorkConsumer,
+    WorkloadTokenSessionFactory,
 )
 from artio_orchestra_core import (
     ContractCodec,
@@ -48,6 +49,7 @@ from artio_orchestra_identity import (
     OidcTokenIssuer,
     workload_identity_broker,
 )
+from artio_orchestra_identity.oidc_issuer import main as publish_issuer_documents, unverified_claims
 from artio_orchestra_kafka import InMemoryBus, TopicNames
 from artio_orchestra_master import (
     Dispatcher,
@@ -56,6 +58,7 @@ from artio_orchestra_master import (
     TargetEnvironment,
 )
 from artio_orchestra_master.api import _identity_issuer_documents
+from artio_orchestra_master.auth import JwksJwtAuthenticator
 from tests.identity_fakes import (
     AwsRoleTrust,
     AzureFederatedCredential,
@@ -184,18 +187,18 @@ def test_rotated_key_is_accepted_once_published(cloud, tmp_path):
 
 # ── Master dispatch → bus → Agent → job ──────────────────────────────────────
 
-def work() -> WorkDispatch:
+def work(identity_ref="oidc-exchange:ledger-s3", project="finance", job="daily-ledger") -> WorkDispatch:
     now = datetime.now(timezone.utc)
     return WorkDispatch(
         envelope=Envelope(
             message_id=str(uuid4()), correlation_id=str(uuid4()), message_type=MessageType.WORK_DISPATCH,
-            timestamp=now, source="master.scheduler", target="unresolved", project_id="finance", tenant_id="xogta",
+            timestamp=now, source="master.scheduler", target="unresolved", project_id=project, tenant_id="xogta",
         ),
-        child_airflow_ref="finance-child", environment="production", job_id="daily-ledger", job_type="batch",
+        child_airflow_ref=project + "-child", environment="production", job_id=job, job_type="batch",
         launch_spec=LaunchSpec(
             runtime_type=RuntimeType.PYTHON, target_environment_ref="prod-eks",
             execution_mode=ExecutionMode.LOCAL_POD, image="registry.example/ledger:latest",
-            command=["python", "-m", "ledger"], runtime_identity_ref="oidc-exchange:ledger-s3",
+            command=["python", "-m", "ledger"], runtime_identity_ref=identity_ref,
         ),
         trigger_context=TriggerContext(trigger_type=TriggerType.EVENT, triggered_at=now),
     )
@@ -255,4 +258,77 @@ def test_dispatched_run_receives_exchanged_aws_credentials(cloud, postgres_dsn, 
     outcome_record = bus.poll(TopicNames.outcomes("xogta"), "audit")
     assert outcome_record is not None
     assert b"FAKE-" not in outcome_record.value
+    environments.close()
+
+
+def test_dispatched_run_receives_a_vault_workload_token(postgres_dsn, tmp_path):
+    """Master mints an artio-vault token for the run; the Agent hands it to the
+    job as ARTIO_REVEAL_TOKEN_FILE; it verifies against the JWKS that
+    ``python -m artio_orchestra_identity.oidc_issuer publish`` writes, for
+    each vault audience, with the run's claims and the pinned purpose."""
+    issuer_url = "https://orchestra.example.com/oidc"  # never contacted
+    public_keys = tmp_path / "public-keys.pem"
+    public_keys.write_bytes(KEY.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    publish_issuer_documents(["publish", str(tmp_path / "site"), "--issuer", issuer_url,
+                              "--public-keys", str(public_keys)])
+    jwks = json.loads((tmp_path / "site/.well-known/jwks.json").read_text())
+
+    environments = PostgresEnvironmentRegistry(postgres_dsn)
+    environments.register(TargetEnvironment(
+        environment_id="prod-eks", name="Cards production", kind=EnvironmentKind.K8S_CLUSTER,
+        project_id="cards", region="eu-west-1", runtime_identity_ref="irsa:cards-runner",
+        serving_agents=("cards-agent-a",),
+    ))
+    bus = InMemoryBus()
+    codec = ContractCodec(REPOSITORY_ROOT)
+    profiles = ExchangeConfiguration.parse({"profiles": {"reveal-chargeback": {
+        "provider": "artio-vault", "environments": ["prod-eks"], "projects": ["cards"],
+        "purpose": "chargeback", "token_ttl_seconds": 600}}})
+    broker = workload_identity_broker(exchange_provider=ExchangeIdentityProvider(
+        profiles, OidcTokenIssuer(issuer_url, KEY)))
+    dispatcher = Dispatcher(environments, bus, codec, identity_broker=broker)
+    dispatch = work("oidc-exchange:reveal-chargeback", project="cards", job="reveal-disputes")
+
+    with pytest.raises(PermissionError, match="not delegated"):
+        dispatcher.dispatch(dispatch)
+    environments.grant_identity("prod-eks", "cards", "oidc-exchange:reveal-chargeback")
+    resolved = dispatcher.dispatch(dispatch)
+
+    seen = {}
+
+    def run_job(command, environment, timeout, extra_attributes):
+        token_file = Path(environment["ARTIO_REVEAL_TOKEN_FILE"])
+        seen["token"] = token_file.read_text()
+        seen["directory"] = token_file.parent
+        seen["environment"] = dict(environment)
+        seen["command"] = list(command)
+        return DriverResult(exit_code=0)
+
+    consumer = WorkConsumer(
+        agent_id="cards-agent-a", tenant_id="xogta", project_id="cards", bus=bus, codec=codec,
+        driver=LocalCommandDriver(run_job),
+        reporter=OutcomeReporter("cards-agent-a", bus, codec, tenant_id="xogta"),
+        credential_sessions=WorkloadTokenSessionFactory(root=tmp_path / "tokens"),
+    )
+    outcome = consumer.process_once()
+
+    assert outcome.status is OutcomeStatus.SUCCESS
+    assert not seen["directory"].exists()
+    assert not any(seen["token"] in value for value in seen["environment"].values())
+    assert not any(seen["token"] in argument for argument in seen["command"])
+    for audience in ("artio-custody", "artio-keyring"):
+        principal = JwksJwtAuthenticator(
+            issuer_url + "/.well-known/jwks.json", issuer_url, audience, fetch=lambda url: jwks,
+        ).authenticate("Bearer " + seen["token"])
+        assert principal.subject == "cards/reveal-disputes"
+    claims = unverified_claims(seen["token"])
+    assert claims["aud"] == ["artio-custody", "artio-keyring"]
+    assert claims["artio_purpose"] == "chargeback"
+    assert claims["run_id"] == resolved.schedule_instance_id
+    assert claims["attempt_id"] == resolved.attempt_id
+    assert (claims["project"], claims["job"], claims["agent"]) == ("cards", "reveal-disputes", "cards-agent-a")
+    assert claims["exp"] - claims["iat"] == 600
+    outcome_record = bus.poll(TopicNames.outcomes("xogta"), "audit")
+    assert seen["token"].encode() not in outcome_record.value
     environments.close()

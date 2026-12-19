@@ -295,8 +295,13 @@
                     "enum": [
                       "aws",
                       "gcp",
-                      "azure"
+                      "azure",
+                      "artio-vault"
                     ]
+                  },
+                  "purpose": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
                   },
                   "environments": {
                     "type": "array",

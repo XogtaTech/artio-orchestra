@@ -63,7 +63,7 @@ def test_master_schema_constrains_profiles_and_issuer():
     exchange = schema["properties"]["master"]["properties"]["identityExchange"]
 
     profile = exchange["properties"]["profiles"]["additionalProperties"]
-    assert profile["properties"]["provider"]["enum"] == ["aws", "gcp", "azure"]
+    assert profile["properties"]["provider"]["enum"] == ["aws", "gcp", "azure", "artio-vault"]
     assert profile["properties"]["environments"]["minItems"] == 1
     assert {"if": {"properties": {"provider": {"const": "aws"}}}, "then": {"required": ["role_arn"]}} in profile["allOf"]
     url = re.compile(exchange["properties"]["issuer"]["properties"]["url"]["pattern"])

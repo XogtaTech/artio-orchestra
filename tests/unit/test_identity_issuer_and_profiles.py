@@ -424,4 +424,4 @@ def test_example_configuration_in_the_docs_parses():
     example = Path(__file__).parents[2] / "deploy/iam/identity-exchange.example.json"
     configuration = ExchangeConfiguration.from_file(example)
 
-    assert {profile.provider for profile in configuration.profiles.values()} == {"aws", "gcp", "azure"}
+    assert {profile.provider for profile in configuration.profiles.values()} == {"aws", "gcp", "azure", "artio-vault"}

@@ -36,6 +36,7 @@ from artio_orchestra_agent.runtime_credentials import (
     CompositeCredentialSessionFactory,
     ExchangeDisabledSessionFactory,
     RuntimeCredentialSessionFactory,
+    WorkloadTokenSessionFactory,
 )
 from artio_orchestra_identity import EndpointPolicy, IdentityExchanger
 from artio_orchestra_core.observability import configure_json_logging
@@ -238,6 +239,9 @@ class AgentApplication:
                 # Built before anything else so a bad endpoint list stops the
                 # Agent at startup, not at a run.
                 credential_sessions = CompositeCredentialSessionFactory(
+                    # First: it claims only artio-vault tokens, which are
+                    # delivered to the run rather than exchanged with a cloud.
+                    WorkloadTokenSessionFactory(root=settings.identity_exchange_directory),
                     CloudCredentialSessionFactory(
                         IdentityExchanger(
                             endpoint_policy=EndpointPolicy(settings.identity_exchange_allowed_endpoints),

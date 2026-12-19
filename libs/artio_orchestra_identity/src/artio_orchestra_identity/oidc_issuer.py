@@ -26,7 +26,7 @@ import json
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Union
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -156,6 +156,7 @@ def discovery_document(issuer_url: str) -> Dict[str, Any]:
         "claims_supported": [
             "iss", "sub", "aud", "iat", "nbf", "exp", "jti",
             "project", "job", "run_id", "attempt_id", "environment", "agent",
+            "artio_purpose",
         ],
     }
 
@@ -216,14 +217,16 @@ class OidcTokenIssuer:
     def issue(
         self,
         subject: str,
-        audience: str,
+        audience: Union[str, Sequence[str]],
         ttl_seconds: int,
         claims: Optional[Mapping[str, Any]] = None,
     ) -> IssuedToken:
+        """Sign one token. ``audience`` is one audience or several; with
+        several, ``aud`` is a JSON array (RFC 7519 4.1.3), with one it stays
+        the plain string every cloud token service expects."""
         if not subject or not subject.strip():
             raise ValueError("token subject is required")
-        if not audience or not audience.strip():
-            raise ValueError("token audience is required")
+        aud = _audience_claim(audience)
         if not MIN_TOKEN_TTL_SECONDS <= ttl_seconds <= MAX_TOKEN_TTL_SECONDS:
             raise ValueError(
                 "token TTL must be between {} and {} seconds".format(
@@ -239,7 +242,7 @@ class OidcTokenIssuer:
         payload = {
             "iss": self._issuer,
             "sub": subject,
-            "aud": audience,
+            "aud": aud,
             "iat": now,
             "nbf": now,
             "exp": now + ttl_seconds,
@@ -258,6 +261,20 @@ class OidcTokenIssuer:
             issued_at=now,
             expires_at=now + ttl_seconds,
         )
+
+
+def _audience_claim(audience: Union[str, Sequence[str]]) -> Union[str, List[str]]:
+    if isinstance(audience, str):
+        values = [audience]
+    elif isinstance(audience, Sequence):
+        values = list(audience)
+    else:
+        raise ValueError("token audience must be text or a list of text")
+    if not values or not all(isinstance(value, str) and value.strip() for value in values):
+        raise ValueError("token audience is required")
+    if len(set(values)) != len(values):
+        raise ValueError("token audiences must be distinct")
+    return values[0] if len(values) == 1 else values
 
 
 def unverified_claims(token: str) -> Dict[str, Any]:

@@ -11,6 +11,11 @@ token service immediately before the run starts (``cloud_exchange``) and
 hands the run short-lived credentials. Cloud credentials never pass through
 the Master, the bus or a database.
 
+The ``artio-vault`` provider is the one exception to "exchanged": its token
+is not redeemed with a cloud but delivered as-is to the run, which presents
+it to the Artio vaults (audiences ``artio-custody`` and ``artio-keyring``),
+optionally pinned to one vault purpose by the ``artio_purpose`` claim.
+
 See docs/design/identity-exchange.md.
 """
 
@@ -21,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple, Union
 from uuid import uuid4
 
 from artio_orchestra_identity.models import IdentityLease, IdentityRequest
@@ -41,8 +46,11 @@ HANDLE_TOKEN_PREFIX = SCHEME + ":jwt:"
 HANDLE_SPEC_PREFIX = SCHEME + ":spec:"
 SPEC_CLAIM = "artio_exchange"
 AWS_TAGS_CLAIM = "https://aws.amazon.com/tags"
-PROVIDERS = ("aws", "gcp", "azure")
+VAULT_PROVIDER = "artio-vault"
+PROVIDERS = ("aws", "gcp", "azure", VAULT_PROVIDER)
 SPEC_VERSION = 1
+PURPOSE_CLAIM = "artio_purpose"
+DEFAULT_VAULT_AUDIENCES = ("artio-custody", "artio-keyring")
 
 AUDIT_LOGGER = logging.getLogger("artio-orchestra.identity.exchange")
 
@@ -58,6 +66,8 @@ _GUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4
 _AZURE_TENANT = re.compile(r"^([0-9a-fA-F-]{36}|[a-z0-9][a-z0-9.-]{1,252})$")
 _SESSION_NAME_UNSAFE = re.compile(r"[^\w+=,.@-]")
 _TAG_VALUE_UNSAFE = re.compile(r"[^\w .:/=+@-]")
+# The syntax the Artio vaults accept for a request's purpose.
+_PURPOSE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 DEFAULT_AUDIENCES = {
     "aws": "sts.amazonaws.com",
@@ -134,11 +144,16 @@ class ExchangeProfile:
     projects: Tuple[str, ...]
     token_source: str  # "orchestra" or "file"
     token_file: Optional[str]
-    audience: Optional[str]
+    # One audience; for artio-vault, a tuple of them (the token's aud is then
+    # a JSON array when there is more than one).
+    audience: Union[str, Tuple[str, ...], None]
     token_ttl_seconds: int
     subject_granularity: str  # "job" or "project"
     session_tags: bool
     target: Mapping[str, Any] = field(default_factory=dict)
+    # artio-vault only: the purpose the vault requires each request to name,
+    # signed into the token as artio_purpose.
+    purpose: Optional[str] = None
 
     @classmethod
     def parse(cls, name: str, raw: Mapping[str, Any]) -> "ExchangeProfile":
@@ -151,7 +166,7 @@ class ExchangeProfile:
             raise ExchangeConfigurationError("{} must be an object".format(where))
         known = {
             "$comment", "provider", "environments", "projects", "token_source", "audience",
-            "token_ttl_seconds", "subject", "session_tags",
+            "token_ttl_seconds", "subject", "session_tags", "purpose",
             "role_arn", "duration_seconds", "session_policy", "region", "sts_endpoint",
             "workload_identity_provider", "service_account", "scopes", "lifetime_seconds",
             "iamcredentials_endpoint",
@@ -176,7 +191,23 @@ class ExchangeProfile:
             raise ExchangeConfigurationError(
                 "{}: token_source must be 'orchestra' or 'file:<absolute path on the Agent>'".format(where)
             )
-        audience = _text(raw, "audience", where, required=False)
+        if provider == VAULT_PROVIDER:
+            if token_source != "orchestra":
+                raise ExchangeConfigurationError(
+                    "{}: artio-vault tokens are signed by Orchestra; token_source must be "
+                    "'orchestra'".format(where)
+                )
+            audience = _vault_audiences(raw, where)
+        else:
+            audience = _text(raw, "audience", where, required=False)
+        purpose = raw.get("purpose")
+        if purpose is not None:
+            if provider != VAULT_PROVIDER:
+                raise ExchangeConfigurationError("{}: purpose applies only to artio-vault".format(where))
+            if not isinstance(purpose, str) or not _PURPOSE.match(purpose):
+                raise ExchangeConfigurationError(
+                    "{}: purpose must match {} (the syntax the vaults accept)".format(where, _PURPOSE.pattern)
+                )
         if token_source == "file" and audience is not None:
             raise ExchangeConfigurationError(
                 "{}: audience applies only to tokens Orchestra issues; an upstream token "
@@ -212,13 +243,34 @@ class ExchangeProfile:
             subject_granularity=subject,
             session_tags=session_tags,
             target=MappingProxyType(target),
+            purpose=purpose,
         )
 
     @property
     def principal(self) -> str:
-        """The cloud identity the run assumes: role ARN, service account or client id."""
+        """The cloud identity the run assumes: role ARN, service account or client id.
+        For artio-vault, the vault purpose the token is pinned to."""
+        if self.provider == VAULT_PROVIDER:
+            return VAULT_PROVIDER + (":" + self.purpose if self.purpose else "")
         key = {"aws": "role_arn", "gcp": "service_account", "azure": "client_id"}[self.provider]
         return str(self.target[key])
+
+
+def _vault_audiences(raw: Mapping[str, Any], where: str) -> Tuple[str, ...]:
+    value = raw.get("audience", list(DEFAULT_VAULT_AUDIENCES))
+    if isinstance(value, str):
+        value = [value]
+    if (
+        not isinstance(value, list) or not value
+        or not all(isinstance(item, str) and item.strip() for item in value)
+    ):
+        raise ExchangeConfigurationError(
+            "{}: audience must be text or a non-empty list of text".format(where)
+        )
+    audiences = tuple(item.strip() for item in value)
+    if len(set(audiences)) != len(audiences):
+        raise ExchangeConfigurationError("{}: audience lists an audience twice".format(where))
+    return audiences
 
 
 def _parse_target(provider: str, raw: Mapping[str, Any], where: str) -> Dict[str, Any]:
@@ -227,12 +279,15 @@ def _parse_target(provider: str, raw: Mapping[str, Any], where: str) -> Dict[str
         "gcp": {"workload_identity_provider", "service_account", "scopes", "lifetime_seconds",
                 "sts_endpoint", "iamcredentials_endpoint"},
         "azure": {"tenant_id", "client_id", "scope", "authority_host"},
+        VAULT_PROVIDER: set(),
     }
     foreign = sorted(
         key for other, keys in own.items() if other != provider for key in keys - own[provider] if key in raw
     )
     if foreign:
         raise ExchangeConfigurationError("{}: keys {} do not apply to {}".format(where, foreign, provider))
+    if provider == VAULT_PROVIDER:
+        return {}
     if provider == "aws":
         role_arn = _text(raw, "role_arn", where)
         if not _AWS_ROLE_ARN.match(role_arn):
@@ -428,6 +483,8 @@ class ExchangeIdentityProvider:
                     "agent": request.agent_id,
                     SPEC_CLAIM: spec,
                 }
+                if profile.purpose is not None:
+                    claims[PURPOSE_CLAIM] = profile.purpose
                 if profile.session_tags:
                     claims[AWS_TAGS_CLAIM] = {
                         "principal_tags": {
@@ -439,7 +496,15 @@ class ExchangeIdentityProvider:
                 issued = self._issuer.issue(subject, profile.audience, ttl, claims)
                 handle = HANDLE_TOKEN_PREFIX + issued.token
                 expires_at = datetime.fromtimestamp(issued.expires_at, tz=timezone.utc)
-                audit.update(subject=subject, audience=profile.audience, jti=issued.jti)
+                audit.update(
+                    subject=subject,
+                    audience=(
+                        list(profile.audience) if isinstance(profile.audience, tuple) else profile.audience
+                    ),
+                    jti=issued.jti,
+                )
+                if profile.purpose is not None:
+                    audit["purpose"] = profile.purpose
             else:
                 ttl = min(profile.token_ttl_seconds, request.ttl_seconds)
                 expires_at = issued_at + timedelta(seconds=ttl)
@@ -479,6 +544,11 @@ class ExchangeIdentityProvider:
 
     @staticmethod
     def _spec(profile: ExchangeProfile, request: IdentityRequest) -> Dict[str, Any]:
+        if profile.provider == VAULT_PROVIDER:
+            # The token itself is what the run receives, and the vault reads
+            # it; all the Agent needs is to recognise it as one to deliver
+            # rather than exchange. The run's identity is in the claims proper.
+            return {"v": SPEC_VERSION, "provider": VAULT_PROVIDER}
         spec: Dict[str, Any] = {
             "v": SPEC_VERSION,
             "provider": profile.provider,

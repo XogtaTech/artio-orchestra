@@ -17,6 +17,20 @@ earlier releases is gone:
 
 ### Added
 
+- Vault workload tokens: an `artio-vault` identity exchange profile
+  (`oidc-exchange:<profile>`) has the Master sign a per-attempt RS256 token
+  for the Artio vaults (`aud` `artio-custody` and `artio-keyring` by default,
+  `sub` `<project>/<job>`, the run's `project`, `job`, `run_id`, `attempt_id`)
+  with an optional `purpose` pinned as the `artio_purpose` claim. The Agent
+  writes it to a 0600 file and gives the run `ARTIO_REVEAL_TOKEN_FILE`
+  (and `ARTIO_ORCHESTRA_WORKLOAD_TOKEN_EXPIRES_AT`); the directory is removed
+  when the run ends. Mint and delivery are audited with `jti`, subject,
+  audience and purpose, never the token. The issuer accepts a list of
+  audiences, and discovery lists `artio_purpose`. See
+  docs/design/identity-exchange.md.
+- `ARTIO_ORCHESTRA_RUNTIME_IDENTITY_REF` now carries just `oidc-exchange` for
+  a run dispatched with an exchange identity, so the signed token in the
+  dispatch handle never reaches a pod's environment or operator arguments.
 - README "Supported platforms": where Orchestra runs, and the platform's
   on-premises floor, Cloudera Base on premises 7.3.1 SP3 (7.3.1.500 or later),
   tested up to 7.3.5.0, with its component table. CDP 7.1.9 and 7.3.1 before

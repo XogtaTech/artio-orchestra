@@ -45,6 +45,15 @@
       "projects": ["finance"],
       "token_source": "file:/var/run/secrets/artio-orchestra/upstream-token",
       "role_arn": "arn:aws:iam::123456789012:role/artio-finance-agent"
+    },
+    "reveal-chargeback": {
+      "$comment": "Artio vault workload token: not exchanged with a cloud; the Agent hands the signed token to the run as a file named by ARTIO_REVEAL_TOKEN_FILE, and Artio Custody and Artio Keyring verify it against this issuer's JWKS. One profile per vault purpose; the token's artio_purpose claim pins the run to it. audience defaults to both vaults.",
+      "provider": "artio-vault",
+      "environments": ["prod-eks"],
+      "projects": ["cards"],
+      "audience": ["artio-custody", "artio-keyring"],
+      "purpose": "chargeback",
+      "token_ttl_seconds": 900
     }
   }
 }
