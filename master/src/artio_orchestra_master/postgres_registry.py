@@ -211,7 +211,32 @@ class PostgresEnvironmentRegistry:
     def update_job(self, job: JobDefinition, expected_version: int) -> JobDefinition:
         self._validate_job_references(job)
         with self._lock, self._connection:
-            cursor = self._connection.execute(
+            self.write_job(self._connection, job, expected_version)
+        return self.get_job(job.project_id, job.job_id)
+
+    def validate_job(self, job: JobDefinition) -> None:
+        """What register_job and update_job check before they write: the
+        target environment is the job's project's, and its dependencies exist."""
+        self._validate_job_references(job)
+
+    def write_job(
+        self, connection: PostgresConnection, job: JobDefinition, expected_version: Optional[int]
+    ) -> None:
+        """Create the job (``expected_version`` None) or update it at that
+        version, on ``connection``, inside the caller's transaction.
+
+        A store that must change a job and something else as one
+        transaction (the schedule store's job-and-schedule registration)
+        writes through this on its own connection. Raises ValueError on a
+        version conflict or an existing job, KeyError on an unknown one.
+        """
+        if expected_version is None:
+            try:
+                self._insert_job(job, connection)
+            except psycopg.IntegrityError as error:
+                raise ValueError("job {} already exists".format(job.job_id)) from error
+        else:
+            cursor = connection.execute(
                 """
                 UPDATE job_definitions
                 SET name = %s, job_type = %s, target_environment_ref = %s,
@@ -236,34 +261,41 @@ class PostgresEnvironmentRegistry:
                 ),
             )
             if cursor.rowcount != 1:
-                if self._job_exists(job.project_id, job.job_id):
+                if connection.execute(
+                    "SELECT 1 FROM job_definitions WHERE project_id = %s AND job_id = %s",
+                    (job.project_id, job.job_id),
+                ).fetchone() is not None:
                     raise ValueError("job version conflict")
                 raise KeyError("unknown job: {}/{}".format(job.project_id, job.job_id))
-            self._connection.execute(
+            connection.execute(
                 "DELETE FROM job_dependencies WHERE project_id = %s AND job_id = %s",
                 (job.project_id, job.job_id),
             )
-            self._insert_dependencies(job)
-            self._assert_acyclic(job.project_id)
-        return self.get_job(job.project_id, job.job_id)
+        self._insert_dependencies(job, connection)
+        self._assert_acyclic(job.project_id, connection)
 
     def get_job(self, project_id: str, job_id: str) -> JobDefinition:
         with self._lock:
-            row = self._connection.execute(
-                """
-                SELECT * FROM job_definitions WHERE project_id = %s AND job_id = %s
-                """,
-                (project_id, job_id),
-            ).fetchone()
-            if row is None:
-                raise KeyError("unknown job: {}/{}".format(project_id, job_id))
-            dependencies = self._connection.execute(
-                """
-                SELECT depends_on_job_id FROM job_dependencies
-                WHERE project_id = %s AND job_id = %s ORDER BY position
-                """,
-                (project_id, job_id),
-            ).fetchall()
+            return self.read_job(self._connection, project_id, job_id)
+
+    def read_job(self, connection: PostgresConnection, project_id: str, job_id: str) -> JobDefinition:
+        """get_job on ``connection``: inside the caller's transaction, so a
+        job read with the schedule that names it comes from one snapshot."""
+        row = connection.execute(
+            """
+            SELECT * FROM job_definitions WHERE project_id = %s AND job_id = %s
+            """,
+            (project_id, job_id),
+        ).fetchone()
+        if row is None:
+            raise KeyError("unknown job: {}/{}".format(project_id, job_id))
+        dependencies = connection.execute(
+            """
+            SELECT depends_on_job_id FROM job_dependencies
+            WHERE project_id = %s AND job_id = %s ORDER BY position
+            """,
+            (project_id, job_id),
+        ).fetchall()
         return JobDefinition(
             job_id=row["job_id"],
             name=row["name"],
@@ -358,8 +390,8 @@ class PostgresEnvironmentRegistry:
         if missing:
             raise ValueError("unknown job dependencies: {}".format(", ".join(missing)))
 
-    def _insert_job(self, job: JobDefinition) -> None:
-        self._connection.execute(
+    def _insert_job(self, job: JobDefinition, connection: Optional[PostgresConnection] = None) -> None:
+        (connection or self._connection).execute(
             """
             INSERT INTO job_definitions (
                 project_id, job_id, name, job_type, target_environment_ref,
@@ -384,8 +416,8 @@ class PostgresEnvironmentRegistry:
             ),
         )
 
-    def _insert_dependencies(self, job: JobDefinition) -> None:
-        self._connection.executemany(
+    def _insert_dependencies(self, job: JobDefinition, connection: Optional[PostgresConnection] = None) -> None:
+        (connection or self._connection).executemany(
             """
             INSERT INTO job_dependencies (
                 project_id, job_id, depends_on_job_id, position
@@ -409,8 +441,8 @@ class PostgresEnvironmentRegistry:
                 is not None
             )
 
-    def _assert_acyclic(self, project_id: str) -> None:
-        rows = self._connection.execute(
+    def _assert_acyclic(self, project_id: str, connection: Optional[PostgresConnection] = None) -> None:
+        rows = (connection or self._connection).execute(
             """
             SELECT job_id, depends_on_job_id FROM job_dependencies WHERE project_id = %s
             """,

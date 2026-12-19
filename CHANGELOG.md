@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `PUT /projects/{project_id}/jobs/{job_id}/registration` creates or updates a
+  job and its schedule in one PostgreSQL transaction, each compared at the
+  version its caller read (absent: it must not exist yet). Either both are
+  written or neither is, so a refused schedule no longer leaves the old
+  schedule dispatching the new job. A `registration_id` is kept with the
+  schedule, and `GET` on the same path returns the job, the schedule, that
+  id and the job's in-flight dispatch count, so a caller whose response was
+  lost can tell whether its change holds. See
+  [job onboarding](docs/job-onboarding.md#register-a-job-and-its-schedule-together).
+
+### Changed
+
+- The scheduler reads each schedule and its job from one repeatable-read
+  snapshot, for its pass and for run requests, so a job and schedule changed
+  together are never seen half old and half new.
+
 ## v1.2.2
 
 ### Added
