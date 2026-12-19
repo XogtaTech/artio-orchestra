@@ -19,7 +19,7 @@ the [Artio data platform](https://github.com/xogtatech/artio).
 
 ## Status
 
-**v1.3.0** (2026-12-19), source-available under BSL 1.1. The Master, Agent,
+**v1.4.0** (2026-12-19), source-available under BSL 1.1. The Master, Agent,
 contracts, Helm charts and importers are tested in CI against PostgreSQL 17
 and 18 and a real Kafka broker.
 
@@ -291,12 +291,12 @@ platform, tagged on [artio](https://github.com/xogtatech/artio): `v1.0.0`
 for GA, `v1.0.0.100` for its first service pack, `v1.0.0.101` for that
 service pack's first cumulative hotfix. Every artifact of one platform drop
 carries `<this repository's version>.<platform>.<service pack>-<build>`, the
-way Cloudera Runtime's hadoop-common `3.1.1.7.3.1.700-158` does: v1.3.0 in Artio 1.0.0 GA, build 1, is `1.3.0.1.0.0.0-1`.
+way Cloudera Runtime's hadoop-common `3.1.1.7.3.1.700-158` does: v1.4.0 in Artio 1.0.0 GA, build 1, is `1.4.0.1.0.0.0-1`.
 The images this repository's release builds are promoted, not rebuilt: the
-platform release tags `artio-orchestra-master:1.3.0` and
-`artio-orchestra-agent:1.3.0` again as `1.3.0.1.0.0.0-1`, with OCI
+platform release tags `artio-orchestra-master:1.4.0` and
+`artio-orchestra-agent:1.4.0` again as `1.4.0.1.0.0.0-1`, with OCI
 annotations naming the platform. The charts keep their semver chart version;
-the estate archive's master chart has `appVersion: "1.3.0.1.0.0.0-1"`, the
+the estate archive's master chart has `appVersion: "1.4.0.1.0.0.0-1"`, the
 image it runs. The Python packages keep plain semver.
 The build number and every part's release are in the umbrella's
 `platform.json`; `scripts/platform.py` there prints each full version.
