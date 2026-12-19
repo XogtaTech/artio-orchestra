@@ -317,6 +317,26 @@ class ScheduleView(ScheduleInput):
     version: int
 
 
+class RegistrationInput(BaseModel):
+    """A job and its schedule, written together or not at all."""
+
+    registration_id: str = Field(min_length=1, max_length=200)
+    job: JobInput
+    schedule: ScheduleInput
+    # The versions read; absent means the job (or schedule) must not exist yet.
+    expected_job_version: Optional[int] = Field(default=None, ge=1)
+    expected_schedule_version: Optional[int] = Field(default=None, ge=1)
+
+
+class RegistrationView(BaseModel):
+    job: Optional[JobView]
+    schedule: Optional[ScheduleView]
+    # Set when the pair was last written through this endpoint.
+    registration_id: Optional[str]
+    # The job's dispatches with no final outcome yet (dispatched or running).
+    inflight: int
+
+
 class EventInput(BaseModel):
     occurrence_id: Optional[str] = Field(default=None, min_length=1)
     occurred_at: Optional[datetime] = None
@@ -823,6 +843,7 @@ def _scheduled_job(
     projects,
     calendars: Optional[PostgresCalendarStore] = None,
     bound_by: str = "",
+    job: Optional[JobDefinition] = None,
 ) -> ScheduledJob:
     # The one that matters most. A ScheduledJob's tenant_id is what the
     # dispatcher hands to TopicNames.work and TopicNames.control, so before
@@ -869,7 +890,7 @@ def _scheduled_job(
         tenant_id=payload.tenant_id,
         child_airflow_ref=payload.child_airflow_ref,
         environment_name=payload.environment_name,
-        job=registry.get_job(project_id, job_id),
+        job=job if job is not None else registry.get_job(project_id, job_id),
         time_trigger=TimeTrigger(
             time_zone=trigger.time_zone,
             cron=trigger.cron,
@@ -2075,6 +2096,73 @@ def create_api(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
         except ValueError as error:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
+
+    def _registration_view(project_id: str, job_id: str) -> RegistrationView:
+        try:
+            job = _job_view(registry.get_job(project_id, job_id))
+        except KeyError:
+            job = None
+        try:
+            scheduled = schedules.get(project_id, job_id)
+            schedule = _schedule_view(scheduled, schedules.version(project_id, job_id))
+            registration_id = schedules.registration_id(project_id, job_id)
+        except KeyError:
+            schedule, registration_id = None, None
+        return RegistrationView(
+            job=job,
+            schedule=schedule,
+            registration_id=registration_id,
+            inflight=states.inflight(project_id, job_id),
+        )
+
+    @application.get(
+        "/projects/{project_id}/jobs/{job_id}/registration",
+        response_model=RegistrationView,
+    )
+    def get_registration(job_id: str, project_id: str = Depends(authorize_project)):
+        """The job and its schedule as one view. A job or schedule that does
+        not exist is null rather than a 404, so a 404 here means only that
+        this Orchestra has no such endpoint."""
+        return _registration_view(project_id, job_id)
+
+    @application.put(
+        "/projects/{project_id}/jobs/{job_id}/registration",
+        response_model=RegistrationView,
+    )
+    def put_registration(
+        job_id: str,
+        payload: RegistrationInput,
+        project_id: str = Depends(authorize_project),
+        bound_by: str = Depends(operator_id),
+    ):
+        """Create or update a job and its schedule in one transaction.
+
+        Each is compared at the version given (absent: it must not exist
+        yet) and both are written, or neither is: a schedule refused leaves
+        the job as it was. A conflict or a refusal is a 409 and changes
+        nothing. ``registration_id`` is kept with the schedule; a caller that
+        lost the response reads it back here to learn whether its change holds.
+        """
+        if payload.job.job_id != job_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="job ID mismatch")
+        try:
+            job = _job_definition(payload.job, project_id)
+            scheduled = _scheduled_job(payload.schedule, project_id, job_id, registry,
+                                       projects, calendars, bound_by, job=job)
+            schedules.register_pair(
+                job,
+                payload.expected_job_version,
+                scheduled,
+                payload.expected_schedule_version,
+                payload.registration_id,
+            )
+        except (KeyError, ValueError) as error:
+            # No 404: a 404 from this path means the endpoint does not exist.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(error.args[0] if isinstance(error, KeyError) and error.args else error),
+            ) from error
+        return _registration_view(project_id, job_id)
 
     @application.post(
         "/projects/{project_id}/events/{event_key}",

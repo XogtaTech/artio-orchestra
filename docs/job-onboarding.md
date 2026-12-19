@@ -40,6 +40,28 @@ curl -X PUT 'http://localhost:8000/projects/finance/jobs/daily-ledger?expected_v
 
 Create the job schedule through `PUT /projects/{project_id}/jobs/{job_id}/schedule`. A schedule can use time, event, dependency, or manual triggers. Recovery remains on the job definition, so operators can change it without editing trigger or DAG logic.
 
+## Register a job and its schedule together
+
+A registrar that owns both halves (Artio Ingest's Onboard schema page is one)
+uses `PUT /projects/{project_id}/jobs/{job_id}/registration` instead of the
+two calls above. The body carries `job` (as for `POST /jobs`), `schedule` (as
+for the schedule endpoints), `expected_job_version` and
+`expected_schedule_version` (the versions read; leave one out when that half
+must not exist yet) and a `registration_id` of the caller's choosing.
+
+Both halves are compared at their versions and written in one PostgreSQL
+transaction, or neither is: a refused schedule leaves the job as it was, so
+the old schedule never dispatches the new job. The scheduler reads each
+schedule and its job from one snapshot, so it never sees half of a pair.
+Every refusal is a `409` that changes nothing.
+
+`GET` on the same path returns `job`, `schedule` (each null when absent),
+the `registration_id` the pair was last written with (null after a plain job
+or schedule write) and `inflight`, the job's dispatches with no final outcome
+yet. A caller whose `PUT` response was lost reads this back: its
+`registration_id` there means its change holds. A `404` from either method
+means the Orchestra predates the endpoint.
+
 ## Verify
 
 Use `GET /projects/{project_id}/jobs/{job_id}` to inspect the effective definition and `GET /projects/{project_id}/jobs/{job_id}/runs` to verify executions. Custom reports are managed at `/projects/{project_id}/reports` and exported as CSV or JSON.

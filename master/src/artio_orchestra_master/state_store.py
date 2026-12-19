@@ -173,6 +173,16 @@ class PostgresSchedulerStateStore:
                 (message_id, project_id, job_id, normalized),
             )
 
+    def inflight(self, project_id: str, job_id: str) -> int:
+        """How many of the job's dispatches have no final outcome yet:
+        dispatched and not started, or running."""
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT COUNT(*) AS n FROM scheduler_inflight WHERE project_id = %s AND job_id = %s",
+                (project_id, job_id),
+            ).fetchone()
+        return int(row["n"])
+
     def list_active_events(self, project_id: str) -> List[Tuple[str, str, datetime]]:
         with self._lock:
             rows = self._connection.execute(
