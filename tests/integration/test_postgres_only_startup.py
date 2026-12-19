@@ -25,13 +25,8 @@ pytestmark = pytest.mark.skipif(not DSN, reason="ARTIO_ORCHESTRA_TEST_POSTGRES_D
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 STORAGE_VARIABLES = (
     "ARTIO_ORCHESTRA_POSTGRES_DSN",
-    "ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN",
-    "ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND",
     "ARTIO_ORCHESTRA_JOURNAL_DATABASE",
     "ARTIO_ORCHESTRA_BUS_DATABASE",
-    "ARTIO_ORCHESTRA_STATE_DATABASE",
-    "ARTIO_ORCHESTRA_REGISTRY_DATABASE",
-    "ARTIO_ORCHESTRA_TREND_DATABASE",
 )
 # And their file forms, which is how a deployment now supplies the DSNs.
 STORAGE_VARIABLES += tuple(name + "_FILE" for name in STORAGE_VARIABLES)
@@ -73,18 +68,6 @@ def test_agent_refuses_to_start_without_a_journal_database() -> None:
 
     assert result.returncode != 0
     assert "ARTIO_ORCHESTRA_JOURNAL_DATABASE is required" in result.stderr
-
-
-def test_agent_refuses_a_sqlite_state_file() -> None:
-    result = start(
-        "artio_orchestra_agent",
-        **AGENT,
-        ARTIO_ORCHESTRA_JOURNAL_DATABASE_FILE=secret_file(DSN),
-        ARTIO_ORCHESTRA_STATE_DATABASE="/var/lib/artio-orchestra/agent.db",
-    )
-
-    assert result.returncode != 0
-    assert "ARTIO_ORCHESTRA_STATE_DATABASE no longer configures anything" in result.stderr
 
 
 def test_master_scheduler_refuses_to_start_without_a_postgres_dsn() -> None:

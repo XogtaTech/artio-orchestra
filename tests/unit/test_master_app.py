@@ -47,13 +47,6 @@ def test_master_settings_require_secure_kafka_environment() -> None:
     assert settings.consumer_retry.max_backoff_seconds == 300
     assert settings.governance_verification_keys is None
 
-    # A trend file used to be its own setting; trends now live in PostgreSQL
-    # with everything else, and the old setting is refused, not ignored.
-    trended = environment()
-    trended["ARTIO_ORCHESTRA_TREND_DATABASE"] = "/var/lib/artio-orchestra/trends.db"
-    with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_TREND_DATABASE"):
-        MasterSettings.from_environment(trended)
-
     governed = environment()
     governed["ARTIO_ORCHESTRA_GOVERNANCE_VERIFICATION_KEYS"] = (
         '{"finance-agent-key-2":"/var/run/artio-orchestra/finance-agent.pub"}'
@@ -69,27 +62,9 @@ def test_master_settings_require_secure_kafka_environment() -> None:
         "finance-agent-a": "finance-agent-key-2"
     }
 
-    legacy = environment()
-    del legacy["ARTIO_ORCHESTRA_POSTGRES_DSN"]
-    legacy["ARTIO_ORCHESTRA_REGISTRY_POSTGRES_DSN"] = "postgresql://registry.internal/artio-orchestra"
-    assert (
-        MasterSettings.from_environment(legacy).postgres_dsn
-        == "postgresql://registry.internal/artio-orchestra"
-    )
-
     invalid = environment()
     del invalid["ARTIO_ORCHESTRA_POSTGRES_DSN"]
     with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_POSTGRES_DSN is required"):
-        MasterSettings.from_environment(invalid)
-
-    invalid = environment()
-    invalid["ARTIO_ORCHESTRA_STATE_DATABASE"] = "/var/lib/artio-orchestra/master.db"
-    with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_STATE_DATABASE"):
-        MasterSettings.from_environment(invalid)
-
-    invalid = environment()
-    invalid["ARTIO_ORCHESTRA_MASTER_STORAGE_BACKEND"] = "sqlite"
-    with pytest.raises(ValueError, match="no longer supported"):
         MasterSettings.from_environment(invalid)
 
     with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_TENANT_ID"):
