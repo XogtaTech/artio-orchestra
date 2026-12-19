@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.2.2
+
+### Added
+
+- Charts: `postgresTls.caSecretName` (and `caSecretKey`, default `ca.crt`)
+  in the master and agent charts mounts a PostgreSQL CA read-only at
+  `/var/run/artio-orchestra/postgres-ca/ca.crt` in every container that holds
+  a DSN, so the DSN can use `sslmode=verify-full`. Unset, the charts render as
+  before.
+
+### Changed
+
+- cryptography 51.0.1 (the supported range is now `>=50,<52`) and, for
+  development, pytest 9.2.0, for published advisories.
+- Console toolchain: vite 6.4.6, vitest 4.1.12.
+
 ## v1.2.1
 
 ### Fixed
