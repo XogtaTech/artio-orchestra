@@ -340,6 +340,9 @@ def test_postgres_transport_selects_database_bus_and_skips_kafka(monkeypatch) ->
         def execute(self, statement, parameters=None):
             pass
 
+        def fetchone(self):
+            return None
+
     class FakeConnection:
         closed = False
 

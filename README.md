@@ -188,6 +188,11 @@ Production Kafka clients require `SASL_SSL`, SCRAM credentials and a trusted
 CA; broker credentials and private keys are never read from repository
 configuration. The PostgreSQL chart is for smoke tests and development; a
 production Master points at an external PostgreSQL server.
+On the PostgreSQL transport the Agents need not share the Master's login: the
+Master's role owns the bus database and creates every table in it, and an
+Agent's role holds only the rows in
+[deploy/postgres/bus-agent-grants.sql](deploy/postgres/bus-agent-grants.sql)
+(claim work, keep its journal, report outcomes; no DDL, no other table).
 
 ```bash
 helm lint deploy/helm/kafka -f deploy/helm/kafka/values.example.yaml

@@ -11,15 +11,10 @@ from typing import Optional
 import psycopg
 
 from artio_orchestra_agent.drivers import DriverResult
+from artio_orchestra_kafka.postgres_schema import AGENT_MANAGED_RESULTS_SCHEMA, ensure_relations
 from artio_orchestra_agent.managed_results import decode_result, encode_result
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS agent_managed_results (
-    handle TEXT PRIMARY KEY,
-    result TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL
-)
-"""
+_RELATIONS = ("agent_managed_results",)
 
 
 class PostgresManagedResultStore:
@@ -55,7 +50,7 @@ class PostgresManagedResultStore:
     def _ensure_schema(self) -> None:
         connection = self._connection_or_reconnect()
         with connection.cursor() as cursor:
-            cursor.execute(_SCHEMA)
+            ensure_relations(cursor, _RELATIONS, (AGENT_MANAGED_RESULTS_SCHEMA,))
 
     def put(self, handle: str, result: DriverResult) -> None:
         if not handle.strip():

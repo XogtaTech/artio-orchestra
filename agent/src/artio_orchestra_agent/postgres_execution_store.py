@@ -12,6 +12,7 @@ import psycopg
 
 from artio_orchestra_core import RuntimeType, attempt_id as derive_attempt_id
 from artio_orchestra_agent.execution_store import ExecutionRecord
+from artio_orchestra_kafka.postgres_schema import AGENT_EXECUTIONS_SCHEMA, ensure_relations
 
 
 class PostgresExecutionStore:
@@ -52,30 +53,7 @@ class PostgresExecutionStore:
     def _ensure_schema(self) -> None:
         connection = self._connection_or_reconnect()
         with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                CREATE TABLE IF NOT EXISTS agent_executions (
-                    message_id TEXT PRIMARY KEY,
-                    run_id TEXT NOT NULL,
-                    runtime_type TEXT NOT NULL,
-                    started_at TIMESTAMPTZ NOT NULL,
-                    status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'COMPLETED')),
-                    remote_handle TEXT,
-                    completed_at TIMESTAMPTZ,
-                    selected_pool TEXT,
-                    resume_pool TEXT,
-                    checkpoint_ref TEXT,
-                    preemption_count INTEGER NOT NULL DEFAULT 0 CHECK (preemption_count >= 0),
-                    preemption_reason TEXT,
-                    schedule_instance_id TEXT,
-                    attempt_id TEXT,
-                    attempt_number INTEGER NOT NULL DEFAULT 0,
-                    parent_attempt_id TEXT,
-                    owner TEXT NOT NULL DEFAULT '',
-                    lease_expires_at TIMESTAMPTZ
-                )
-                """
-            )
+            ensure_relations(cursor, ("agent_executions",), (AGENT_EXECUTIONS_SCHEMA,))
 
     def start(
         self,
