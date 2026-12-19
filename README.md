@@ -34,14 +34,40 @@ reach 3,015 a second; those figures are the scheduler alone
 ## Supported platforms
 
 Orchestra itself runs on Kubernetes against PostgreSQL 17 or 18 (the Helm
-charts under `deploy/`), Python 3.11 or later; Java jobs need JDK 17 or later (its Java runner image
-ships 21). Nothing Cloudera has deprecated or removed is supported: not Spark 2,
-not RHEL 7.9, not PostgreSQL below 14. It is not installed on a
-Cloudera CDP cluster and makes no call into one: the jobs it dispatches are
-Artio Ingest and Artio ETL runs, and what those read from and write to a CDP
-7.1.9 cluster (the platform's on-premises floor: Hive Metastore 3.1.3000,
-Iceberg 1.3.0, Spark 3.3.2, Kafka 3.4.1, Impala 4.0) is stated, and proved in
-CI, in their own READMEs.
+charts under `deploy/`), Python 3.11 or later; Java jobs need JDK 17 or later
+(its Java runner image ships 21). It is not installed on a Cloudera cluster
+and makes no call into one: the jobs it dispatches are Artio Ingest and Artio
+ETL runs, and what those read from and write to a cluster is stated, and
+proved in CI, in their own READMEs.
+
+The platform's on-premises floor is **Cloudera Base on premises 7.3.1 SP3**
+(build 7.3.1.500 or later), tested up to **7.3.5.0**, the newest release:
+
+| Component | 7.3.1 SP3 (7.3.1.500+) | 7.3.5.0 |
+|---|---|---|
+| Hadoop | 3.1.1 | 3.4.2 |
+| Hive | 3.1.3000 | 3.1.3000 |
+| Spark 3 | 3.5.4 | 3.5.8 |
+| Impala | 4.4.0 | 4.5.0 |
+| Iceberg | 1.5.2 | 1.10.1 |
+| Parquet | 1.12.3 | 1.16.0 |
+| ORC | 1.8.3 | 2.0.3 |
+| Kafka | 3.4.1 | 3.9.2 |
+| ZooKeeper | 3.8.1 | 3.8.5 |
+
+A job that runs on the cluster runs on **JDK 17** and **Python 3.11** only,
+as 7.3.1 SP3 does.
+
+**Not supported: CDP 7.1.9 (every service pack) and 7.3.1 before SP3.** CDP
+7.1.9 ships Impala 4.0, which refuses a Parquet file whose footer records
+format version 2, and both ship Spark 3.4 or older. Upgrade the cluster to
+**7.3.1 SP3 (7.3.1.500)** or later. Nothing Cloudera has deprecated is
+supported either: not Spark 2, not RHEL 7.9, not PostgreSQL below 14.
+
+Known limit, for a job that writes timestamps: Hive 3.1's plain-Parquet
+reader cannot read them (HIVE-21215, fixed only in Hive 4, which no Cloudera
+release ships), so read them in Hive through the Iceberg table; Spark and
+Impala read them either way.
 
 ## What it does not do
 

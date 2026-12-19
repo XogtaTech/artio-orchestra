@@ -17,8 +17,11 @@ earlier releases is gone:
 
 ### Added
 
-- README "Supported platforms": where Orchestra runs, and where the CDP 7.1.9
-  floor of the jobs it dispatches is stated.
+- README "Supported platforms": where Orchestra runs, and the platform's
+  on-premises floor, Cloudera Base on premises 7.3.1 SP3 (7.3.1.500 or later),
+  tested up to 7.3.5.0, with its component table. CDP 7.1.9 and 7.3.1 before
+  SP3 are not supported (Impala 4.0, Spark 3.4 or older); the path is an
+  upgrade to 7.3.1 SP3.
 
 ## v1.3.0
 
