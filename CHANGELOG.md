@@ -13,12 +13,24 @@
   id and the job's in-flight dispatch count, so a caller whose response was
   lost can tell whether its change holds. See
   [job onboarding](docs/job-onboarding.md#register-a-job-and-its-schedule-together).
+- `deploy/postgres/bus-agent-grants.sql`: the privileges an Agent's role
+  needs in the bus database on the PostgreSQL transport, and nothing more.
+  An Agent on that role claims work, keeps its journal and reports outcomes,
+  and is refused DDL, role changes and the Master's tables
+  (`tests/integration/test_postgres_bus_least_privilege.py`).
 
 ### Changed
 
 - The scheduler reads each schedule and its job from one repeatable-read
   snapshot, for its pass and for run requests, so a job and schedule changed
   together are never seen half old and half new.
+- The Master creates the Agents' journal tables (`agent_executions`,
+  `agent_managed_results`, `agent_consumer_retries`) in the bus database
+  beside the bus's own, so its role can own the whole schema.
+- The bus and the Agent's stores issue DDL only when one of their tables is
+  missing. PostgreSQL refuses `CREATE ... IF NOT EXISTS` to a role without
+  CREATE on the schema even when the table exists, so an Agent on a
+  least-privilege role previously failed at start.
 
 ## v1.2.2
 

@@ -1,0 +1,90 @@
+"""The bus database's tables, and creating them only where they are missing.
+
+The bus database is shared by the Master and every Agent. A deployment can
+give them different PostgreSQL roles: the Master's owns the schema and runs
+the DDL, and an Agent's holds only the rows it reads and writes, with no
+CREATE on the schema and no table of its own. PostgreSQL refuses
+``CREATE TABLE IF NOT EXISTS`` and ``CREATE INDEX IF NOT EXISTS`` from such a
+role even when the object already exists, so every store asks first and
+issues DDL only for a database that lacks one of its relations.
+
+The Agent's journal tables are defined here, beside the bus's, so the Master
+can create them in the bus database before an Agent without DDL rights
+connects (``PostgresBus(..., agent_journal=True)``).
+"""
+
+from typing import Iterable, Sequence
+
+AGENT_EXECUTIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_executions (
+    message_id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    runtime_type TEXT NOT NULL,
+    started_at TIMESTAMPTZ NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'COMPLETED')),
+    remote_handle TEXT,
+    completed_at TIMESTAMPTZ,
+    selected_pool TEXT,
+    resume_pool TEXT,
+    checkpoint_ref TEXT,
+    preemption_count INTEGER NOT NULL DEFAULT 0 CHECK (preemption_count >= 0),
+    preemption_reason TEXT,
+    schedule_instance_id TEXT,
+    attempt_id TEXT,
+    attempt_number INTEGER NOT NULL DEFAULT 0,
+    parent_attempt_id TEXT,
+    owner TEXT NOT NULL DEFAULT '',
+    lease_expires_at TIMESTAMPTZ
+)
+"""
+
+AGENT_MANAGED_RESULTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_managed_results (
+    handle TEXT PRIMARY KEY,
+    result TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL
+)
+"""
+
+AGENT_CONSUMER_RETRIES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_consumer_retries (
+    consumer_group TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    partition_id INTEGER NOT NULL,
+    offset_id BIGINT NOT NULL,
+    status TEXT NOT NULL CHECK (
+        status IN ('RETRYING', 'COMPLETED', 'EXHAUSTED')
+    ),
+    attempt_count INTEGER NOT NULL CHECK (attempt_count >= 0),
+    available_at TIMESTAMPTZ,
+    last_error_type TEXT,
+    last_error TEXT,
+    updated_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (consumer_group, topic, partition_id, offset_id)
+)
+"""
+
+# (relation, statement) for every table of the Agent's journal.
+AGENT_JOURNAL = (
+    ("agent_executions", AGENT_EXECUTIONS_SCHEMA),
+    ("agent_managed_results", AGENT_MANAGED_RESULTS_SCHEMA),
+    ("agent_consumer_retries", AGENT_CONSUMER_RETRIES_SCHEMA),
+)
+
+
+def relations_present(cursor, relations: Sequence[str]) -> bool:
+    """True when every named relation (table or index) is visible."""
+    cursor.execute(
+        "SELECT count(*) FROM unnest(%s::text[]) AS r(name) WHERE to_regclass(r.name) IS NOT NULL",
+        (list(relations),),
+    )
+    row = cursor.fetchone()
+    return row is not None and int(row[0]) == len(relations)
+
+
+def ensure_relations(cursor, relations: Sequence[str], statements: Iterable[str]) -> None:
+    """Run the idempotent DDL only when one of its relations is missing."""
+    if relations_present(cursor, relations):
+        return
+    for statement in statements:
+        cursor.execute(statement)

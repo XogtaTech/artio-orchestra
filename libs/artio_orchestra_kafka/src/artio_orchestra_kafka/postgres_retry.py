@@ -12,25 +12,10 @@ from typing import Optional
 import psycopg
 
 from artio_orchestra_kafka.bus import BusRecord
+from artio_orchestra_kafka.postgres_schema import AGENT_CONSUMER_RETRIES_SCHEMA, ensure_relations
 from artio_orchestra_kafka.retry import ConsumerRetryRecord
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS agent_consumer_retries (
-    consumer_group TEXT NOT NULL,
-    topic TEXT NOT NULL,
-    partition_id INTEGER NOT NULL,
-    offset_id BIGINT NOT NULL,
-    status TEXT NOT NULL CHECK (
-        status IN ('RETRYING', 'COMPLETED', 'EXHAUSTED')
-    ),
-    attempt_count INTEGER NOT NULL CHECK (attempt_count >= 0),
-    available_at TIMESTAMPTZ,
-    last_error_type TEXT,
-    last_error TEXT,
-    updated_at TIMESTAMPTZ NOT NULL,
-    PRIMARY KEY (consumer_group, topic, partition_id, offset_id)
-)
-"""
+_RELATIONS = ("agent_consumer_retries",)
 
 
 class PostgresConsumerRetryStore:
@@ -59,7 +44,7 @@ class PostgresConsumerRetryStore:
     def _ensure_schema(self) -> None:
         connection = self._connection_or_reconnect()
         with connection.cursor() as cursor:
-            cursor.execute(_SCHEMA)
+            ensure_relations(cursor, _RELATIONS, (AGENT_CONSUMER_RETRIES_SCHEMA,))
 
     def get(self, record: BusRecord, consumer_group: str) -> Optional[ConsumerRetryRecord]:
         with self._lock:

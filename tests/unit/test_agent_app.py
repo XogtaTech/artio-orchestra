@@ -183,6 +183,9 @@ def test_agent_postgres_transport_selects_database_bus(monkeypatch) -> None:
         def execute(self, statement, parameters=None):
             pass
 
+        def fetchone(self):
+            return None
+
     class FakeConnection:
         closed = False
 

@@ -14,6 +14,7 @@ import uuid
 from typing import Optional
 
 from artio_orchestra_kafka.bus import BusRecord
+from artio_orchestra_kafka.postgres_schema import AGENT_JOURNAL, ensure_relations
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS artio_orchestra_bus_messages (
@@ -52,6 +53,14 @@ CREATE TABLE IF NOT EXISTS artio_orchestra_bus_leases (
 """
 
 
+_RELATIONS = (
+    "artio_orchestra_bus_messages",
+    "idx_artio_orchestra_bus_messages_topic_offset",
+    "artio_orchestra_bus_offsets",
+    "artio_orchestra_bus_leases",
+)
+
+
 class PostgresBus:
     """Durable database transport behind the Kafka-shaped bus protocol."""
 
@@ -63,6 +72,7 @@ class PostgresBus:
         sleeper: Optional[callable] = None,
         lease_seconds: int = 300,
         owner: Optional[str] = None,
+        agent_journal: bool = False,
     ) -> None:
         if idle_pause_seconds < 0:
             raise ValueError("idle pause must not be negative")
@@ -76,6 +86,9 @@ class PostgresBus:
         # One owner token per bus instance: concurrent replicas in the same
         # consumer group claim records exclusively instead of double-polling.
         self._owner = owner or "bus-{}".format(uuid.uuid4())
+        # The Master, whose role owns the bus database, also creates the
+        # Agents' journal tables there, so an Agent's role needs no DDL.
+        self._agent_journal = agent_journal
         if connect is not None:
             # Test seam: a psycopg-compatible connection factory.
             self._connect = connect
@@ -100,10 +113,10 @@ class PostgresBus:
         with self._lock:
             connection = self._connection_or_reconnect()
             with connection.cursor() as cursor:
-                cursor.execute(_SCHEMA)
-                cursor.execute(_INDEX)
-                cursor.execute(_OFFSETS)
-                cursor.execute(_LEASES)
+                ensure_relations(cursor, _RELATIONS, (_SCHEMA, _INDEX, _OFFSETS, _LEASES))
+                if self._agent_journal:
+                    for relation, statement in AGENT_JOURNAL:
+                        ensure_relations(cursor, (relation,), (statement,))
 
     def publish(self, topic: str, key: str, value: bytes) -> BusRecord:
         if not topic or not key or not isinstance(value, bytes):

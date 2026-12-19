@@ -175,6 +175,9 @@ def _bus_for(settings: MasterSettings):
         return PostgresBus(
             settings.bus_database,
             lease_seconds=int(os.environ.get("ARTIO_ORCHESTRA_BUS_LEASE_SECONDS", "300")),
+            # The Master's role owns the bus database: it creates the
+            # Agents' journal tables too, so an Agent's role needs only rows.
+            agent_journal=True,
         )
     return KafkaBus.from_config(settings.kafka)
 
