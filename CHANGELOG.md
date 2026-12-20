@@ -43,6 +43,38 @@ and probes were already exec-form Python, so nothing in the charts changes.
   to read job logs with the image's Python.
 - Pods now set `runAsUser`/`runAsGroup` 10001 (the image's user) explicitly.
 
+### Changed: hardened Python and SQL runner images
+
+The `runtime_images/python_runner` and `runtime_images/sql_runner` images no
+longer carry pip, setuptools or wheel, and every base is pinned by digest.
+Both now run Python 3.13 from Debian 13, the interpreter the Master and Agent
+images ship (they were on `python:3.12-slim-bookworm`).
+
+- **SQL runner:** distroless `python3-debian13:nonroot`, like the Master and
+  Agent. A multi-stage build installs `psycopg[binary]` into a virtual
+  environment and removes the installer before the runtime stage. The runner
+  is one Python program, so the shell shim is gone: the entrypoint is the
+  interpreter and `sql_runner.py` as argv. The image has no shell.
+- **Python runner:** keeps `/bin/sh`, because its entrypoint is a shell
+  script and `SHELL` and `CONTAINER` jobs (`["sh", "-c", ...]`) run in it. It
+  is `debian:13-slim` with Debian's `python3`, which has no pip, setuptools,
+  wheel or ensurepip. curl is gone: HTTP(S) artifacts are fetched with
+  Python's `urllib` (`python -I`), and a failed download still stops the run
+  before the job starts.
+- A job that needs third-party Python packages brings its own image
+  (`runtime_type: container`); the runners never installed packages for a job.
+- Trivy, per image: SQL runner 389 advisories (6 fixable, 2 critical) before,
+  261 with **0 fixable** and 0 critical after; Python runner 482 (6 fixable,
+  2 critical) before, 323 with **0 fixable** and 0 critical after.
+- The SQL runner image builds again from the repository root:
+  `runtime_images/sql_runner/Dockerfile.dockerignore` sets its build context,
+  which the repository's `.dockerignore` had narrowed to the Master and Agent
+  inputs.
+- CI builds both runner images and runs a real job in each: a query against
+  PostgreSQL in the SQL runner, and a downloaded script and a shell command in
+  the Python runner. It also checks that neither has an installer, that both
+  run as 10001 and that the SQL runner has no shell.
+
 ### Removed: the `governance` extra
 
 The optional `governance` extra named `xogtatech-governance-bindings==1.1.0`,
