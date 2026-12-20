@@ -4,6 +4,8 @@ metadata:
   name: {{ include "artio-orchestra-postgres.fullname" . }}
   labels:
     {{- include "artio-orchestra-postgres.labels" . | nindent 4 }}
+  annotations:
+    {{- include "artio-orchestra-postgres.checkovNamespace" . | nindent 4 }}
 spec:
   type: ClusterIP
   clusterIP: None
@@ -20,6 +22,8 @@ metadata:
   name: {{ include "artio-orchestra-postgres.fullname" . }}-rw
   labels:
     {{- include "artio-orchestra-postgres.labels" . | nindent 4 }}
+  annotations:
+    {{- include "artio-orchestra-postgres.checkovNamespace" . | nindent 4 }}
 spec:
   type: ClusterIP
   selector:

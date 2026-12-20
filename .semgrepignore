@@ -1,0 +1,1 @@
+# Present on purpose and without patterns: when no .semgrepignore exists, Semgrep's built-in defaults skip test files.

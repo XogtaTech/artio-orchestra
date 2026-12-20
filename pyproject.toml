@@ -40,3 +40,8 @@ pythonpath = ["."]
 # Correctness only: syntax errors, pyflakes, bugbear, PostgreSQL error classes.
 # Style rules are deliberately not enforced.
 select = ["E9", "F", "B", "PLE"]
+
+# B101 (assert) is skipped only in tests/, where pytest's assert is the test
+# mechanism. Every other check, and B101 everywhere else, still runs.
+[tool.bandit.assert_used]
+skips = ["*/tests/*"]

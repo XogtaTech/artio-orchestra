@@ -14,6 +14,17 @@ by default and requires `postgres.tls.existingSecret` containing `tls.crt`,
 `tls.key`, and `ca.crt`. External Secrets Operator can materialize both secrets
 without putting credentials in Helm values.
 
+## Pod security
+
+Every container runs as uid/gid 10070 (`postgres.podSecurityContext`) with the
+`RuntimeDefault` seccomp profile, a read-only root filesystem, all capabilities
+dropped and no privilege escalation; the server writes its socket and lock file
+to an emptyDir at `/var/run/postgresql`, and temporary files to an emptyDir at
+`/tmp`. The password is mounted as a file, never set as an environment
+variable, and no pod mounts a service account token. Images are pulled by the
+digest in `postgres.image.digest` (and the backup and restore-test
+equivalents); bump the tag and the digest together.
+
 ## Backups and restore verification
 
 The enabled backup CronJob writes PostgreSQL custom-format dumps to a dedicated

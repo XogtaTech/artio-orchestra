@@ -4,6 +4,8 @@ metadata:
   name: {{ include "artio-orchestra-postgres.fullname" . }}
   labels:
     {{- include "artio-orchestra-postgres.labels" . | nindent 4 }}
+  annotations:
+    {{- include "artio-orchestra-postgres.checkovNamespace" . | nindent 4 }}
 spec:
   serviceName: {{ include "artio-orchestra-postgres.fullname" . }}
   replicas: 1
@@ -15,11 +17,13 @@ spec:
       labels:
         {{- include "artio-orchestra-postgres.selectorLabels" . | nindent 8 }}
     spec:
+      # PostgreSQL never calls the Kubernetes API.
+      automountServiceAccountToken: false
       securityContext:
         {{- toYaml .Values.postgres.podSecurityContext | nindent 8 }}
       containers:
         - name: postgres
-          image: "{{ .Values.postgres.image.repository }}:{{ .Values.postgres.image.tag }}"
+          image: {{ include "artio-orchestra-postgres.image" .Values.postgres.image | quote }}
           imagePullPolicy: {{ .Values.postgres.image.pullPolicy }}
           args:
             - postgres
@@ -43,11 +47,9 @@ spec:
               value: {{ .Values.postgres.database | quote }}
             - name: POSTGRES_USER
               value: {{ .Values.postgres.username | quote }}
-            - name: POSTGRES_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "artio-orchestra-postgres.authSecret" . }}
-                  key: {{ .Values.postgres.auth.passwordKey }}
+            # The image entrypoint reads the password from this file.
+            - name: POSTGRES_PASSWORD_FILE
+              value: /etc/postgres-auth/password
           ports:
             - name: postgres
               containerPort: {{ .Values.postgres.service.port }}
@@ -68,18 +70,33 @@ spec:
           resources:
             {{- toYaml .Values.postgres.resources | nindent 12 }}
           securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
+            {{- include "artio-orchestra-postgres.containerSecurityContext" . | nindent 12 }}
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
+            - name: postgres-auth
+              mountPath: /etc/postgres-auth
+              readOnly: true
+            # The root filesystem is read-only: the server writes its socket
+            # and lock file here, and the entrypoint's nss_wrapper files and
+            # temporary files go to /tmp.
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
             {{- if .Values.postgres.tls.enabled }}
             - name: postgres-tls
               mountPath: /etc/postgres-tls
               readOnly: true
             {{- end }}
       volumes:
+        {{- include "artio-orchestra-postgres.authVolume" . | nindent 8 }}
+        - name: run
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
         {{- if .Values.postgres.storage.existingClaim }}
         - name: data
           persistentVolumeClaim:
@@ -93,6 +110,9 @@ spec:
         - name: postgres-tls
           secret:
             secretName: {{ include "artio-orchestra-postgres.tlsSecret" . }}
+            # root:fsGroup 0440. PostgreSQL refuses a root-owned private key
+            # with any world access, so the default 0644 would not start.
+            defaultMode: 0440
             items:
               - key: {{ .Values.postgres.tls.certKey }}
                 path: {{ .Values.postgres.tls.certKey }}

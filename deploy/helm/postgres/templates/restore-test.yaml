@@ -5,6 +5,8 @@ metadata:
   name: {{ include "artio-orchestra-postgres.fullname" . }}-restore-test
   labels:
     {{- include "artio-orchestra-postgres.labels" . | nindent 4 }}
+  annotations:
+    {{- include "artio-orchestra-postgres.checkovNamespace" . | nindent 4 }}
 spec:
   schedule: {{ .Values.postgres.restoreTest.schedule | quote }}
   concurrencyPolicy: Forbid
@@ -17,20 +19,21 @@ spec:
             app.kubernetes.io/component: restore-test
         spec:
           restartPolicy: OnFailure
+          # pg_dump and pg_restore never call the Kubernetes API.
+          automountServiceAccountToken: false
           securityContext:
-            runAsNonRoot: true
-            runAsUser: 999
-            runAsGroup: 999
+            {{- toYaml .Values.postgres.podSecurityContext | nindent 12 }}
           containers:
             - name: restore-test
-              image: "{{ .Values.postgres.restoreTest.image.repository }}:{{ .Values.postgres.restoreTest.image.tag }}"
+              image: {{ include "artio-orchestra-postgres.image" .Values.postgres.restoreTest.image | quote }}
               imagePullPolicy: {{ .Values.postgres.restoreTest.image.pullPolicy }}
               command: ["sh", "-ec"]
               args:
                 - |
                   latest="$(find /backup -type f -name '*.dump' -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2-)"
                   test -n "${latest}"
-                  export PGPASSWORD="${POSTGRES_PASSWORD}"
+                  PGPASSWORD="$(cat /etc/postgres-auth/password)"
+                  export PGPASSWORD
                   export PGSSLMODE="{{ ternary "require" "disable" .Values.postgres.tls.enabled }}"
                   {{- if .Values.postgres.tls.enabled }}
                   export PGSSLROOTCERT="/etc/postgres-tls/{{ .Values.postgres.tls.caKey }}"
@@ -45,20 +48,23 @@ spec:
                   value: {{ .Values.postgres.database | quote }}
                 - name: POSTGRES_USER
                   value: {{ .Values.postgres.username | quote }}
-                - name: POSTGRES_PASSWORD
-                  valueFrom:
-                    secretKeyRef:
-                      name: {{ include "artio-orchestra-postgres.authSecret" . }}
-                      key: {{ .Values.postgres.auth.passwordKey }}
+              resources:
+                {{- toYaml .Values.postgres.restoreTest.resources | nindent 16 }}
+              securityContext:
+                {{- include "artio-orchestra-postgres.containerSecurityContext" . | nindent 16 }}
               volumeMounts:
                 - name: backups
                   mountPath: /backup
+                - name: postgres-auth
+                  mountPath: /etc/postgres-auth
+                  readOnly: true
                 {{- if .Values.postgres.tls.enabled }}
                 - name: postgres-tls
                   mountPath: /etc/postgres-tls
                   readOnly: true
                 {{- end }}
           volumes:
+            {{- include "artio-orchestra-postgres.authVolume" . | nindent 12 }}
             - name: backups
               persistentVolumeClaim:
                 claimName: {{ required "postgres.restoreTest.existingBackupClaim is required when restoreTest is enabled" .Values.postgres.restoreTest.existingBackupClaim }}
