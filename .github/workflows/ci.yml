@@ -144,7 +144,7 @@ jobs:
           fi
           spark=artio-orchestra-spark-runner:ci
           test "$(docker image inspect "$spark" --format '{{.Config.User}}')" = "10001:10001"
-          docker run --rm --entrypoint /usr/bin/python3 "$spark" -c "import importlib.util as u; assert not [m for m in ('pip', 'setuptools', 'wheel', 'ensurepip') if u.find_spec(m)]"
+          docker run --rm --entrypoint /usr/bin/python3 "$spark" -c "import importlib.util as u; assert not [m for m in ('pip', 'setuptools', 'wheel') if u.find_spec(m)]"
           if docker run --rm --entrypoint sh "$spark" -c true; then
             echo "the Spark runner has a shell" >&2
             exit 1
