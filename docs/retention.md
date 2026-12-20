@@ -51,15 +51,60 @@ Archives must be encrypted at rest, access-controlled to operators, timestamped 
 
 ## WORM Evidence Export
 
-`EvidenceWormExporter` takes a deterministic snapshot of all governance records for one project, writes canonical NDJSON to a content-addressed URI, and records its checkpoint only after the sink accepts the object. An unchanged snapshot is not written twice; newly appended evidence creates a new immutable object.
+Governance records (artifacts, evidence events and OpenLineage events) are exported to write-once storage as an append-only chain of segments per project. `EvidenceSegmentExporter` does the work; `artio-orchestra evidence-archive` runs it.
 
-Deployment provides a sink with this contract:
+**Archive order and cursor.** Every governance row carries an archive key: the id of the transaction that inserted it (`archive_xid`, a `xid8`) and a number from one sequence shared by the three tables (`archive_seq`). The exporter reads rows in key order, a page at a time, and reads only rows of transactions that have finished: the PostgreSQL snapshot horizon (`pg_snapshot_xmin`) bounds every page. A row can therefore never appear behind the cursor, even when the transaction that inserted it committed after later ones. A transaction left open holds back the export of rows committed after it started until it ends; the backlog metric shows this.
 
-```python
-sink.put_if_absent(uri, payload, sha256=digest, object_lock=True)
+**Segments.** Each page becomes one segment object: a header line, then one canonical NDJSON line per record, each carrying its kind, archive key and record. The header names the project, the segment's sequence number, its key range (`after` exclusive, `last` inclusive) and the SHA-256 of the previous segment, so the objects form a hash chain:
+
+```text
+<prefix>/<project>/segments/<sequence, 20 digits>-sha256-<digest>.ndjson
 ```
 
-The adapter must reject overwrite, verify the supplied SHA-256 digest, enable provider object lock or equivalent WORM retention, encrypt in transit and at rest, and apply the project's regulatory retention period. A normal object-store upload without enforced retention does not satisfy this contract.
+The page size (default 1000 records) bounds what an export holds in memory, whatever the length of the history; a test measures this across tenfold growth.
+
+**Index and resumption.** `evidence_archive_segments` is the index, and its last written segment is the durable cursor. A segment is recorded as `pending` with its key range fixed before its object is written, and is marked `written` only after the sink accepts it. An export that stops in between finishes that same segment on its next run: the range is fixed and governance records are append-only, so it is rebuilt to the same bytes and the same URI. A written segment is never written again, and a project's segments meet exactly: each starts where its predecessor ended. One export per project runs at a time (a PostgreSQL advisory lock).
+
+**Nothing new.** Before reading a page, the exporter probes the three tables' archive-key indexes for a settled row after the cursor. An unchanged project costs one index probe per table, not a read of its history.
+
+**Sinks.** The archive prefix selects the sink:
+
+| Prefix | Sink | Write-once guarantee |
+|---|---|---|
+| `file:///directory` | `FilesystemWormSink` | Creates each file exclusively, `fsync`s it and makes it read-only before linking it into place; an existing file is never replaced. Use a WORM-capable volume (for example one that commits a file to WORM when it is made read-only). |
+| `s3://bucket/prefix` | `S3ObjectLockSink` | `PutObject` with `If-None-Match: *`, a SHA-256 checksum S3 verifies, and Object Lock in compliance mode for the retention period you set. The bucket must have Object Lock enabled. |
+
+Both verify the payload's SHA-256 before writing and accept a repeat of an identical object, which is how an interrupted segment is finished. Any other sink must keep the same contract, `put_if_absent(uri, payload, sha256=digest, object_lock=True)` and `get(uri)`: reject a different object at an existing URI, verify the digest, enforce retention, and encrypt in transit and at rest. A normal object-store upload without enforced retention does not satisfy it.
+
+### Running it
+
+The Master chart runs the archive as two CronJobs, off by default:
+
+```yaml
+master:
+  evidenceArchive:
+    enabled: true
+    uri: s3://evidence-bucket/orchestra    # or file:///var/lib/artio-orchestra/evidence-archive/...
+    s3RetentionDays: 2555                  # required for s3://; your regulatory period
+    existingClaim: ""                      # required for file://: the WORM volume's claim
+    pageSize: 1000
+    exportSchedule: "*/15 * * * *"
+    verifySchedule: "30 3 * * *"
+```
+
+The jobs use the Master image, the Master's DSN secret and its service account (give that account write access to the bucket through workload identity). The same commands run by hand:
+
+```sh
+artio-orchestra evidence-archive export --archive-uri "$ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_URI" [--project-id ID]... [--max-segments N]
+artio-orchestra evidence-archive verify --archive-uri "$ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_URI" [--project-id ID]...
+artio-orchestra evidence-archive reconstruct --archive-uri "$ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_URI" --project-id ID --output records.ndjson
+```
+
+They read the DSN like every other command (`ARTIO_ORCHESTRA_POSTGRES_DSN_FILE`, see `--postgres-dsn-env`), and `ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_URI`, `ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_PAGE_SIZE` and `ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_S3_RETENTION_DAYS` supply the defaults. `export` without `--project-id` covers every project with governance records and exits non-zero if any project failed; the others are still exported.
+
+### Restore verification
+
+`verify` restores each project from the index and its segments, one segment at a time, and checks every segment's digest, its place in the hash chain, that its key range meets its predecessor's, and that its records equal the database rows in that range. It exits non-zero on any mismatch or missing object. `reconstruct` writes a project's archived records, in archive order, as NDJSON. If the database itself is lost, the segment objects are self-describing: list the project's `segments/` prefix in name order and follow the header chain from the first segment (`previous_sha256` of 64 zeros).
 
 The archive is a cold evidence tier, not an operational backup. Database backup and WORM export must both run: the former restores service, while the latter preserves independently durable evidence.
 
@@ -77,3 +122,13 @@ A restore drill must verify scheduler run lookup, pending dispatch and notificat
 ## Metrics
 
 Master retention loops persist counters in the shared PostgreSQL database and expose them from `GET /metrics` in Prometheus text format. The metrics include total cleanup runs, total rows purged, per-domain purge totals, the last cleanup timestamp, and cleanup failures.
+
+The evidence archive publishes per-project series in the same place:
+
+| Metric | Meaning |
+|---|---|
+| `artio_orchestra_evidence_archive_last_success_timestamp_seconds{project}` | When the last export of the project succeeded. Alert when it is older than a few export intervals. |
+| `artio_orchestra_evidence_archive_backlog_records{project}` | Records not yet archived after that export. A steadily growing value means exports cannot keep up or a long transaction is holding the horizon. |
+| `artio_orchestra_evidence_archive_failures_total{project}` | Failed exports. |
+| `artio_orchestra_evidence_archive_restore_verified{project}` | 1 if the last restore verification reconstructed exactly the database records, 0 if it did not. |
+| `artio_orchestra_evidence_archive_last_verification_timestamp_seconds{project}` | When the project was last verified. |

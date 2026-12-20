@@ -52,7 +52,7 @@ def clean_master_tables() -> None:
         "governance_openlineage_events", "governance_evidence_events", "governance_artifacts",
         "environment_agents", "target_environments",
         "run_trend_events", "report_definitions", "workload_allowances", "metered_workloads",
-        "evidence_archives", "chain_head_anchors", "project_anchor_blocks",
+        "evidence_archive_segments", "chain_head_anchors", "project_anchor_blocks",
     )
     with psycopg.connect(DSN) as connection:
         connection.execute("TRUNCATE {} CASCADE".format(", ".join(tables)))

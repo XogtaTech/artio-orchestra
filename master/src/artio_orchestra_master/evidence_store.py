@@ -2,7 +2,7 @@ import json
 import hashlib
 from datetime import datetime
 from threading import RLock
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import psycopg
 
@@ -15,6 +15,38 @@ from artio_orchestra_core import (
 )
 from artio_orchestra_master.postgres import PostgresConnection
 from artio_orchestra_master.postgres_migrations import migrate_postgres_component
+
+
+ArchiveKey = Tuple[int, int]
+
+# (record kind, table, the record as JSON text without its archive key)
+_ARCHIVE_SOURCES = (
+    (
+        "artifact",
+        "governance_artifacts",
+        "(to_jsonb(source) - 'archive_xid' - 'archive_seq')::text",
+    ),
+    (
+        "evidence",
+        "governance_evidence_events",
+        "(to_jsonb(source) - 'archive_xid' - 'archive_seq')::text",
+    ),
+    ("openlineage", "governance_openlineage_events", "source.payload_json"),
+)
+_EVIDENCE_LIST_FIELDS = (
+    "input_artifact_ids_json",
+    "output_artifact_ids_json",
+    "consumed_dataset_version_ids_json",
+    "produced_dataset_version_ids_json",
+)
+
+
+def _archive_record(kind: str, body: str) -> Dict[str, Any]:
+    record = json.loads(body)
+    if kind == "evidence":
+        for field_name in _EVIDENCE_LIST_FIELDS:
+            record[field_name[:-5]] = json.loads(record.pop(field_name))
+    return record
 
 
 class PostgresEvidenceStore:
@@ -269,48 +301,149 @@ class PostgresEvidenceStore:
             rows = self._connection.execute(query, tuple(parameters)).fetchall()
         return [json.loads(row["payload_json"]) for row in rows]
 
-    def snapshot(self, project_id: str) -> List[Dict[str, Any]]:
-        records = []
+    # Write-once archive export (evidence_archive.EvidenceSegmentExporter).
+    #
+    # Every governance row carries an archive key, (archive_xid, archive_seq):
+    # the id of the transaction that inserted it and a number from one
+    # sequence shared by the three tables. Pages are read in that order. A
+    # row whose transaction is still open may hold a lower sequence number
+    # than rows already committed, so a page never reads at or beyond the
+    # horizon, the oldest transaction still running: everything below it has
+    # finished, and no row can appear below it later. A cursor once passed
+    # is therefore never revisited, and pages read in key order are gapless.
+
+    def archive_horizon(self) -> int:
+        """The oldest transaction id still running; rows below it are settled."""
         with self._lock:
-            artifacts = self._connection.execute(
+            row = self._connection.execute(
+                "SELECT pg_snapshot_xmin(pg_current_snapshot())::text AS horizon"
+            ).fetchone()
+        return int(row["horizon"])
+
+    def archive_projects(self) -> List[str]:
+        """Every project holding governance records, one index probe per project."""
+        projects = set()
+        with self._lock:
+            for _, table, _ in _ARCHIVE_SOURCES:
+                rows = self._connection.execute(
+                    """
+                    WITH RECURSIVE projects(project_id) AS (
+                        (SELECT project_id FROM {table} ORDER BY project_id LIMIT 1)
+                        UNION ALL
+                        SELECT (
+                            SELECT project_id FROM {table}
+                            WHERE project_id > projects.project_id
+                            ORDER BY project_id LIMIT 1
+                        ) FROM projects WHERE projects.project_id IS NOT NULL
+                    )
+                    SELECT project_id FROM projects WHERE project_id IS NOT NULL
+                    """.format(table=table)
+                ).fetchall()
+                projects.update(row["project_id"] for row in rows)
+        return sorted(projects)
+
+    def archive_has_records(
+        self, project_id: str, after: ArchiveKey, horizon: int
+    ) -> bool:
+        """Whether any settled record follows the cursor: one index probe per table."""
+        probes = " OR ".join(
+            """EXISTS (
+                SELECT 1 FROM {table}
+                WHERE project_id = %(project)s
+                  AND (archive_xid, archive_seq) > (%(after_xid)s::xid8, %(after_seq)s)
+                  AND archive_xid < %(horizon)s::xid8
+            )""".format(table=table)
+            for _, table, _ in _ARCHIVE_SOURCES
+        )
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT ({}) AS present".format(probes),
+                {
+                    "project": project_id,
+                    "after_xid": str(after[0]),
+                    "after_seq": after[1],
+                    "horizon": str(horizon),
+                },
+            ).fetchone()
+        return bool(row["present"])
+
+    def archive_backlog(self, project_id: str, after: ArchiveKey) -> int:
+        """Records after the cursor, settled or not: what the archive still owes."""
+        counts = " + ".join(
+            """(
+                SELECT count(*) FROM {table}
+                WHERE project_id = %(project)s
+                  AND (archive_xid, archive_seq) > (%(after_xid)s::xid8, %(after_seq)s)
+            )""".format(table=table)
+            for _, table, _ in _ARCHIVE_SOURCES
+        )
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT ({}) AS backlog".format(counts),
+                {"project": project_id, "after_xid": str(after[0]), "after_seq": after[1]},
+            ).fetchone()
+        return int(row["backlog"])
+
+    def archive_page(
+        self,
+        project_id: str,
+        after: ArchiveKey,
+        limit: int,
+        horizon: Optional[int] = None,
+        through: Optional[ArchiveKey] = None,
+    ) -> List[Tuple[ArchiveKey, Dict[str, Any]]]:
+        """At most ``limit`` records after ``after`` in archive-key order.
+
+        Exactly one bound applies: ``horizon`` (rows of finished transactions
+        only, for a new segment) or ``through`` (an inclusive last key, to
+        re-read a segment already planned or written).
+        """
+        if limit < 1:
+            raise ValueError("archive page size must be positive")
+        if (horizon is None) == (through is None):
+            raise ValueError("archive page needs exactly one of horizon or through")
+        if horizon is not None:
+            bound = "archive_xid < %(horizon)s::xid8"
+        else:
+            bound = "(archive_xid, archive_seq) <= (%(through_xid)s::xid8, %(through_seq)s)"
+        branches = " UNION ALL ".join(
+            """(
+                SELECT '{kind}' AS kind, archive_xid, archive_seq, {body} AS body
+                FROM {table} AS source
+                WHERE project_id = %(project)s
+                  AND (archive_xid, archive_seq) > (%(after_xid)s::xid8, %(after_seq)s)
+                  AND {bound}
+                ORDER BY archive_xid, archive_seq
+                LIMIT %(limit)s
+            )""".format(kind=kind, table=table, body=body, bound=bound)
+            for kind, table, body in _ARCHIVE_SOURCES
+        )
+        parameters = {
+            "project": project_id,
+            "after_xid": str(after[0]),
+            "after_seq": after[1],
+            "limit": limit,
+            "horizon": None if horizon is None else str(horizon),
+            "through_xid": None if through is None else str(through[0]),
+            "through_seq": None if through is None else through[1],
+        }
+        with self._lock:
+            rows = self._connection.execute(
                 """
-                SELECT * FROM governance_artifacts
-                WHERE project_id = %s ORDER BY artifact_id
-                """,
-                (project_id,),
+                SELECT kind, archive_xid::text AS archive_xid, archive_seq, body
+                FROM ({}) AS page
+                ORDER BY page.archive_xid, page.archive_seq
+                LIMIT %(limit)s
+                """.format(branches),
+                parameters,
             ).fetchall()
-            events = self._connection.execute(
-                """
-                SELECT * FROM governance_evidence_events
-                WHERE project_id = %s ORDER BY event_id
-                """,
-                (project_id,),
-            ).fetchall()
-            lineage = self._connection.execute(
-                """
-                SELECT event_id, payload_json FROM governance_openlineage_events
-                WHERE project_id = %s ORDER BY event_id
-                """,
-                (project_id,),
-            ).fetchall()
-        for row in artifacts:
-            records.append({"kind": "artifact", "record": dict(row)})
-        for row in events:
-            record = dict(row)
-            for field_name in (
-                "input_artifact_ids_json",
-                "output_artifact_ids_json",
-                "consumed_dataset_version_ids_json",
-                "produced_dataset_version_ids_json",
-            ):
-                record[field_name[:-5]] = json.loads(record.pop(field_name))
-            records.append({"kind": "evidence", "record": record})
-        for row in lineage:
-            records.append({
-                "kind": "openlineage",
-                "record": json.loads(row["payload_json"]),
-            })
-        return records
+        return [
+            (
+                (int(row["archive_xid"]), int(row["archive_seq"])),
+                {"kind": row["kind"], "record": _archive_record(row["kind"], row["body"])},
+            )
+            for row in rows
+        ]
 
     def close(self) -> None:
         with self._lock:

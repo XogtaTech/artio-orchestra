@@ -1,0 +1,172 @@
+"""artio-orchestra evidence-archive: the write-once evidence archive's entry point.
+
+export       append new governance records to each project's segment archive
+verify       restore each project from its index and segments, compare with the database
+reconstruct  write one project's archived records as NDJSON, read back from its segments
+
+The master chart's evidence-archive CronJobs run export and verify on a
+schedule; see docs/retention.md.
+"""
+
+import json
+import os
+import sys
+from dataclasses import asdict
+from typing import Optional
+
+from artio_orchestra_core import secretenv
+from artio_orchestra_master.evidence_archive import (
+    EvidenceSegmentExporter,
+    PostgresEvidenceArchiveLedger,
+    reconstruct_project,
+)
+from artio_orchestra_master.evidence_sinks import sink_for
+from artio_orchestra_master.evidence_store import PostgresEvidenceStore
+from artio_orchestra_master.retention import PostgresRetentionMetrics
+
+
+URI_VARIABLE = "ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_URI"
+RETENTION_VARIABLE = "ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_S3_RETENTION_DAYS"
+PAGE_SIZE_VARIABLE = "ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_PAGE_SIZE"
+
+
+def add_parser(commands) -> None:
+    archive = commands.add_parser(
+        "evidence-archive", help="Export, verify or reconstruct the write-once evidence archive"
+    )
+    archive_commands = archive.add_subparsers(dest="archive_command", required=True)
+    for name in ("export", "verify", "reconstruct"):
+        command = archive_commands.add_parser(name)
+        command.add_argument(
+            "--postgres-dsn-env",
+            default="ARTIO_ORCHESTRA_POSTGRES_DSN",
+            help="environment variable naming the PostgreSQL DSN; a DSN with a password "
+            "is read from <NAME>_FILE (see --allow-env-secrets)",
+        )
+        command.add_argument(
+            "--archive-uri",
+            default=os.environ.get(URI_VARIABLE, ""),
+            help="file:///directory or s3://bucket/prefix (default ${})".format(URI_VARIABLE),
+        )
+        command.add_argument(
+            "--s3-retention-days",
+            type=int,
+            default=int(os.environ.get(RETENTION_VARIABLE, "0") or 0),
+            help="S3 Object Lock compliance retention for new segments (default ${})".format(
+                RETENTION_VARIABLE
+            ),
+        )
+        if name == "reconstruct":
+            command.add_argument("--project-id", required=True)
+            command.add_argument(
+                "--output", default="-", help="NDJSON file to write (default: standard output)"
+            )
+            continue
+        command.add_argument(
+            "--project-id",
+            action="append",
+            dest="project_ids",
+            help="limit to this project (repeatable; default: every project)",
+        )
+        command.add_argument("--json", action="store_true", dest="as_json")
+        if name == "export":
+            command.add_argument(
+                "--page-size",
+                type=int,
+                default=int(os.environ.get(PAGE_SIZE_VARIABLE, "1000") or 1000),
+                help="records per segment, and so the most an export holds in memory "
+                "(default ${} or 1000)".format(PAGE_SIZE_VARIABLE),
+            )
+            command.add_argument(
+                "--max-segments",
+                type=int,
+                default=None,
+                help="stop each project after this many new segments (default: drain the backlog)",
+            )
+
+
+def run(parsed) -> int:
+    dsn = secretenv.load(parsed.postgres_dsn_env, dsn=True)
+    if not dsn or not dsn.strip():
+        raise ValueError("the Master's PostgreSQL DSN is required (see --postgres-dsn-env)")
+    if not parsed.archive_uri:
+        raise ValueError("--archive-uri (or ${}) is required".format(URI_VARIABLE))
+    sink = sink_for(parsed.archive_uri, parsed.s3_retention_days or None)
+    evidence = PostgresEvidenceStore(dsn)
+    ledger = PostgresEvidenceArchiveLedger(dsn)
+    metrics = PostgresRetentionMetrics(dsn)
+    try:
+        exporter = EvidenceSegmentExporter(
+            evidence,
+            ledger,
+            sink,
+            parsed.archive_uri,
+            page_size=getattr(parsed, "page_size", 1000),
+            metrics=metrics,
+        )
+        if parsed.archive_command == "reconstruct":
+            return _reconstruct(ledger, sink, parsed.project_id, parsed.output)
+        if parsed.archive_command == "export":
+            return _export(exporter, parsed)
+        return _verify(exporter, parsed)
+    finally:
+        metrics.close()
+        ledger.close()
+        evidence.close()
+
+
+def _export(exporter: EvidenceSegmentExporter, parsed) -> int:
+    if parsed.project_ids:
+        reports, failures = [], {}
+        for project_id in parsed.project_ids:
+            try:
+                reports.append(exporter.export(project_id, max_segments=parsed.max_segments))
+            except Exception as error:
+                failures[project_id] = str(error)
+    else:
+        reports, failures = exporter.export_all(max_segments=parsed.max_segments)
+    if parsed.as_json:
+        print(json.dumps(
+            {"exports": [asdict(report) for report in reports], "failures": failures},
+            indent=2, sort_keys=True,
+        ))
+    else:
+        for report in reports:
+            state = "up to date" if report.up_to_date else "{} segment(s), {} record(s)".format(
+                report.segments_written, report.records_written
+            )
+            print("{}\t{}\tbacklog {}".format(report.project_id, state, report.backlog))
+        for project_id, error in sorted(failures.items()):
+            print("{}\tFAILED\t{}".format(project_id, error), file=sys.stderr)
+    return 1 if failures else 0
+
+
+def _verify(exporter: EvidenceSegmentExporter, parsed) -> int:
+    if parsed.project_ids:
+        results = [exporter.verify(project_id) for project_id in parsed.project_ids]
+    else:
+        results = exporter.verify_all()
+    if parsed.as_json:
+        print(json.dumps([asdict(result) for result in results], indent=2, sort_keys=True))
+    else:
+        for result in results:
+            print("{}\t{}\t{} segment(s), {} record(s){}".format(
+                result.project_id,
+                "verified" if result.ok else "FAILED",
+                result.segments,
+                result.records,
+                "" if result.ok else "\t" + str(result.error),
+            ))
+    return 0 if all(result.ok for result in results) else 1
+
+
+def _reconstruct(ledger, sink, project_id: str, output: Optional[str]) -> int:
+    records = reconstruct_project(project_id, ledger.segments(project_id), sink.get)
+    handle = sys.stdout if output in (None, "-") else open(output, "w", encoding="utf-8")
+    try:
+        for record in records:
+            handle.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
+    finally:
+        if handle is not sys.stdout:
+            handle.close()
+    return 0

@@ -112,6 +112,29 @@ master:
     leaderLeaseSeconds: 60
     maxCatchupDispatches: 100
     maxCatchupMinutes: 10080
+  # The write-once evidence archive (docs/retention.md): two CronJobs run
+  # `artio-orchestra evidence-archive export` and `verify`. Off by default,
+  # because the archive target is the deployment's: a file:// directory on a
+  # WORM-capable volume (existingClaim, mounted at mountPath) or an
+  # s3://bucket/prefix with Object Lock enabled (s3RetentionDays required,
+  # credentials from the service account's workload identity).
+  evidenceArchive:
+    enabled: false
+    uri: ""
+    s3RetentionDays: 0
+    existingClaim: ""
+    mountPath: /var/lib/artio-orchestra/evidence-archive
+    # Records per segment, and so the most one export holds in memory.
+    pageSize: 1000
+    exportSchedule: "*/15 * * * *"
+    verifySchedule: "30 3 * * *"
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
   notifications:
     secretName: artio-orchestra-notification-webhooks
     secretKey: webhooks.json

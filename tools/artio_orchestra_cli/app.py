@@ -14,6 +14,7 @@ from artio_orchestra_master import (
 )
 from artio_orchestra_cli.dead_letters import kafka_bus_from_environment, process_dead_letters
 from artio_orchestra_cli.demo import seed as seed_hello_world_jobs
+from artio_orchestra_cli import evidence_archive
 
 
 SCHEMA_PATHS = {
@@ -208,6 +209,8 @@ def _parser() -> argparse.ArgumentParser:
         )
         command.add_argument("--json", action="store_true", dest="as_json")
 
+    evidence_archive.add_parser(commands)
+
     demo = commands.add_parser("demo", help="Seed runnable hello-world jobs")
     demo_commands = demo.add_subparsers(dest="demo_command", required=True)
     seed_command = demo_commands.add_parser(
@@ -231,6 +234,12 @@ def _parser() -> argparse.ArgumentParser:
 def main(arguments: Optional[Sequence[str]] = None) -> int:
     parsed = _parser().parse_args(arguments)
     secretenv.configure_from_arguments(parsed)
+    if parsed.command == "evidence-archive":
+        try:
+            return evidence_archive.run(parsed)
+        except Exception as error:
+            print("Artio Orchestra command failed: {}".format(error), file=sys.stderr)
+            return 1
     try:
         postgres_dsn = (
             secretenv.load(parsed.postgres_dsn_env, dsn=True)

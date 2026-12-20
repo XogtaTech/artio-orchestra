@@ -8,23 +8,11 @@ from artio_orchestra_master.evidence_archive import (
     CHAIN_ALGORITHM,
     ChainHeadAnchorWorker,
     ChainHeadWormExporter,
-    EvidenceWormExporter,
     ProjectAnchorBlockExporter,
     ProjectAnchorBlockWorker,
     PostgresEvidenceArchiveLedger,
     verify_project_anchor_blocks,
 )
-
-
-class Evidence:
-    def __init__(self):
-        self.records = [
-            {"kind": "artifact", "project_id": "finance", "artifact_id": "artifact-1"},
-            {"kind": "evidence", "project_id": "finance", "event_id": "event-1"},
-        ]
-
-    def snapshot(self, project_id):
-        return list(self.records)
 
 
 class WormSink:
@@ -33,44 +21,6 @@ class WormSink:
 
     def put_if_absent(self, uri, payload, **options):
         self.writes.append((uri, payload, options))
-
-
-def test_worm_export_is_content_addressed_and_idempotent(postgres_dsn) -> None:
-    evidence = Evidence()
-    ledger = PostgresEvidenceArchiveLedger(postgres_dsn)
-    sink = WormSink()
-    exporter = EvidenceWormExporter(evidence, ledger, sink, "s3://evidence-archive")
-    at = datetime(2026, 8, 1, tzinfo=timezone.utc)
-
-    first = exporter.export("finance", at)
-    second = exporter.export("finance", at)
-
-    assert first == second
-    assert first.record_count == 2
-    assert first.uri.endswith("sha256-{}.ndjson".format(first.sha256))
-    assert len(sink.writes) == 1
-    assert sink.writes[0][2] == {"sha256": first.sha256, "object_lock": True}
-
-
-def test_new_evidence_produces_new_immutable_archive(postgres_dsn) -> None:
-    evidence = Evidence()
-    sink = WormSink()
-    exporter = EvidenceWormExporter(
-        evidence,
-        PostgresEvidenceArchiveLedger(postgres_dsn),
-        sink,
-        "worm://governance",
-    )
-
-    first = exporter.export("finance")
-    evidence.records.append(
-        {"kind": "openlineage", "project_id": "finance", "event_id": "lineage-1"}
-    )
-    second = exporter.export("finance")
-
-    assert first.sha256 != second.sha256
-    assert second.record_count == 3
-    assert len(sink.writes) == 2
 
 
 def test_chain_heads_are_anchored_to_object_lock_idempotently(postgres_dsn) -> None:

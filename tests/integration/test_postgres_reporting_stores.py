@@ -15,8 +15,8 @@ import pytest
 
 from artio_orchestra_core import Envelope, MessageType, Outcome, OutcomeStatus
 from artio_orchestra_master.evidence_archive import (
+    ArchiveSegment,
     ChainHeadAnchor,
-    EvidenceArchive,
     PostgresEvidenceArchiveLedger,
     ProjectAnchorBlockExporter,
     verify_project_anchor_blocks,
@@ -41,7 +41,7 @@ def clean_tables() -> None:
     with psycopg.connect(DSN) as connection:
         connection.execute(
             "TRUNCATE run_trend_events, report_definitions, workload_allowances, "
-            "metered_workloads, evidence_archives, chain_head_anchors, project_anchor_blocks"
+            "metered_workloads, evidence_archive_segments, chain_head_anchors, project_anchor_blocks"
         )
 
 
@@ -155,12 +155,15 @@ def test_evidence_archive_ledger_round_trips_and_continues_anchor_chain() -> Non
     sink = WormSink()
     first = PostgresEvidenceArchiveLedger(DSN)
     try:
-        archive = EvidenceArchive(
-            project_id="finance", uri="worm://evidence/finance/1", sha256="a" * 64,
-            record_count=2, exported_at=AT,
+        planned = ArchiveSegment(
+            project_id="finance", sequence=1, after=(0, 0), last=(7, 3), record_count=2,
+            previous_sha256="0" * 64, state="pending", sha256=None, uri=None,
+            planned_at=AT, written_at=None,
         )
-        first.record(archive)
-        first.record(archive)
+        first.plan_segment(planned)
+        first.mark_written("finance", 1, "a" * 64, "worm://evidence/finance/1", AT)
+        with pytest.raises(RuntimeError, match="not pending"):
+            first.mark_written("finance", 1, "f" * 64, "worm://evidence/finance/other", AT)
         anchor = ChainHeadAnchor(
             project_id="finance", stream_id="ledger", chain_value="b" * 64,
             uri="worm://chain-heads/finance/ledger", sha256="c" * 64, anchored_at=AT,
@@ -175,7 +178,11 @@ def test_evidence_archive_ledger_round_trips_and_continues_anchor_chain() -> Non
 
     reopened = PostgresEvidenceArchiveLedger(DSN)
     try:
-        assert reopened.get("finance", "a" * 64) == archive
+        assert list(reopened.segments("finance")) == [ArchiveSegment(
+            project_id="finance", sequence=1, after=(0, 0), last=(7, 3), record_count=2,
+            previous_sha256="0" * 64, state="written", sha256="a" * 64,
+            uri="worm://evidence/finance/1", planned_at=AT, written_at=AT,
+        )]
         assert reopened.get_anchor("finance", "ledger", "b" * 64) == anchor
         assert reopened.latest_project_anchor("finance") == block
         second = ProjectAnchorBlockExporter(
