@@ -1,4 +1,4 @@
-# The runtime is distroless Java 21 on Debian 13: no shell, no package manager,
+# The runtime is distroless Java 17 on Debian 13: no shell, no package manager,
 # no perl and no dpkg. Every base is pinned by digest. A JDK stage compiles
 # the runner's entrypoint, JavaRunner, which takes the place of a shell
 # script: it fetches the job's artifact and runs it in a child JVM.
@@ -6,9 +6,9 @@
 # Built with this directory as the context:
 #   docker build -t artio-orchestra-java-runner runtime_images/java_runner
 
-FROM gcr.io/distroless/java21-debian13:nonroot@sha256:249e69f52732caa6fe4d316fbad209a624ca9652f9c3f61a0dfc91105bdee0e3 AS runtime-base
+FROM gcr.io/distroless/java17-debian13:nonroot@sha256:fa16142bae7480e63a51927637acfcdc33d4c6fc6357a9db3de13feeec9fc0ac AS runtime-base
 
-FROM eclipse-temurin:21-jdk-noble@sha256:a14f6874e06bff96fbb3eba067a30fdb3581cf6ec59e1666b0e32b8635242138 AS build
+FROM eclipse-temurin:17-jdk-noble@sha256:5f91a9572227f2c3a4bc660386ca2c07eb2d280eec1d5f395fa08f4d18c9712e AS build
 
 COPY JavaRunner.java /src/JavaRunner.java
 RUN mkdir -p /classes /rootfs/opt/artio-orchestra \

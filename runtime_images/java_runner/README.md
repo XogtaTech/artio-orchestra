@@ -1,8 +1,8 @@
 # runtime_images/java_runner
 
-Java 21 image and entrypoint for local-pod JVM jobs.
+Java 17 image and entrypoint for local-pod JVM jobs.
 
-The runtime is distroless Java 21 on Debian 13 (`gcr.io/distroless/java21-debian13:nonroot`,
+The runtime is distroless Java 17 on Debian 13 (`gcr.io/distroless/java17-debian13:nonroot`,
 pinned by digest): no shell, no package manager, no perl and no dpkg. The
 entrypoint is `JavaRunner`, a small Java program compiled in the build stage.
 

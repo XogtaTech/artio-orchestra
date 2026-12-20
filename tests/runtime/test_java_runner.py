@@ -163,7 +163,7 @@ def test_java_image_is_distroless_pinned_and_runs_as_non_root() -> None:
     dockerfile = (RUNNER_ROOT / "Dockerfile").read_text(encoding="utf-8")
     from_lines = [line for line in dockerfile.splitlines() if line.startswith("FROM ")]
 
-    assert from_lines[0].startswith("FROM gcr.io/distroless/java21-debian13:nonroot@sha256:")
+    assert from_lines[0].startswith("FROM gcr.io/distroless/java17-debian13:nonroot@sha256:")
     assert all("@sha256:" in line for line in from_lines if line != "FROM runtime-base")
     assert from_lines[-1] == "FROM runtime-base"
     assert "apt-get" not in dockerfile
