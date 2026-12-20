@@ -1,12 +1,37 @@
-FROM apache/spark:3.5.6-scala2.12-java17-python3-ubuntu
+# The Spark runner validates a job's settings and builds its spark-submit
+# command. spark-submit itself runs in a pod of the job's own Spark image
+# (ARTIO_ORCHESTRA_SPARK_IMAGE, the image the driver and executors run), so
+# the Spark that submits a job is the Spark that runs it, and this image
+# carries no JVM, no Spark and none of their bundled libraries.
+#
+# The runtime is distroless Python 3.13 on Debian 13, the base of the Master,
+# Agent and SQL runner images: no shell, no package manager and no pip. Every
+# base is pinned by digest. The runner is one standard-library Python program:
+# the entrypoint is the interpreter and the runner, as argv.
 
-COPY --chown=185:185 runtime_images/spark_runner/runner.py /opt/artio-orchestra/spark_runner.py
-COPY --chown=185:185 runtime_images/spark_runner/entrypoint.sh /opt/artio-orchestra/spark-runner
+FROM gcr.io/distroless/python3-debian13:nonroot@sha256:ea9e345788506e3b546f48ac256f461ab4c98bd08360878ae27fb1ec500304f0 AS runtime-base
+
+FROM debian:13-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747 AS build
+
+# The runtime has no useradd: its account files are the base's plus ours.
+COPY --from=runtime-base /etc/passwd /etc/group /rootfs/etc/
+RUN echo 'artio-orchestra:x:10001:10001:artio-orchestra:/home/artio-orchestra:/sbin/nologin' >> /rootfs/etc/passwd \
+    && echo 'artio-orchestra:x:10001:' >> /rootfs/etc/group \
+    && install -d -o 10001 -g 10001 /rootfs/home/artio-orchestra /rootfs/work
+
+FROM runtime-base
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOME=/home/artio-orchestra
+
+COPY --from=build /rootfs/ /
+COPY runtime_images/spark_runner/runner.py /opt/artio-orchestra/spark_runner.py
 
 # A run-to-completion job image, not a service: the job's exit status is its
 # health, so there is nothing for a periodic check to probe.
 HEALTHCHECK NONE
 
-USER 185:185
-WORKDIR /opt/spark/work-dir
-ENTRYPOINT ["/opt/artio-orchestra/spark-runner"]
+USER 10001:10001
+WORKDIR /work
+ENTRYPOINT ["/usr/bin/python3", "/opt/artio-orchestra/spark_runner.py"]

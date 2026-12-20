@@ -75,6 +75,43 @@ images ship (they were on `python:3.12-slim-bookworm`).
   the Python runner. It also checks that neither has an installer, that both
   run as 10001 and that the SQL runner has no shell.
 
+### Changed: the Spark runner submits from the job's own Spark image
+
+`runtime_images/spark_runner` ran `spark-submit` from its own copy of Spark
+(`apache/spark:3.5.6-scala2.12-java17-python3-ubuntu`, tag-pinned, 1.8 GB,
+pip included). Trivy found 10,010 advisories in it, 5,927 fixable and 75 of
+those critical, nearly all in the jars Spark bundles and the Python packages
+of that image; no Spark 3.5 release fixes the ones inside Spark's and
+Hadoop's own jars. The image also did not build: the repository's
+`.dockerignore` admits only the Master and Agent inputs.
+
+- **One Spark per job.** The runner now runs `spark-submit` in a pod of the
+  job's own image, `ARTIO_ORCHESTRA_SPARK_IMAGE`, which the driver and
+  executors already run. The submitting Spark is the Spark that runs the job,
+  whatever version the customer's image carries. The runner creates the pod
+  through the Kubernetes API with its service account (TLS verified against
+  the cluster CA), streams its log, and deletes it. The submit pod runs as
+  `ARTIO_ORCHESTRA_SPARK_SERVICE_ACCOUNT`, the driver's account; the runner's
+  own account needs `create`, `get`, `list` and `delete` on `pods` and `get`
+  on `pods/log` (`runtime_images/spark_runner/README.md`).
+- **A failed application fails the run.** `spark-submit` exits 0 when the
+  driver fails, so a failed Spark job used to be reported as succeeded. The
+  driver is now labelled with the submission's ID, and the runner exits with
+  the driver's status. A submit pod that cannot start (for example
+  `ErrImagePull`) fails the run at once, and a cancelled run deletes the
+  driver as well as the submit pod.
+- **Image:** distroless `python3-debian13:nonroot`, digest-pinned, the base
+  of the Master, Agent and SQL runner images: no shell, JVM, Spark or pip,
+  user 10001, entrypoint `python3 spark_runner.py` as argv. The shell shim is
+  gone. A per-Dockerfile `Dockerfile.dockerignore` sets its build context.
+  104 MB. Trivy: 261 advisories, **0 fixable**, 0 critical (all in the
+  distroless Debian 13 base, shared with the other Python images).
+- CI's `runner images` job builds it, checks user, no installer and no shell,
+  and runs SparkPi on a kind cluster: the runner as a pod, `spark-submit` and
+  the driver in Apache's Spark 3.5.10 (Java 17) image, digest-pinned. It
+  checks the result, that a failing application fails the run with the
+  driver's status, and that no submit pod is left.
+
 ### Removed: the `governance` extra
 
 The optional `governance` extra named `xogtatech-governance-bindings==1.1.0`,

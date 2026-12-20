@@ -1,18 +1,35 @@
+import contextlib
+import importlib.util
+import io
 import json
-import os
-import subprocess
+import re
+import threading
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import ModuleType
+from typing import Any, Dict, List, Optional
+
+import pytest
 
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
 RUNNER_ROOT = REPOSITORY_ROOT / "runtime_images/spark_runner"
 
 
-def mock_spark_submit(tmp_path: Path) -> Path:
-    executable = tmp_path / "spark-submit"
-    executable.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n", encoding="utf-8")
-    executable.chmod(0o755)
-    return executable
+def load_runner() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("artio_spark_runner", RUNNER_ROOT / "runner.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@dataclass
+class Completed:
+    returncode: int
+    stdout: str
+    stderr: str
 
 
 def run_entrypoint(
@@ -20,24 +37,29 @@ def run_entrypoint(
     application: str,
     *arguments: str,
     **extra_environment: str,
-) -> subprocess.CompletedProcess[str]:
+) -> Completed:
+    """Run main() with the Kubernetes side replaced: print the pod's spark-submit arguments."""
+    runner = load_runner()
     environment = {
-        **os.environ,
         "ARTIO_ORCHESTRA_SPARK_APPLICATION": application,
         "ARTIO_ORCHESTRA_SPARK_IMAGE": "registry.example/spark-ledger:latest",
-        "ARTIO_ORCHESTRA_SPARK_RUNNER_PATH": str(RUNNER_ROOT / "runner.py"),
-        "ARTIO_ORCHESTRA_SPARK_SUBMIT_BIN": str(mock_spark_submit(tmp_path)),
         "ARTIO_ORCHESTRA_RUNTIME_IDENTITY_REF": "irsa:finance-spark",
         "ARTIO_ORCHESTRA_EXTRA_ATTRIBUTES_BASE64": "eyJkYXRlIjoiMjAyNi0wNy0yOSJ9",
+        "KUBERNETES_SERVICE_HOST": "10.0.0.1",
         **extra_environment,
     }
-    return subprocess.run(
-        [str(RUNNER_ROOT / "entrypoint.sh"), *arguments],
-        capture_output=True,
-        check=False,
-        env=environment,
-        text=True,
-    )
+
+    def fake_run(client, namespace, pod, submission_id=None, output=None, sleep=None):
+        for argument in pod["spec"]["containers"][0]["args"]:
+            print(argument)
+        return 0
+
+    runner.Kubernetes.in_cluster = classmethod(lambda cls, environment: None)
+    runner.run_submitter = fake_run
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        code = runner.main(list(arguments), environment)
+    return Completed(code, stdout.getvalue(), stderr.getvalue())
 
 
 def test_python_application_builds_protected_cluster_command(tmp_path: Path) -> None:
@@ -126,9 +148,279 @@ def test_runner_rejects_unsupported_resources_and_protected_overrides(tmp_path: 
     assert "private" not in static_key.stderr
 
 
-def test_spark_image_uses_official_multiarch_base_and_non_root_user() -> None:
-    dockerfile = (RUNNER_ROOT / "Dockerfile").read_text(encoding="utf-8")
+def test_submitter_pod_runs_spark_submit_in_the_job_image() -> None:
+    runner = load_runner()
+    environment = {
+        "ARTIO_ORCHESTRA_SPARK_APPLICATION": "local:///opt/jobs/ledger.jar",
+        "ARTIO_ORCHESTRA_SPARK_MAIN_CLASS": "com.xogta.Ledger",
+        "ARTIO_ORCHESTRA_SPARK_IMAGE": "registry.example/spark-ledger@sha256:" + "a" * 64,
+        "ARTIO_ORCHESTRA_SPARK_SERVICE_ACCOUNT": "finance-spark",
+        "ARTIO_ORCHESTRA_SPARK_NAME": "ledger",
+    }
+    command = runner.build_command(environment, ["2026-07-29"], "f00d")
+    pod = runner.submitter_pod(environment, command)
 
-    assert "FROM apache/spark:3.5.6-scala2.12-java17-python3-ubuntu" in dockerfile
-    assert "USER 185:185" in dockerfile
-    assert 'ENTRYPOINT ["/opt/artio-orchestra/spark-runner"]' in dockerfile
+    container = pod["spec"]["containers"][0]
+    assert container["image"] == environment["ARTIO_ORCHESTRA_SPARK_IMAGE"]
+    assert container["command"] == ["/opt/spark/bin/spark-submit"]
+    assert container["args"] == command
+    assert container["securityContext"] == {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}}
+    assert pod["spec"]["restartPolicy"] == "Never"
+    assert pod["spec"]["serviceAccountName"] == "finance-spark"
+    assert pod["metadata"]["generateName"] == "ledger-submit-"
+    assert pod["metadata"]["labels"]["app.kubernetes.io/component"] == "spark-submit"
+    # The driver carries the submission label, so the runner can find it.
+    assert "spark.kubernetes.driver.label.artio-orchestra-submission=f00d" in command
+    # A Kubernetes-generated name stays within 63 characters.
+    long_name = runner.submitter_pod({**environment, "ARTIO_ORCHESTRA_SPARK_NAME": "a" * 253}, command)
+    assert len(long_name["metadata"]["generateName"]) + 5 <= 63
+
+
+def test_submission_label_and_submit_binary_are_protected(tmp_path: Path) -> None:
+    label = run_entrypoint(
+        tmp_path,
+        "gs://artifacts/ledger.py",
+        ARTIO_ORCHESTRA_SPARK_CONF_JSON='{"spark.kubernetes.driver.label.artio-orchestra-submission":"x"}',
+    )
+    relative = run_entrypoint(tmp_path, "gs://artifacts/ledger.py", ARTIO_ORCHESTRA_SPARK_SUBMIT_BIN="spark-submit")
+
+    assert label.returncode == 64
+    assert "attempts to override" in label.stderr
+    assert relative.returncode == 64
+    assert "must be an absolute path" in relative.stderr
+
+
+def test_runner_outside_kubernetes_fails_before_submitting() -> None:
+    runner = load_runner()
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        code = runner.main(
+            [],
+            {
+                "ARTIO_ORCHESTRA_SPARK_APPLICATION": "gs://artifacts/ledger.py",
+                "ARTIO_ORCHESTRA_SPARK_IMAGE": "registry.example/spark:3.5",
+            },
+        )
+    assert code == 70
+    assert "must run in a Kubernetes pod" in stderr.getvalue()
+
+
+class FakeKubernetes:
+    """Records calls; pods move through the given phases."""
+
+    def __init__(self, submitter: List[Dict[str, Any]], drivers: Optional[List[Dict[str, Any]]] = None) -> None:
+        self.submitter = list(submitter)
+        self.drivers = drivers if drivers is not None else [terminated_driver(0)]
+        self.calls: List[str] = []
+
+    def create_pod(self, namespace: str, pod: Dict[str, Any]) -> str:
+        self.calls.append("create")
+        return "job-submit-abcde"
+
+    def get_pod(self, namespace: str, name: str) -> Dict[str, Any]:
+        self.calls.append("get")
+        return self.submitter.pop(0) if len(self.submitter) > 1 else self.submitter[0]
+
+    def stream_log(self, namespace: str, name: str, output) -> None:
+        self.calls.append("log")
+        output.write("submitted\n")
+
+    def list_pods(self, namespace: str, label_selector: str) -> List[Dict[str, Any]]:
+        self.calls.append("list " + label_selector)
+        return self.drivers
+
+    def delete_pod(self, namespace: str, name: str) -> None:
+        self.calls.append("delete " + name)
+
+
+def pod_state(phase: str, state: Dict[str, Any]) -> Dict[str, Any]:
+    return {"status": {"phase": phase, "containerStatuses": [{"name": "spark-submit", "state": state}]}}
+
+
+def terminated_driver(code: int) -> Dict[str, Any]:
+    return {
+        "metadata": {"name": "job-driver"},
+        "status": {"containerStatuses": [{"name": "spark-kubernetes-driver", "state": {"terminated": {"exitCode": code}}}]},
+    }
+
+
+def submit(runner: ModuleType, client: FakeKubernetes, submission_id: Optional[str] = "f00d") -> int:
+    output = io.StringIO()
+    with contextlib.redirect_stderr(io.StringIO()):
+        return runner.run_submitter(client, "finance", {"kind": "Pod"}, submission_id, output, sleep=lambda _: None)
+
+
+def test_successful_application_succeeds_and_submitter_pod_is_deleted() -> None:
+    runner = load_runner()
+    client = FakeKubernetes(
+        [
+            pod_state("Pending", {"waiting": {"reason": "ContainerCreating"}}),
+            pod_state("Running", {"running": {}}),
+            pod_state("Succeeded", {"terminated": {"exitCode": 0}}),
+        ]
+    )
+
+    assert submit(runner, client) == 0
+    assert client.calls[0] == "create"
+    assert "log" in client.calls
+    assert "list artio-orchestra-submission=f00d,spark-role=driver" in client.calls
+    assert client.calls[-1] == "delete job-submit-abcde"
+
+
+def test_failed_driver_fails_the_run_although_spark_submit_exits_zero() -> None:
+    runner = load_runner()
+    client = FakeKubernetes([pod_state("Succeeded", {"terminated": {"exitCode": 0}})], [terminated_driver(101)])
+
+    assert submit(runner, client) == 101
+    assert client.calls[-1] == "delete job-submit-abcde"
+
+
+def test_spark_submit_failure_is_the_exit_status() -> None:
+    runner = load_runner()
+    client = FakeKubernetes([pod_state("Failed", {"terminated": {"exitCode": 1}})])
+
+    assert submit(runner, client) == 1
+    assert not [call for call in client.calls if call.startswith("list")]
+
+
+def test_running_driver_after_submit_is_success_without_wait_for_completion() -> None:
+    runner = load_runner()
+    running = {"metadata": {"name": "d"}, "status": {"containerStatuses": [{"name": "spark-kubernetes-driver", "state": {"running": {}}}]}}
+    client = FakeKubernetes([pod_state("Succeeded", {"terminated": {"exitCode": 0}})], [running])
+
+    assert submit(runner, client) == 0
+
+
+def test_missing_driver_pod_is_an_error() -> None:
+    runner = load_runner()
+    client = FakeKubernetes([pod_state("Succeeded", {"terminated": {"exitCode": 0}})], [])
+
+    with pytest.raises(runner.KubernetesError, match="no driver pod"):
+        submit(runner, client)
+    assert client.calls[-1] == "delete job-submit-abcde"
+
+
+def test_image_that_cannot_be_pulled_fails_fast() -> None:
+    runner = load_runner()
+    client = FakeKubernetes([pod_state("Pending", {"waiting": {"reason": "ErrImagePull", "message": "not found"}})])
+
+    with pytest.raises(runner.KubernetesError, match="cannot start: ErrImagePull"):
+        submit(runner, client)
+    assert "log" not in client.calls
+    assert client.calls[-1] == "delete job-submit-abcde"
+
+
+def test_cancelled_run_deletes_driver_and_submitter() -> None:
+    runner = load_runner()
+    client = FakeKubernetes([pod_state("Running", {"running": {}})])
+
+    def cancelled(namespace, name, output):
+        raise SystemExit(143)
+
+    client.stream_log = cancelled
+    with pytest.raises(SystemExit):
+        submit(runner, client)
+    assert "list artio-orchestra-submission=f00d" in client.calls
+    assert "delete job-driver" in client.calls
+    assert client.calls[-1] == "delete job-submit-abcde"
+
+
+class FakeApi(BaseHTTPRequestHandler):
+    requests: List[tuple] = []
+
+    def log_message(self, *arguments) -> None:
+        pass
+
+    def _reply(self, status: int, body: Any) -> None:
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeApi.requests.append(("POST", self.path, self.headers["Authorization"], body))
+        if self.path == "/api/v1/namespaces/forbidden/pods":
+            self._reply(403, {"message": "pods is forbidden"})
+            return
+        self._reply(201, {"metadata": {"name": body["metadata"]["generateName"] + "x1"}})
+
+    def do_GET(self) -> None:
+        FakeApi.requests.append(("GET", self.path, self.headers["Authorization"], None))
+        if self.path.endswith("/log?follow=true"):
+            self._reply(200, b"line one\nline two\n")
+        elif "?labelSelector=" in self.path:
+            self._reply(200, {"items": [terminated_driver(0)]})
+        else:
+            self._reply(200, pod_state("Running", {"running": {}}))
+
+    def do_DELETE(self) -> None:
+        FakeApi.requests.append(("DELETE", self.path, self.headers["Authorization"], None))
+        self._reply(200, {})
+
+
+def test_kubernetes_client_speaks_the_pod_api() -> None:
+    runner = load_runner()
+    FakeApi.requests = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FakeApi)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = runner.Kubernetes("http://127.0.0.1:{}".format(server.server_port), "token-1", None)
+        name = client.create_pod("finance", {"metadata": {"generateName": "job-submit-"}})
+        output = io.StringIO()
+        client.stream_log("finance", name, output)
+        drivers = client.list_pods("finance", "artio-orchestra-submission=f00d,spark-role=driver")
+        client.delete_pod("finance", name)
+        with pytest.raises(runner.KubernetesError, match="HTTP 403"):
+            client.create_pod("forbidden", {"metadata": {"generateName": "job-submit-"}})
+    finally:
+        server.shutdown()
+
+    assert name == "job-submit-x1"
+    assert output.getvalue() == "line one\nline two\n"
+    assert drivers[0]["metadata"]["name"] == "job-driver"
+    assert [(method, path) for method, path, _, _ in FakeApi.requests] == [
+        ("POST", "/api/v1/namespaces/finance/pods"),
+        ("GET", "/api/v1/namespaces/finance/pods/job-submit-x1/log?follow=true"),
+        ("GET", "/api/v1/namespaces/finance/pods?labelSelector=artio-orchestra-submission%3Df00d%2Cspark-role%3Ddriver"),
+        ("DELETE", "/api/v1/namespaces/finance/pods/job-submit-x1"),
+        ("POST", "/api/v1/namespaces/forbidden/pods"),
+    ]
+    assert {authorization for _, _, authorization, _ in FakeApi.requests} == {"Bearer token-1"}
+
+
+def test_in_cluster_client_verifies_the_cluster_ca(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = load_runner()
+    (tmp_path / "token").write_text("token-1\n", encoding="utf-8")
+    (tmp_path / "ca.crt").write_text("not a certificate", encoding="utf-8")
+    monkeypatch.setattr(runner, "_SERVICE_ACCOUNT_DIR", str(tmp_path))
+
+    # An unreadable CA is an error, never an unverified connection.
+    with pytest.raises(runner.KubernetesError, match="token or CA is unavailable"):
+        runner.Kubernetes.in_cluster({"KUBERNETES_SERVICE_HOST": "10.0.0.1"})
+    monkeypatch.setattr(runner, "_SERVICE_ACCOUNT_DIR", str(tmp_path / "missing"))
+    with pytest.raises(runner.KubernetesError, match="token or CA is unavailable"):
+        runner.Kubernetes.in_cluster({"KUBERNETES_SERVICE_HOST": "10.0.0.1"})
+
+
+def test_spark_image_is_distroless_without_jvm_spark_or_installer() -> None:
+    dockerfile = (RUNNER_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    ignore = (RUNNER_ROOT / "Dockerfile.dockerignore").read_text(encoding="utf-8")
+
+    # Every base is digest-pinned; the runtime is distroless Python 3.13, with
+    # no shell, JVM, Spark or pip. spark-submit runs in the job's own image.
+    bases = re.findall(r"^FROM (\S+)", dockerfile, re.MULTILINE)
+    assert all(re.search(r"@sha256:[0-9a-f]{64}$", base) for base in bases if base != "runtime-base")
+    assert bases[0].startswith("gcr.io/distroless/python3-debian13:nonroot@")
+    assert bases[-1] == "runtime-base"
+    runtime = dockerfile[dockerfile.rindex("FROM runtime-base"):]
+    assert "RUN " not in runtime
+    assert "spark" not in " ".join(bases).lower()
+    assert "USER 10001:10001" in dockerfile
+    assert 'ENTRYPOINT ["/usr/bin/python3", "/opt/artio-orchestra/spark_runner.py"]' in dockerfile
+    # The repository's .dockerignore admits only the service images' inputs;
+    # this image's own context admits the runner.
+    assert "!runtime_images/spark_runner/runner.py" in ignore
+    assert not (RUNNER_ROOT / "entrypoint.sh").exists()
