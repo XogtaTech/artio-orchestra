@@ -1,0 +1,105 @@
+{{- /*
+The write-once evidence archive: export appends each project's new governance
+records as segments; verify restores every project from its index and
+segments and compares it with the database. Both record their results in the
+Master's /metrics. See docs/retention.md.
+*/ -}}
+{{- $tag := .Values.master.image.tag | default .Chart.AppVersion }}
+{{- with .Values.master.evidenceArchive }}
+{{- if .enabled }}
+{{- $archive := . }}
+{{- $uri := required "master.evidenceArchive.uri is required when the evidence archive is enabled" .uri }}
+{{- $file := hasPrefix "file:///" $uri }}
+{{- if and $file (not .existingClaim) }}
+{{- fail "master.evidenceArchive.existingClaim is required for a file:// archive" }}
+{{- end }}
+{{- if and $file (not (hasPrefix (printf "file://%s" (trimSuffix "/" .mountPath)) $uri)) }}
+{{- fail "a file:// master.evidenceArchive.uri must lie under master.evidenceArchive.mountPath" }}
+{{- end }}
+{{- if and (hasPrefix "s3://" $uri) (lt (int .s3RetentionDays) 1) }}
+{{- fail "master.evidenceArchive.s3RetentionDays is required for an s3:// archive" }}
+{{- end }}
+{{- range $command, $schedule := dict "export" $archive.exportSchedule "verify" $archive.verifySchedule }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "artio-orchestra-master.name" $ }}-evidence-archive-{{ $command }}
+  labels:
+    {{- include "artio-orchestra-master.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: evidence-archive
+spec:
+  schedule: {{ $schedule | quote }}
+  # One export per project at a time is also enforced in the database.
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            {{- include "artio-orchestra-master.labels" $ | nindent 12 }}
+            app.kubernetes.io/component: evidence-archive
+            {{- with $.Values.master.podLabels }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "artio-orchestra-master.serviceAccountName" $ }}
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            fsGroup: {{ $.Values.master.fsGroup }}
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: evidence-archive
+              image: "{{ $.Values.master.image.repository }}:{{ $tag }}"
+              imagePullPolicy: {{ $.Values.master.image.pullPolicy }}
+              args:
+                - artio-orchestra
+                - evidence-archive
+                - {{ $command }}
+              env:
+                - name: ARTIO_ORCHESTRA_POSTGRES_DSN_FILE
+                  value: /var/run/artio-orchestra/secrets/postgres/dsn
+                - name: ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_URI
+                  value: {{ $uri | quote }}
+                - name: ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_PAGE_SIZE
+                  value: {{ $archive.pageSize | quote }}
+                {{- if not $file }}
+                - name: ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_S3_RETENTION_DAYS
+                  value: {{ $archive.s3RetentionDays | quote }}
+                {{- end }}
+              resources:
+                {{- toYaml $archive.resources | nindent 16 }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - name: postgres-dsn
+                  mountPath: /var/run/artio-orchestra/secrets/postgres
+                  readOnly: true
+                {{- if $.Values.postgresTls.caSecretName }}
+                {{- include "artio-orchestra-master.postgresCaMount" $ | nindent 16 }}
+                {{- end }}
+                {{- if $file }}
+                - name: evidence-archive
+                  mountPath: {{ $archive.mountPath }}
+                  readOnly: {{ eq $command "verify" }}
+                {{- end }}
+          volumes:
+            {{- include "artio-orchestra-master.postgresDsnVolume" $ | nindent 12 }}
+            {{- if $.Values.postgresTls.caSecretName }}
+            {{- include "artio-orchestra-master.postgresCaVolume" $ | nindent 12 }}
+            {{- end }}
+            {{- if $file }}
+            - name: evidence-archive
+              persistentVolumeClaim:
+                claimName: {{ $archive.existingClaim }}
+            {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

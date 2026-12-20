@@ -84,6 +84,19 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
         "CREATE INDEX IF NOT EXISTS idx_governance_evidence_attempt ON governance_evidence_events (project_id, schedule_instance_id, attempt_number)",
         "CREATE INDEX IF NOT EXISTS idx_governance_openlineage_run ON governance_openlineage_events (project_id, run_id, event_time)",
         "CREATE INDEX IF NOT EXISTS idx_governance_openlineage_job ON governance_openlineage_events (project_id, job_namespace, job_name, event_time DESC)",
+        # The archive key: the inserting transaction and one sequence shared
+        # by all three tables. The write-once exporter pages by it; see
+        # PostgresEvidenceStore.archive_page.
+        "CREATE SEQUENCE IF NOT EXISTS governance_archive_seq",
+        "ALTER TABLE governance_artifacts ADD COLUMN IF NOT EXISTS archive_xid xid8 NOT NULL DEFAULT pg_current_xact_id()",
+        "ALTER TABLE governance_artifacts ADD COLUMN IF NOT EXISTS archive_seq BIGINT NOT NULL DEFAULT nextval('governance_archive_seq')",
+        "CREATE INDEX IF NOT EXISTS idx_governance_artifacts_archive ON governance_artifacts (project_id, archive_xid, archive_seq)",
+        "ALTER TABLE governance_evidence_events ADD COLUMN IF NOT EXISTS archive_xid xid8 NOT NULL DEFAULT pg_current_xact_id()",
+        "ALTER TABLE governance_evidence_events ADD COLUMN IF NOT EXISTS archive_seq BIGINT NOT NULL DEFAULT nextval('governance_archive_seq')",
+        "CREATE INDEX IF NOT EXISTS idx_governance_evidence_archive ON governance_evidence_events (project_id, archive_xid, archive_seq)",
+        "ALTER TABLE governance_openlineage_events ADD COLUMN IF NOT EXISTS archive_xid xid8 NOT NULL DEFAULT pg_current_xact_id()",
+        "ALTER TABLE governance_openlineage_events ADD COLUMN IF NOT EXISTS archive_seq BIGINT NOT NULL DEFAULT nextval('governance_archive_seq')",
+        "CREATE INDEX IF NOT EXISTS idx_governance_openlineage_archive ON governance_openlineage_events (project_id, archive_xid, archive_seq)",
     ),
     "projects": (
         """
@@ -582,14 +595,28 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
         "CREATE INDEX IF NOT EXISTS idx_metered_workloads_period ON metered_workloads (project_id, period)",
     ),
     "evidence-archive": (
+        # The archive index: one row per write-once segment, in order. A row
+        # is planned (state 'pending', its key range fixed) before its object
+        # is written, and marked 'written' only after the sink accepts it; the
+        # last written row's last key is the export cursor.
         """
-        CREATE TABLE IF NOT EXISTS evidence_archives (
+        CREATE TABLE IF NOT EXISTS evidence_archive_segments (
             project_id TEXT NOT NULL,
-            sha256 TEXT NOT NULL,
-            uri TEXT NOT NULL,
-            record_count BIGINT NOT NULL,
-            exported_at TEXT NOT NULL,
-            PRIMARY KEY (project_id, sha256)
+            sequence BIGINT NOT NULL CHECK (sequence >= 1),
+            after_xid BIGINT NOT NULL CHECK (after_xid >= 0),
+            after_seq BIGINT NOT NULL CHECK (after_seq >= 0),
+            last_xid BIGINT NOT NULL,
+            last_seq BIGINT NOT NULL,
+            record_count INTEGER NOT NULL CHECK (record_count >= 1),
+            previous_sha256 TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('pending', 'written')),
+            sha256 TEXT,
+            uri TEXT,
+            planned_at TEXT NOT NULL,
+            written_at TEXT,
+            PRIMARY KEY (project_id, sequence),
+            CHECK ((last_xid, last_seq) > (after_xid, after_seq)),
+            CHECK (state = 'pending' OR (sha256 IS NOT NULL AND uri IS NOT NULL AND written_at IS NOT NULL))
         )
         """,
         """
@@ -632,6 +659,8 @@ COMPONENT_VERSIONS["scheduler-state"] = 4   # scheduler_inflight; scheduler_job_
 COMPONENT_VERSIONS["scheduler-leader"] = 2  # scheduler_replicas
 COMPONENT_VERSIONS["run-requests"] = 3      # run_requests.parameters; run_requests.claimed_at
 COMPONENT_VERSIONS["dispatch-ledger"] = 2   # scheduler_skipped_slots
+COMPONENT_VERSIONS["governance-evidence"] = 2  # archive_xid, archive_seq and their indexes
+COMPONENT_VERSIONS["evidence-archive"] = 2     # evidence_archive_segments replaces evidence_archives
 
 
 def migrate_postgres(

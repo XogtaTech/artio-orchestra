@@ -80,6 +80,18 @@ class PostgresRetentionMetrics:
         with self._lock, self._connection:
             self._increment(metric, 1, timestamp)
 
+    def set_gauge(self, metric: str, value: float, at: datetime) -> None:
+        """Set one metric (a full Prometheus series name, labels included)."""
+        timestamp = at.astimezone(timezone.utc).isoformat()
+        with self._lock, self._connection:
+            self._set(metric, value, timestamp)
+
+    def increment(self, metric: str, amount: int, at: datetime) -> None:
+        """Add to one counter (a full Prometheus series name, labels included)."""
+        timestamp = at.astimezone(timezone.utc).isoformat()
+        with self._lock, self._connection:
+            self._increment(metric, amount, timestamp)
+
     def prometheus(self) -> str:
         with self._lock:
             rows = self._connection.execute(

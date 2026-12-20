@@ -249,3 +249,26 @@ def test_postgres_ca_is_optional_and_mounted_beside_every_dsn() -> None:
         assert text.count('include "artio-orchestra-master.postgresCaMount"') == containers
         assert text.count('include "artio-orchestra-master.postgresCaVolume"') == 1
         assert text.count("{{- if .Values.postgresTls.caSecretName }}") == containers + 1
+
+
+def test_evidence_archive_runs_as_hardened_cronjobs_off_by_default() -> None:
+    template = read("templates/evidence-archive.yaml")
+    values = read("values.yaml")
+    schema = json.loads(read("values.schema.json"))
+
+    assert "evidenceArchive:\n    enabled: false" in values
+    assert "kind: CronJob" in template
+    assert "concurrencyPolicy: Forbid" in template
+    assert '"export" $archive.exportSchedule "verify" $archive.verifySchedule' in template
+    assert "- artio-orchestra\n                - evidence-archive\n                - {{ $command }}" in template
+    assert "ARTIO_ORCHESTRA_POSTGRES_DSN_FILE" in template
+    assert "envFrom" not in template
+    assert "automountServiceAccountToken: false" in template
+    assert "readOnlyRootFilesystem: true" in template
+    assert 'drop: ["ALL"]' in template
+    # A target that is not write-once, or a file target with nowhere to go,
+    # fails the render rather than the first export.
+    assert "s3RetentionDays is required for an s3:// archive" in template
+    assert "existingClaim is required for a file:// archive" in template
+    archive = schema["properties"]["master"]["properties"]["evidenceArchive"]
+    assert archive["properties"]["pageSize"]["minimum"] == 1

@@ -32,7 +32,8 @@ COPY --chown=artio-orchestra:artio-orchestra ci /app/ci
 # ARTIO_ORCHESTRA_CONSOLE_DIST when the chart enables it.
 COPY --from=console /build/dist /app/console-dist
 
-RUN python -m pip install --no-cache-dir -c constraints.txt ".[kafka]" \
+# aws: boto3, for the evidence archive's S3 Object Lock target.
+RUN python -m pip install --no-cache-dir -c constraints.txt ".[kafka,aws]" \
     && mkdir -p /var/lib/artio-orchestra \
     && chown artio-orchestra:artio-orchestra /var/lib/artio-orchestra
 

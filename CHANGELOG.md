@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Changed: the WORM evidence export streams write-once segments
+
+The evidence archive no longer builds one NDJSON object from a project's whole
+governance history on every export. `EvidenceSegmentExporter` replaces
+`EvidenceWormExporter`:
+
+- Records are read in archive-key order (the inserting transaction id, then a
+  sequence shared by the three governance tables; new `archive_xid` and
+  `archive_seq` columns) a page at a time, bounded by the PostgreSQL snapshot
+  horizon so a late-committing transaction is never skipped. Each page becomes
+  one hash-chained segment object; export memory is bounded by the page size,
+  not the history.
+- `evidence_archive_segments` is the index and durable cursor. A segment is
+  planned before it is written and marked written after the sink accepts it,
+  so an interrupted export finishes the same segment, to the same bytes, on its
+  next run. A written segment is never written again. The old
+  `evidence_archives` table is no longer created or written.
+- An unchanged project is recognised by one index probe per table, without
+  reading its history.
+- `artio-orchestra evidence-archive export | verify | reconstruct` is the
+  entry point, and the Master chart runs export and verify as CronJobs
+  (`master.evidenceArchive`, off by default). Targets: `file://` (a
+  WORM-capable volume) and `s3://` (Object Lock, compliance mode); the Master
+  image now installs boto3 for the latter.
+- `/metrics` gains per-project last successful export, backlog, failures and
+  restore-verification result. See docs/retention.md.
+
 ## v1.4.0
 
 ### Removed: compatibility with earlier Artio releases

@@ -14,7 +14,7 @@ def test_master_image_installs_runtime_and_runs_unprivileged() -> None:
 
     assert "FROM python:3.11-slim-bookworm" in dockerfile
     assert "ARTIO_ORCHESTRA_REPOSITORY_ROOT=/app" in dockerfile
-    assert 'python -m pip install --no-cache-dir -c constraints.txt ".[kafka]"' in dockerfile
+    assert 'python -m pip install --no-cache-dir -c constraints.txt ".[kafka,aws]"' in dockerfile
     assert "USER 10001:10001" in dockerfile
     assert 'CMD ["uvicorn", "artio_orchestra_master.api:app"' in dockerfile
 
