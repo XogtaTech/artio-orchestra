@@ -18,7 +18,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
-from fastavro import parse_schema, schemaless_reader
+from fastavro import schemaless_reader
 
 from artio_orchestra_agent import DriverResult, OutcomeReporter
 from artio_orchestra_agent import evidence as evidence_cli
@@ -213,24 +213,22 @@ def test_any_other_job_that_exits_3_has_failed() -> None:
     assert outcome.envelope.extra_attributes == b""
 
 
-def test_committed_pending_survives_the_wire_and_reads_as_failed_to_an_older_reader(tmp_path) -> None:
+def test_committed_pending_is_its_own_status_on_the_wire(tmp_path) -> None:
     state_path = write_run_state(tmp_path / "runs" / "r1")
     bus = InMemoryBus()
     outcome = final(DriverResult(exit_code=3, error=artio_run_report(state_path)), bus=bus)
 
     record = bus.poll(TopicNames.outcomes("xogta"), "test")
     assert record is not None
-    assert CODEC.decode_outcome(record.value).status is OutcomeStatus.COMMITTED_PENDING
     assert outcome.status is OutcomeStatus.COMMITTED_PENDING
-    # The status enum on the wire is unchanged; the detail refines it.
+    assert CODEC.decode_outcome(record.value).status is OutcomeStatus.COMMITTED_PENDING
+    # A symbol of the contract's status enum, not FAILED refined by a detail.
     raw = schemaless_reader(BytesIO(record.value), CODEC._outcome_schema)
-    assert (raw["status"], raw["status_detail"]) == ("FAILED", "COMMITTED_PENDING")
-    previous = json.loads((ROOT / "schemas/outcome/outcome.avsc").read_text())
-    previous["fields"] = [field for field in previous["fields"] if field["name"] != "status_detail"]
-    named = {}
-    parse_schema(json.loads((ROOT / "schemas/envelope/envelope.avsc").read_text()), named_schemas=named)
-    old_reader = parse_schema(previous, named_schemas=named)
-    assert schemaless_reader(BytesIO(record.value), CODEC._outcome_schema, old_reader)["status"] == "FAILED"
+    assert raw["status"] == "COMMITTED_PENDING"
+    assert "status_detail" not in raw
+    schema = json.loads((ROOT / "schemas/outcome/outcome.avsc").read_text())
+    [status] = [field for field in schema["fields"] if field["name"] == "status"]
+    assert status["type"]["symbols"] == [item.value for item in OutcomeStatus]
 
 
 # ── never retried, dependants held, alerts ─────────────────────────────────

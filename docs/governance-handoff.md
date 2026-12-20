@@ -61,10 +61,10 @@ always, and the run stays `COMMITTED_PENDING` for what else is pending (a
 checkpoint is recorded by artio-run's next run of the contract); submit the
 bundle again, as below, to close the run once nothing is left.
 
-On the bus the outcome is `status: FAILED` with `status_detail:
-COMMITTED_PENDING`: the status enum did not grow, so the contract stays
-`FULL_TRANSITIVE`, and a reader that predates the detail sees a run that did
-not succeed — which holds every dependant — rather than one that did.
+On the bus `COMMITTED_PENDING` is a symbol of the outcome contract's status
+enum. Adding it was a breaking change to the contract, taken as an approved
+compatibility reset of the schema baseline (see ci/README.md): there were no
+prior deployments to stay readable by.
 
 What `COMMITTED_PENDING` means in the Master:
 

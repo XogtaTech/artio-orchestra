@@ -15,9 +15,12 @@ or archive is still pending, and records the parts in `run-state.json`
   Dependants wait (it meets no `SUCCESS`, `FAILURE` or `DONE` condition) until
   the run succeeds. `NOTIFY` actions on `FAILURE` and escalation channels are
   told, with what to do. The control file that released it is marked used.
-- On the bus it is `status: FAILED` plus the new optional outcome field
-  `status_detail: COMMITTED_PENDING`, so the outcome contract stays
-  `FULL_TRANSITIVE`.
+- On the bus it is a new symbol of the outcome contract's status enum. That
+  breaks the contract's compatibility with every earlier revision, so the
+  schema baseline (`ci/schema-baseline.txt`) is reset to the revision that adds
+  it: an approved compatibility reset (decision of 2026-12-20: there are no
+  prior deployments). A Master or Agent built before this change cannot read
+  an outcome that carries it; upgrade both together.
 - **A missing bundle on exit 3 is accepted** for a governed run and shown as
   evidence pending, instead of "governed execution did not produce its
   evidence bundle". When artio-run's `run-state.json` can be read, the outcome
