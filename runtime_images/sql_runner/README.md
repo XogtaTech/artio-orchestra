@@ -19,8 +19,19 @@ On success, stdout contains one JSON object with `status`, `row_count`, and
 errors exit 64; database or execution failures exit 1 with only the exception
 class in stderr.
 
+The image is distroless Python 3.13 (Debian 13), pinned by digest: no shell,
+no package manager, and no pip, setuptools or wheel. A multi-stage build
+installs `psycopg[binary]` (pinned by `constraints.txt`) into
+`/opt/artio-orchestra/venv` and removes the installer before the runtime
+stage. The entrypoint is the argv
+`["/opt/artio-orchestra/venv/bin/python", "/opt/artio-orchestra/sql_runner.py"]`;
+`python` on PATH is that environment's interpreter.
+
 The image runs as UID/GID 10001 with a writable `/work` directory. Build from
-the repository root because the image includes `libs/artio_orchestra_secrets`:
+the repository root because the image includes `libs/artio_orchestra_secrets`;
+`Dockerfile.dockerignore` beside the Dockerfile sets this image's build
+context, since the repository's `.dockerignore` admits only the Master and
+Agent inputs:
 
 ```bash
 docker build -f runtime_images/sql_runner/Dockerfile -t artio-orchestra-sql-runner .

@@ -1,6 +1,8 @@
 import json
 import os
+import re
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -62,7 +64,6 @@ def run_runner(
             os.environ.get("PYTHONPATH", ""),
         ),
         "ARTIO_ORCHESTRA_SQL_ENTRYPOINT": entrypoint,
-        "ARTIO_ORCHESTRA_SQL_RUNNER_PATH": str(RUNNER_ROOT / "runner.py"),
         "ARTIO_ORCHESTRA_ARTIFACT_REF": artifact_ref,
         "ARTIO_ORCHESTRA_CONNECTION_REF": connection_ref,
         "ARTIO_ORCHESTRA_SECRETS_ROOT": str(tmp_path / "secrets"),
@@ -71,7 +72,7 @@ def run_runner(
         "ARTIO_ORCHESTRA_TEST_CONNECTION": connection,
     }
     return subprocess.run(
-        [str(RUNNER_ROOT / "entrypoint.sh"), *arguments],
+        [sys.executable, str(RUNNER_ROOT / "runner.py"), *arguments],
         capture_output=True,
         check=False,
         env=environment,
@@ -124,12 +125,23 @@ def test_sql_runner_rejects_invalid_configuration(tmp_path: Path) -> None:
     assert "unsupported ARTIO_ORCHESTRA_ARTIFACT_REF" in unsupported.stderr
 
 
-def test_sql_image_runs_as_non_root_with_exec_entrypoint() -> None:
+def test_sql_image_is_distroless_without_installer_or_shell_entrypoint() -> None:
     dockerfile = (RUNNER_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    ignore = (RUNNER_ROOT / "Dockerfile.dockerignore").read_text(encoding="utf-8")
 
-    assert "FROM python:3.12-slim-bookworm" in dockerfile
-    assert 'pip install --no-cache-dir -c /tmp/constraints.txt "psycopg[binary]"' in dockerfile
-    assert "COPY constraints.txt /tmp/constraints.txt" in dockerfile
+    # Every base is digest-pinned; the runtime is distroless Python 3.13.
+    bases = re.findall(r"^FROM (\S+)", dockerfile, re.MULTILINE)
+    assert all(re.search(r"@sha256:[0-9a-f]{64}$", base) for base in bases if base != "runtime-base")
+    assert bases[0].startswith("gcr.io/distroless/python3-debian13:nonroot@")
+    assert bases[-1] == "runtime-base"
+    runtime = dockerfile[dockerfile.rindex("FROM runtime-base"):]
+    assert "RUN " not in runtime
+    # psycopg is installed in the build stage, then the installer is removed.
+    assert '-c /src/constraints.txt "psycopg[binary]"' in dockerfile
+    assert "pip uninstall --yes pip setuptools wheel" in dockerfile
     assert "USER 10001:10001" in dockerfile
-    assert 'ENTRYPOINT ["/usr/local/bin/artio-orchestra-sql-runner"]' in dockerfile
+    assert 'ENTRYPOINT ["/opt/artio-orchestra/venv/bin/python", "/opt/artio-orchestra/sql_runner.py"]' in dockerfile
     assert "libs/artio_orchestra_secrets/src/artio_orchestra_secrets" in dockerfile
+    # The repository's .dockerignore admits only the service images' inputs;
+    # this image's own context admits the runner.
+    assert "!runtime_images/sql_runner/runner.py" in ignore

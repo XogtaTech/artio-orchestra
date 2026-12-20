@@ -30,7 +30,11 @@ if [ -n "$artifact_ref" ]; then
   mkdir -p "$(dirname "$artifact_path")"
   case "$artifact_ref" in
     https://*|http://*)
-      curl --fail --location --silent --show-error --output "$artifact_path" "$artifact_ref"
+      # The image's own Python fetches it (no curl in the image). -I keeps the
+      # job's PYTHONPATH and working directory out of the download.
+      python -I -c 'import shutil, sys, urllib.request
+with urllib.request.urlopen(sys.argv[1]) as response, open(sys.argv[2], "wb") as output:
+    shutil.copyfileobj(response, output)' "$artifact_ref" "$artifact_path"
       ;;
     file://*)
       cp "${artifact_ref#file://}" "$artifact_path"
