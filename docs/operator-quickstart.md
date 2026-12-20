@@ -126,6 +126,14 @@ Local executions stream stdout/stderr to per-run log files on the agent
 kubectl exec -n artio-orchestra deploy/artio-orchestra-agent -- ls /var/lib/artio-orchestra/logs
 ```
 
+**Run committed, evidence pending** (`COMMITTED_PENDING`) — an artio-run job
+exited 3: its rows are in the destination and its evidence, checkpoint or
+archive is not. Do not rerun it; Orchestra never retries it, and its
+dependants wait. The run's `evidence` says what is pending and artio-run's
+guidance. Rebuild the bundle with `artio-run evidence retry` and submit it
+(`python -m artio_orchestra_agent.evidence submit`); the run then succeeds.
+See [governance-handoff.md](governance-handoff.md#committed-evidence-pending-artio-run-exit-3).
+
 **Job never started** — check what the scheduler is waiting on. Blocked
 gates include job-disabled, dependencies, events, resources, and SLA
 windows; the console's Overview surfaces schedule state per job.

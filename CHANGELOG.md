@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+### Added: artio-run's run states — committed, evidence pending
+
+artio-run now exits 3 when a run's rows committed and its checkpoint, evidence
+or archive is still pending, and records the parts in `run-state.json`
+(artio-ingest #64). Orchestra agrees with it. See docs/governance-handoff.md.
+
+- **`COMMITTED_PENDING`**, a new run status. The Agent reports exit 3 with it
+  for a governed dispatch or a job whose stderr carries artio-run's
+  committed-run report; any other exit 3 is `FAILED`. It is never retried: no
+  `RERUN` action or recovery-policy restart, no compensating job, no signal.
+  Dependants wait (it meets no `SUCCESS`, `FAILURE` or `DONE` condition) until
+  the run succeeds. `NOTIFY` actions on `FAILURE` and escalation channels are
+  told, with what to do. The control file that released it is marked used.
+- On the bus it is `status: FAILED` plus the new optional outcome field
+  `status_detail: COMMITTED_PENDING`, so the outcome contract stays
+  `FULL_TRANSITIVE`.
+- **A missing bundle on exit 3 is accepted** for a governed run and shown as
+  evidence pending, instead of "governed execution did not produce its
+  evidence bundle". When artio-run's `run-state.json` can be read, the outcome
+  carries its data, checkpoint and evidence states, `rows_must_not_be_resent`,
+  what is pending and the guidance.
+- **A bundle delivered later can be ingested**:
+  `POST /projects/{project_id}/runs/{run_id}/evidence` takes the bundle from
+  `artio-run evidence retry` and the Agent's attestation
+  (`python -m artio_orchestra_agent.evidence sign|submit`). The bundle must be
+  the run's (its events carry the run's dispatch id, and artio-run's run id
+  when known); the outcome consumer verifies the signature against the key of
+  the Agent that ran the job, imports it, and moves the run to `SUCCESS` at its
+  original completion time. Anything else is refused (409/422) or quarantined.
+- **Runs show their evidence**: the run API gains `evidence` — the evidence
+  state, what is pending, artio-run's run state, and the bundle's `delivery`
+  and `dq` (every verdict with its reason, including `indeterminate` and
+  `not_applicable`). The Runs page shows it under each run, and the overview
+  counts committed-pending runs. Run state is stored in the new
+  `scheduler_runs.evidence_json` column (scheduler-state schema version 5).
+- The Agent keeps the last 64 KiB of a job's stdout and stderr when it
+  truncates them at 1 MiB, rather than only the first 1 MiB: a job reports how
+  it ended last.
+
 ### Changed: the WORM evidence export streams write-once segments
 
 The evidence archive no longer builds one NDJSON object from a project's whole

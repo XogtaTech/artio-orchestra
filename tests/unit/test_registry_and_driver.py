@@ -121,9 +121,30 @@ def test_local_driver_bounds_captured_output() -> None:
 
     assert result.exit_code == 0
     stdout = result.outputs["stdout"]
-    assert len(stdout) <= 1_048_576 + len("\n...[artio-orchestra: output truncated at 1048576 bytes]") + 1
-    assert stdout.endswith("output truncated at 1048576 bytes]")
+    notice = "\n...[artio-orchestra: output truncated at 1048576 bytes; the last 65536 bytes follow]\n"
+    assert len(stdout) == 1_048_576 + len(notice)
+    assert notice in stdout
+    # The end of the stream is kept: it is where a job says how it ended.
+    assert stdout.endswith("x" * 65535 + "\n")
     assert result.error == "e" * 64 + "\n"
+
+
+def test_local_driver_keeps_the_end_of_a_long_stderr() -> None:
+    """artio-run reports a committed run in the last lines of its stderr; a
+    run that logged more than the cap must still be recognised."""
+    plan = GenericDagInterpreter().interpret(work_dispatch())
+    plan = plan.__class__(**{**plan.__dict__, "command": [
+        sys.executable, "-c",
+        "import sys; sys.stderr.write('log line\\n' * 300000); "
+        "sys.stderr.write('run committed: r-1 \\u2014 the rows are in the destination.\\n"
+        "  state: /runs/r-1/run-state.json\\n'); sys.exit(3)",
+    ], "args": []})
+
+    result = LocalCommandDriver().execute(plan)
+
+    assert result.exit_code == 3
+    assert "output truncated at 1048576 bytes" in result.error
+    assert result.error.endswith("  state: /runs/r-1/run-state.json\n")
 
 
 def test_local_driver_tees_full_output_to_log_file(tmp_path) -> None:
@@ -141,7 +162,7 @@ def test_local_driver_tees_full_output_to_log_file(tmp_path) -> None:
     contents = log_file.read_text()
     # The log file holds the full untruncated stream; the in-memory copy caps.
     assert len(contents) >= 2_100_000
-    assert result.outputs["stdout"].endswith("output truncated at 1048576 bytes]")
+    assert "output truncated at 1048576 bytes" in result.outputs["stdout"]
 
 
 def test_interruptible_driver_streams_output_while_running(tmp_path) -> None:

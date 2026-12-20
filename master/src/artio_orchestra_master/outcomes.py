@@ -1,8 +1,9 @@
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from artio_orchestra_core import ContractCodec, ContractDecodeError, Outcome
+from artio_orchestra_core import ContractCodec, ContractDecodeError, MessageType, Outcome, OutcomeStatus
 from artio_orchestra_kafka import ConsumerRetryCoordinator, DeadLetterPublisher, MessageBus, TopicNames
+from artio_orchestra_master import run_evidence
 from artio_orchestra_master.governance import GovernanceEvidenceRejected
 
 
@@ -82,15 +83,28 @@ class OutcomeConsumer:
             if self._retries is not None:
                 self._retries.succeeded(record, self._consumer_group)
             return None
+        pending_run = self._committed_pending_run(outcome)
+        if pending_run is not None:
+            return self._resolve(record, outcome, pending_run)
+        bundle = None
         if self._governance is not None:
             try:
-                self._governance.import_outcome(outcome)
+                bundle = self._import(outcome)
             except GovernanceEvidenceRejected as error:
                 self._dead_letters.quarantine(record, self._consumer_group, error)
                 if self._retries is not None:
                     self._retries.succeeded(record, self._consumer_group)
                 return None
-        recorded = self._state_sink is None or self._state_sink.record_outcome(outcome)
+        evidence = run_evidence.summary(outcome, bundle)
+        if self._state_sink is None:
+            recorded = True
+        elif evidence is None:
+            recorded = self._state_sink.record_outcome(outcome)
+        else:
+            recorded = self._state_sink.record_outcome(outcome, evidence=evidence)
+        return self._after_record(record, outcome, recorded)
+
+    def _after_record(self, record, outcome: Outcome, recorded: bool) -> Outcome:
         if self._trends is not None:
             self._trends.record_outcome(outcome)
         if self._action_executor is not None:
@@ -106,6 +120,80 @@ class OutcomeConsumer:
                 state.downstream_signals.append(signal)
         self._acknowledge(record)
         return outcome
+
+    def _import(self, outcome: Outcome):
+        importer = getattr(self._governance, "import_outcome_bundle", None)
+        if importer is not None:
+            return importer(outcome)
+        self._governance.import_outcome(outcome)
+        return None
+
+    def _committed_pending_run(self, outcome: Outcome):
+        """The committed-pending run a SUCCESS outcome resolves, if it is one.
+
+        A run is COMMITTED_PENDING until its evidence is delivered, and the
+        only SUCCESS that can arrive for that same dispatch and attempt is the
+        one carrying the delivered bundle (POST .../runs/{run_id}/evidence).
+        """
+        if (
+            outcome.status is not OutcomeStatus.SUCCESS
+            or outcome.envelope.message_type is not MessageType.OUTCOME_FINAL
+        ):
+            return None
+        get_run = getattr(self._state_sink, "get_run", None)
+        if get_run is None:
+            return None
+        try:
+            run = get_run(outcome.envelope.project_id, outcome.run_id)
+        except KeyError:
+            return None
+        if (
+            run.status is not OutcomeStatus.COMMITTED_PENDING
+            or run.correlation_id != outcome.envelope.correlation_id
+            or (run.evidence or {}).get("attempt_id") not in (None, outcome.attempt_id)
+        ):
+            return None
+        return run
+
+    def _resolve(self, record, outcome: Outcome, run) -> Optional[Outcome]:
+        """Accept a committed-pending run's delivered evidence, or refuse it.
+
+        The bundle must be this run's (run_evidence.check_bundle_for_run), and
+        it is verified and imported exactly as evidence arriving with a run is:
+        signed by the key of the Agent that ran the job. Only then does the run
+        become SUCCESS, its success actions run and its dependants are free.
+        """
+        def refuse(reason) -> None:
+            self._dead_letters.quarantine(record, self._consumer_group, reason)
+            if self._retries is not None:
+                self._retries.succeeded(record, self._consumer_group)
+
+        if self._governance is None:
+            refuse(GovernanceEvidenceRejected("no evidence importer is configured to verify the bundle"))
+            return None
+        inline = run_evidence.attributes(outcome).get(run_evidence.EVIDENCE_KEY)
+        bundle_value = inline.get("bundle") if isinstance(inline, dict) else None
+        try:
+            if bundle_value is None:
+                raise run_evidence.BundleDoesNotBelongToRun(
+                    "a committed-pending run takes its evidence as an inline bundle"
+                )
+            run_evidence.check_bundle_for_run(
+                bundle_value, outcome.envelope.project_id, run.correlation_id, run.evidence,
+            )
+            bundle = self._import(outcome)
+            if bundle is None:
+                raise GovernanceEvidenceRejected("the outcome carries no evidence bundle")
+        except (GovernanceEvidenceRejected, run_evidence.BundleDoesNotBelongToRun) as error:
+            refuse(error)
+            return None
+        evidence = run_evidence.resolved(run.evidence, outcome, bundle)
+        if not self._state_sink.resolve_committed_pending(outcome, evidence):
+            refuse(GovernanceEvidenceRejected(
+                "run {} is no longer committed-pending on this attempt".format(outcome.run_id)
+            ))
+            return None
+        return self._after_record(record, outcome, True)
 
     def _acknowledge(self, record) -> None:
         self._bus.acknowledge(record, self._consumer_group)

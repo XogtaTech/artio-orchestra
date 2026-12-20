@@ -1,4 +1,5 @@
 import os
+import hashlib
 import json
 import re
 import logging
@@ -23,6 +24,10 @@ from artio_orchestra_core import (
     CancelExecution,
     ContractCodec,
     Dataset,
+    Envelope,
+    MessageType,
+    Outcome,
+    canonical_bundle,
     DatasetCriticality,
     DatasetLifecycleState,
     DatasetVersion,
@@ -55,7 +60,12 @@ from artio_orchestra_identity.oidc_issuer import (
     load_public_keys,
 )
 from artio_orchestra_kafka import TopicNames
-from artio_orchestra_master.dispatch_outbox import DispatchRecord, PostgresDispatchOutbox
+from artio_orchestra_master import run_evidence
+from artio_orchestra_master.dispatch_outbox import (
+    DispatchRecord,
+    DuplicateDispatchError,
+    PostgresDispatchOutbox,
+)
 from artio_orchestra_master.dataset_registry import PostgresDatasetRegistry
 from artio_orchestra_master.project_registry import PostgresProjectRegistry
 from artio_orchestra_master.evidence_store import PostgresEvidenceStore
@@ -559,6 +569,70 @@ class RunView(BaseModel):
     downstream_signals: List[str]
     updated_at: datetime
     attempts: List[RunAttemptView] = Field(default_factory=list)
+    evidence: Optional["RunEvidenceView"] = None
+
+
+class DeliveryView(BaseModel):
+    """The bundle's ``delivery``: what happened to the run's rows and checkpoint."""
+    data: Optional[str] = None
+    checkpoint: Optional[str] = None
+    rows_must_not_be_resent: Optional[bool] = None
+
+
+class DQResultView(BaseModel):
+    """One data-quality verdict from the bundle's ``dq``: pass, warn, fail,
+    not_applicable (nothing to compare) or indeterminate (could not compare).
+    Neither of the last two is a pass."""
+    check: str
+    verdict: str
+    detail: Optional[str] = None
+    reason: Optional[str] = None
+    on_fail: Optional[str] = None
+
+
+class RunStateView(BaseModel):
+    """artio-run's run-state.json, as the Agent read it when the run ended."""
+    model_config = ConfigDict(extra="allow")
+    native_run_id: Optional[str] = None
+    data: Optional[str] = None
+    checkpoint: Optional[str] = None
+    evidence: Optional[str] = None
+    rows_must_not_be_resent: Optional[bool] = None
+    guidance: Optional[str] = None
+    run_dir: Optional[str] = None
+    pending: List[str] = Field(default_factory=list)
+
+
+class RunEvidenceView(BaseModel):
+    """A run's evidence. ``evidence`` is DELIVERED (Orchestra holds the signed
+    bundle), PENDING (it is expected and has not arrived) or NOT_REQUESTED."""
+    evidence: str
+    agent_id: Optional[str] = None
+    native_run_id: Optional[str] = None
+    pending: List[str] = Field(default_factory=list)
+    run_state: Optional[RunStateView] = None
+    delivery: Optional[DeliveryView] = None
+    dq: List[DQResultView] = Field(default_factory=list)
+    resolved_at: Optional[datetime] = None
+
+
+RunView.model_rebuild()
+
+
+class RunEvidenceInput(BaseModel):
+    """A run's evidence bundle, delivered after the run, and the Agent's
+    attestation of it (``python -m artio_orchestra_agent.evidence sign``)."""
+    bundle: Dict[str, Any]
+    attestation: Dict[str, Any]
+
+
+class RunEvidenceSubmissionView(BaseModel):
+    project_id: str
+    run_id: str
+    correlation_id: str
+    native_run_id: Optional[str]
+    dispatch_id: str
+    status: Literal["QUEUED"] = "QUEUED"
 
 
 class ReportInput(BaseModel):
@@ -2497,6 +2571,138 @@ def create_api(
             return RunView(**asdict(states.get_run(project_id, run_id)))
         except KeyError as error:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+
+    @application.post(
+        "/projects/{project_id}/runs/{run_id}/evidence",
+        response_model=RunEvidenceSubmissionView,
+        status_code=status.HTTP_202_ACCEPTED,
+    )
+    def submit_run_evidence(
+        request: Request,
+        run_id: str,
+        payload: RunEvidenceInput,
+        project_id: str = Depends(authorize_project),
+    ):
+        """Deliver a committed-pending run's evidence bundle, rebuilt after
+        the run (``artio-run evidence retry``) and signed by the Agent that
+        ran it.
+
+        The bundle must be this run's: its evidence events carry the run's
+        dispatch id and, when the run reported one, artio-run's run id. It is
+        queued as the run's final outcome; the outcome consumer verifies the
+        signature against the Agent's key, imports it, and moves the run to
+        SUCCESS — or quarantines it, saying why, as it does any evidence that
+        fails verification.
+        """
+        try:
+            run = states.get_run(project_id, run_id)
+        except KeyError as error:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
+        if run.status is not OutcomeStatus.COMMITTED_PENDING:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="run {} is {}; only a committed-pending run takes a delivered bundle".format(
+                    run_id, run.status.value
+                ),
+            )
+        recorded = run.evidence or {}
+        agent_id = recorded.get("agent_id")
+        if not agent_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="run {} does not record which Agent ran it, so a bundle cannot be verified".format(run_id),
+            )
+        try:
+            run_evidence.check_bundle_for_run(payload.bundle, project_id, run.correlation_id, recorded)
+        except run_evidence.BundleDoesNotBelongToRun as error:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
+        attestation = payload.attestation
+        if not all(isinstance(attestation.get(name), str) and attestation[name] for name in ("algorithm", "key_id", "signature")):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="the attestation requires algorithm, key_id and signature",
+            )
+        attempt = next(
+            (item for item in run.attempts if item.attempt_id == recorded.get("attempt_id")),
+            run.attempts[-1] if run.attempts else None,
+        )
+        tenant_id = projects.tenant_of(project_id)
+        if tenant_id is None:
+            try:
+                tenant_id = schedules.get(project_id, run.job_id).tenant_id
+            except KeyError as error:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT, detail="project {} has no tenant".format(project_id),
+                ) from error
+        canonical = canonical_bundle(payload.bundle)
+        if len(canonical) > run_evidence.MAXIMUM_INLINE_BUNDLE_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="the bundle is larger than {} bytes".format(run_evidence.MAXIMUM_INLINE_BUNDLE_BYTES),
+            )
+        digest = hashlib.sha256(canonical).hexdigest()
+        identity = "artio-orchestra-evidence:{}:{}:{}".format(project_id, run_id, digest)
+        now = datetime.now(timezone.utc)
+        now = now.replace(microsecond=(now.microsecond // 1000) * 1000)
+        outcome = Outcome(
+            envelope=Envelope(
+                message_id=str(uuid5(NAMESPACE_URL, identity)),
+                correlation_id=run.correlation_id,
+                message_type=MessageType.OUTCOME_FINAL,
+                timestamp=now,
+                source=agent_id,
+                target="master.outcome-consumer",
+                project_id=project_id,
+                tenant_id=tenant_id,
+                extra_attributes=json.dumps(
+                    {
+                        run_evidence.EVIDENCE_KEY: {
+                            "schema_version": "1.0.0",
+                            "attestation": attestation,
+                            "bundle": payload.bundle,
+                        }
+                    },
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ).encode("utf-8"),
+            ),
+            job_id=run.job_id,
+            run_id=run.run_id,
+            schedule_instance_id=run.run_id,
+            attempt_id=attempt.attempt_id if attempt else "",
+            attempt_number=attempt.attempt_number if attempt else 0,
+            parent_attempt_id=attempt.parent_attempt_id if attempt else None,
+            status=OutcomeStatus.SUCCESS,
+            started_at=run.started_at,
+            ended_at=run.ended_at,
+            duration_ms=run.duration_ms,
+            exit_code=run.exit_code,
+            error=run.error,
+            metrics=dict(run.metrics),
+            outputs=dict(run.outputs),
+            artifact_refs=list(run.artifact_refs),
+            produced_datasets=list(run.produced_datasets),
+            downstream_signals=list(run.downstream_signals),
+        )
+        dispatch_id = str(uuid5(NAMESPACE_URL, identity + ":dispatch"))
+        try:
+            dispatch_outbox.enqueue(DispatchRecord(
+                dispatch_id=dispatch_id,
+                project_id=project_id,
+                topic=TopicNames.outcomes(tenant_id),
+                key=project_id,
+                value=codec.encode(outcome),
+                created_at=now,
+            ))
+        except DuplicateDispatchError:
+            pass  # the same bundle, submitted again: already queued
+        return RunEvidenceSubmissionView(
+            project_id=project_id,
+            run_id=run.run_id,
+            correlation_id=run.correlation_id,
+            native_run_id=payload.bundle.get("native_run_id"),
+            dispatch_id=dispatch_id,
+        )
 
     @application.post(
         "/projects/{project_id}/runs/{run_id}/cancel",

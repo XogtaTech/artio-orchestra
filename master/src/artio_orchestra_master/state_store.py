@@ -2,7 +2,7 @@ import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from threading import RLock
-from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 from uuid import uuid4
 
 from artio_orchestra_core import Outcome, OutcomeStatus
@@ -44,6 +44,8 @@ class RunRecord:
     downstream_signals: List[str]
     updated_at: datetime
     attempts: List[RunAttemptRecord] = field(default_factory=list)
+    # The run's evidence: artio_orchestra_master.run_evidence.summary.
+    evidence: Optional[Dict[str, Any]] = None
 
 
 class PostgresSchedulerStateStore:
@@ -199,145 +201,178 @@ class PostgresSchedulerStateStore:
             for row in rows
         ]
 
-    def record_outcome(self, outcome: Outcome) -> bool:
+    def record_outcome(self, outcome: Outcome, evidence: Optional[Mapping[str, Any]] = None) -> bool:
+        with self._lock, self._connection:
+            return self._record_outcome(outcome, evidence)
+
+    def resolve_committed_pending(self, outcome: Outcome, evidence: Mapping[str, Any]) -> bool:
+        """Record a committed-pending run's delivered evidence as its final
+        outcome — only while the run is still COMMITTED_PENDING on the same
+        dispatch and attempt. Returns False, recording nothing, otherwise."""
+        with self._lock, self._connection:
+            row = self._connection.execute(
+                """
+                SELECT status, correlation_id, evidence_json FROM scheduler_runs
+                WHERE project_id = %s AND run_id = %s
+                FOR UPDATE
+                """,
+                (outcome.envelope.project_id, outcome.run_id),
+            ).fetchone()
+            if (
+                row is None
+                or row["status"] != OutcomeStatus.COMMITTED_PENDING.value
+                or row["correlation_id"] != outcome.envelope.correlation_id
+            ):
+                return False
+            previous = json.loads(row["evidence_json"]) if row["evidence_json"] else {}
+            if previous.get("attempt_id") not in (None, outcome.attempt_id):
+                return False
+            return self._record_outcome(outcome, evidence)
+
+    def _record_outcome(self, outcome: Outcome, evidence: Optional[Mapping[str, Any]]) -> bool:
         project_id = outcome.envelope.project_id
         observed_at = (outcome.ended_at or outcome.started_at or outcome.envelope.timestamp)
         normalized = observed_at.astimezone(timezone.utc).isoformat()
-        with self._lock, self._connection:
-            inserted = self._connection.execute(
-                """
-                INSERT INTO scheduler_outcome_messages (
-                    message_id, project_id, job_id, observed_at
-                ) VALUES (%s, %s, %s, %s)
-                ON CONFLICT DO NOTHING
-                """,
-                (outcome.envelope.message_id, project_id, outcome.job_id, normalized),
+        inserted = self._connection.execute(
+            """
+            INSERT INTO scheduler_outcome_messages (
+                message_id, project_id, job_id, observed_at
+            ) VALUES (%s, %s, %s, %s)
+            ON CONFLICT DO NOTHING
+            """,
+            (outcome.envelope.message_id, project_id, outcome.job_id, normalized),
+        )
+        if inserted.rowcount == 0:
+            return False
+        if outcome.status is not OutcomeStatus.RUNNING:
+            self._connection.execute(
+                "DELETE FROM scheduler_inflight WHERE message_id = %s",
+                (outcome.envelope.correlation_id,),
             )
-            if inserted.rowcount == 0:
-                return False
-            if outcome.status is not OutcomeStatus.RUNNING:
-                self._connection.execute(
-                    "DELETE FROM scheduler_inflight WHERE message_id = %s",
-                    (outcome.envelope.correlation_id,),
-                )
-            if outcome.status is OutcomeStatus.SKIPPED:
-                # Nothing ran: a watch that expired, a duplicate watcher. The
-                # job's last real outcome stands for its dependents.
-                return True
+        if outcome.status is OutcomeStatus.SKIPPED:
+            # Nothing ran: a watch that expired, a duplicate watcher. The
+            # job's last real outcome stands for its dependents.
+            return True
+        self._connection.execute(
+            """
+            INSERT INTO scheduler_job_outcomes (
+                project_id, job_id, status, observed_at, exit_code, outputs_json
+            ) VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT(project_id, job_id) DO UPDATE SET
+                status = excluded.status,
+                observed_at = excluded.observed_at,
+                exit_code = excluded.exit_code,
+                outputs_json = excluded.outputs_json
+            WHERE excluded.observed_at >= scheduler_job_outcomes.observed_at
+            """,
+            (project_id, outcome.job_id, outcome.status.value, normalized, outcome.exit_code,
+             json.dumps(dict(outcome.outputs or {}), sort_keys=True)),
+        )
+        # A committed-pending run raises no signal: what waits on it waits
+        # until its evidence arrives, which records the signals then.
+        signals = (
+            () if outcome.status is OutcomeStatus.COMMITTED_PENDING
+            else outcome.downstream_signals
+        )
+        self._connection.executemany(
+            """
+            INSERT INTO scheduler_signals (project_id, signal, produced_at)
+            VALUES (%s, %s, %s)
+            ON CONFLICT(project_id, signal) DO UPDATE SET produced_at = excluded.produced_at
+            """,
+            ((project_id, signal, normalized) for signal in signals),
+        )
+        self._connection.execute(
+            """
+            INSERT INTO scheduler_run_attempts (
+                project_id, schedule_instance_id, attempt_id, attempt_number,
+                parent_attempt_id, status, started_at, ended_at, duration_ms,
+                exit_code, error, updated_at
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT(project_id, attempt_id) DO UPDATE SET
+                status = excluded.status,
+                started_at = COALESCE(excluded.started_at, scheduler_run_attempts.started_at),
+                ended_at = excluded.ended_at,
+                duration_ms = excluded.duration_ms,
+                exit_code = excluded.exit_code,
+                error = excluded.error,
+                updated_at = excluded.updated_at
+            WHERE excluded.updated_at >= scheduler_run_attempts.updated_at
+            """,
+            (
+                project_id,
+                outcome.schedule_instance_id,
+                outcome.attempt_id,
+                outcome.attempt_number,
+                outcome.parent_attempt_id,
+                outcome.status.value,
+                outcome.started_at.astimezone(timezone.utc).isoformat()
+                if outcome.started_at else None,
+                outcome.ended_at.astimezone(timezone.utc).isoformat()
+                if outcome.ended_at else None,
+                outcome.duration_ms,
+                outcome.exit_code,
+                outcome.error,
+                normalized,
+            ),
+        )
+        self._connection.execute(
+            """
+            INSERT INTO scheduler_runs (
+                project_id, run_id, job_id, correlation_id, status,
+                started_at, ended_at, duration_ms, exit_code, error,
+                metrics_json, outputs_json, artifact_refs_json,
+                produced_datasets_json, downstream_signals_json, updated_at,
+                evidence_json
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT(project_id, run_id) DO UPDATE SET
+                job_id = excluded.job_id,
+                correlation_id = excluded.correlation_id,
+                status = excluded.status,
+                started_at = COALESCE(excluded.started_at, scheduler_runs.started_at),
+                ended_at = excluded.ended_at,
+                duration_ms = excluded.duration_ms,
+                exit_code = excluded.exit_code,
+                error = excluded.error,
+                metrics_json = excluded.metrics_json,
+                outputs_json = excluded.outputs_json,
+                artifact_refs_json = excluded.artifact_refs_json,
+                produced_datasets_json = excluded.produced_datasets_json,
+                downstream_signals_json = excluded.downstream_signals_json,
+                updated_at = excluded.updated_at,
+                evidence_json = COALESCE(excluded.evidence_json, scheduler_runs.evidence_json)
+            WHERE excluded.updated_at >= scheduler_runs.updated_at
+            """,
+            (
+                project_id,
+                outcome.run_id,
+                outcome.job_id,
+                outcome.envelope.correlation_id,
+                outcome.status.value,
+                outcome.started_at.astimezone(timezone.utc).isoformat()
+                if outcome.started_at else None,
+                outcome.ended_at.astimezone(timezone.utc).isoformat()
+                if outcome.ended_at else None,
+                outcome.duration_ms,
+                outcome.exit_code,
+                outcome.error,
+                json.dumps(outcome.metrics, sort_keys=True),
+                json.dumps(outcome.outputs, sort_keys=True),
+                json.dumps(outcome.artifact_refs),
+                json.dumps(outcome.produced_datasets),
+                json.dumps(outcome.downstream_signals),
+                normalized,
+                json.dumps(dict(evidence), sort_keys=True) if evidence is not None else None,
+            ),
+        )
+        if outcome.envelope.message_type.value == "OUTCOME_FINAL":
             self._connection.execute(
                 """
-                INSERT INTO scheduler_job_outcomes (
-                    project_id, job_id, status, observed_at, exit_code, outputs_json
-                ) VALUES (%s, %s, %s, %s, %s, %s)
-                ON CONFLICT(project_id, job_id) DO UPDATE SET
-                    status = excluded.status,
-                    observed_at = excluded.observed_at,
-                    exit_code = excluded.exit_code,
-                    outputs_json = excluded.outputs_json
-                WHERE excluded.observed_at >= scheduler_job_outcomes.observed_at
+                UPDATE scheduler_resource_reservations SET released_at = %s
+                WHERE message_id = %s AND released_at IS NULL
                 """,
-                (project_id, outcome.job_id, outcome.status.value, normalized, outcome.exit_code,
-                 json.dumps(dict(outcome.outputs or {}), sort_keys=True)),
+                (normalized, outcome.envelope.correlation_id),
             )
-            self._connection.executemany(
-                """
-                INSERT INTO scheduler_signals (project_id, signal, produced_at)
-                VALUES (%s, %s, %s)
-                ON CONFLICT(project_id, signal) DO UPDATE SET produced_at = excluded.produced_at
-                """,
-                (
-                    (project_id, signal, normalized)
-                    for signal in outcome.downstream_signals
-                ),
-            )
-            self._connection.execute(
-                """
-                INSERT INTO scheduler_run_attempts (
-                    project_id, schedule_instance_id, attempt_id, attempt_number,
-                    parent_attempt_id, status, started_at, ended_at, duration_ms,
-                    exit_code, error, updated_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT(project_id, attempt_id) DO UPDATE SET
-                    status = excluded.status,
-                    started_at = COALESCE(excluded.started_at, scheduler_run_attempts.started_at),
-                    ended_at = excluded.ended_at,
-                    duration_ms = excluded.duration_ms,
-                    exit_code = excluded.exit_code,
-                    error = excluded.error,
-                    updated_at = excluded.updated_at
-                WHERE excluded.updated_at >= scheduler_run_attempts.updated_at
-                """,
-                (
-                    project_id,
-                    outcome.schedule_instance_id,
-                    outcome.attempt_id,
-                    outcome.attempt_number,
-                    outcome.parent_attempt_id,
-                    outcome.status.value,
-                    outcome.started_at.astimezone(timezone.utc).isoformat()
-                    if outcome.started_at else None,
-                    outcome.ended_at.astimezone(timezone.utc).isoformat()
-                    if outcome.ended_at else None,
-                    outcome.duration_ms,
-                    outcome.exit_code,
-                    outcome.error,
-                    normalized,
-                ),
-            )
-            self._connection.execute(
-                """
-                INSERT INTO scheduler_runs (
-                    project_id, run_id, job_id, correlation_id, status,
-                    started_at, ended_at, duration_ms, exit_code, error,
-                    metrics_json, outputs_json, artifact_refs_json,
-                    produced_datasets_json, downstream_signals_json, updated_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT(project_id, run_id) DO UPDATE SET
-                    job_id = excluded.job_id,
-                    correlation_id = excluded.correlation_id,
-                    status = excluded.status,
-                    started_at = COALESCE(excluded.started_at, scheduler_runs.started_at),
-                    ended_at = excluded.ended_at,
-                    duration_ms = excluded.duration_ms,
-                    exit_code = excluded.exit_code,
-                    error = excluded.error,
-                    metrics_json = excluded.metrics_json,
-                    outputs_json = excluded.outputs_json,
-                    artifact_refs_json = excluded.artifact_refs_json,
-                    produced_datasets_json = excluded.produced_datasets_json,
-                    downstream_signals_json = excluded.downstream_signals_json,
-                    updated_at = excluded.updated_at
-                WHERE excluded.updated_at >= scheduler_runs.updated_at
-                """,
-                (
-                    project_id,
-                    outcome.run_id,
-                    outcome.job_id,
-                    outcome.envelope.correlation_id,
-                    outcome.status.value,
-                    outcome.started_at.astimezone(timezone.utc).isoformat()
-                    if outcome.started_at else None,
-                    outcome.ended_at.astimezone(timezone.utc).isoformat()
-                    if outcome.ended_at else None,
-                    outcome.duration_ms,
-                    outcome.exit_code,
-                    outcome.error,
-                    json.dumps(outcome.metrics, sort_keys=True),
-                    json.dumps(outcome.outputs, sort_keys=True),
-                    json.dumps(outcome.artifact_refs),
-                    json.dumps(outcome.produced_datasets),
-                    json.dumps(outcome.downstream_signals),
-                    normalized,
-                ),
-            )
-            if outcome.envelope.message_type.value == "OUTCOME_FINAL":
-                self._connection.execute(
-                    """
-                    UPDATE scheduler_resource_reservations SET released_at = %s
-                    WHERE message_id = %s AND released_at IS NULL
-                    """,
-                    (normalized, outcome.envelope.correlation_id),
-                )
         return True
 
     def list_runs(
@@ -410,6 +445,7 @@ class PostgresSchedulerStateStore:
             downstream_signals=json.loads(row["downstream_signals_json"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
             attempts=self._attempts_for(row["project_id"], row["run_id"]),
+            evidence=json.loads(row["evidence_json"]) if row["evidence_json"] else None,
         )
 
     def _attempts_for(self, project_id: str, schedule_instance_id: str) -> List[RunAttemptRecord]:

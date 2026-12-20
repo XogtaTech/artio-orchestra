@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 from artio_orchestra_core import ExecutionMode
 
 from artio_orchestra_agent.generic_dag import ExecutionPlan
+from artio_orchestra_agent.run_state import RUN_STATE_KEY
 
 
 GOVERNANCE_KEY = "artio_orchestra_governance"
@@ -124,43 +125,91 @@ class GovernanceEvidenceCollector:
         self._uri_publisher = uri_publisher
         self._signer = signer
 
-    def collect(self, handoff: Optional[GovernanceHandoff], producer_attributes: bytes) -> bytes:
+    def collect(
+        self,
+        handoff: Optional[GovernanceHandoff],
+        producer_attributes: bytes,
+        committed_pending: bool = False,
+        run_state: Optional[Mapping[str, object]] = None,
+    ) -> bytes:
+        """The outcome's extra attributes: the signed evidence bundle, the
+        run's state when it reported one, and the producer's own attributes.
+
+        ``committed_pending`` is a run whose data committed and whose
+        evidence may not have been written yet (artio-run exit 3). A missing
+        bundle is then not a broken handoff but evidence still to come:
+        nothing is signed, the run state says evidence is pending, and the
+        bundle arrives later through ``POST .../runs/{run_id}/evidence``.
+        """
         if handoff is None:
-            return producer_attributes
+            if run_state is None:
+                return producer_attributes
+            return _payload({RUN_STATE_KEY: dict(run_state)}, producer_attributes)
         try:
-            stat = handoff.evidence_path.stat()
+            try:
+                stat = handoff.evidence_path.stat()
+            except FileNotFoundError:
+                if not committed_pending:
+                    raise
+                state = dict(run_state or {})
+                # Whatever artio-run recorded, the bundle is not here: the
+                # evidence is pending as far as Orchestra can see.
+                state["evidence"] = "pending" if state.get("evidence") != "failed" else "failed"
+                if "evidence" not in state.get("pending", []):
+                    state["pending"] = [*state.get("pending", []), "evidence"]
+                state["bundle_received"] = False
+                return _payload({RUN_STATE_KEY: state}, producer_attributes)
             with handoff.evidence_path.open(encoding="utf-8") as stream:
                 bundle = json.load(stream)
             _validate_bundle(bundle)
-            if self._signer is None:
-                raise ValueError("governance evidence signer is not configured")
-            evidence = {
-                "schema_version": HANDOFF_SCHEMA_VERSION,
-                "attestation": self._signer.sign(bundle),
-            }
-            if stat.st_size <= self._maximum_bytes and handoff.evidence_uri is None:
-                evidence["bundle"] = bundle
-            else:
-                if handoff.evidence_uri is None or self._uri_publisher is None:
-                    raise ValueError(
-                        "Artio Orchestra evidence bundle requires a configured durable URI publisher"
-                    )
-                self._uri_publisher.publish_json(handoff.evidence_path, handoff.evidence_uri)
-                evidence.update(
-                    {"transport": "URI", "evidence_uri": handoff.evidence_uri}
-                )
+            evidence = self.attest(bundle, stat.st_size, handoff.evidence_path, handoff.evidence_uri)
             payload = {EVIDENCE_KEY: evidence}
-            if producer_attributes:
-                payload["producer_extra_attributes_base64"] = b64encode(
-                    producer_attributes
-                ).decode("ascii")
-            return json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+            if run_state is not None:
+                payload[RUN_STATE_KEY] = {**dict(run_state), "bundle_received": True}
+            return _payload(payload, producer_attributes)
         except FileNotFoundError as error:
             raise ValueError("governed execution did not produce its evidence bundle") from error
         except json.JSONDecodeError as error:
             raise ValueError("Artio Orchestra evidence bundle is not valid JSON") from error
         finally:
             handoff.cleanup()
+
+    def attest(
+        self,
+        bundle: Mapping[str, object],
+        size: int,
+        path: Optional[Path] = None,
+        evidence_uri: Optional[str] = None,
+    ) -> dict:
+        """The signed evidence descriptor for a bundle: inline when it is
+        small and no durable URI was asked for, published otherwise."""
+        if self._signer is None:
+            raise ValueError("governance evidence signer is not configured")
+        evidence = {
+            "schema_version": HANDOFF_SCHEMA_VERSION,
+            "attestation": self._signer.sign(bundle),
+        }
+        if size <= self._maximum_bytes and evidence_uri is None:
+            evidence["bundle"] = bundle
+            return evidence
+        if evidence_uri is None or self._uri_publisher is None or path is None:
+            raise ValueError(
+                "Artio Orchestra evidence bundle requires a configured durable URI publisher"
+            )
+        self._uri_publisher.publish_json(path, evidence_uri)
+        evidence.update({"transport": "URI", "evidence_uri": evidence_uri})
+        return evidence
+
+
+def _payload(document: dict, producer_attributes: bytes) -> bytes:
+    if producer_attributes:
+        document["producer_extra_attributes_base64"] = b64encode(producer_attributes).decode("ascii")
+    return json.dumps(document, separators=(",", ":"), sort_keys=True).encode("utf-8")
+
+
+def validate_bundle(bundle: object) -> None:
+    """The checks a bundle passes before the Agent signs it."""
+    _validate_bundle(bundle)
 
 
 def _governance_specification(payload: bytes) -> Optional[Mapping[str, object]]:

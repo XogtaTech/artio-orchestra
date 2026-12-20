@@ -35,3 +35,95 @@ URI configuration raises a governance rejection and is sent to dead letters.
 Resolver and database operational failures retain the normal durable retry
 path. Local context, evidence, and spool directory are deleted after collection
 or failed reporting so governed executions do not accumulate temporary files.
+
+## Committed, evidence pending (artio-run exit 3)
+
+artio-run separates a run into its data, its checkpoint and its evidence, and
+exits **3** when the rows committed and the checkpoint, the evidence bundle or
+the archive is still to be done. Exit 1 is a failure; exit 3 is not, and
+running it again would send the rows a second time.
+
+The Agent reports exit 3 as **`COMMITTED_PENDING`** when the job speaks
+artio-run's contract: the dispatch is governed, or the job's stderr carries
+artio-run's committed-run report (`run committed: <run id>` …
+`state: <run dir>/run-state.json`). Any other job that exits 3 has `FAILED`.
+The Agent keeps the last 64 KiB of a job's output when it truncates it, so the
+report survives a long log. When the report names a readable
+`run-state.json`, the outcome carries what it says under
+`artio_orchestra_run_state`: data, checkpoint and evidence states,
+`rows_must_not_be_resent`, what is pending and artio-run's guidance.
+
+For a governed run, a missing bundle on exit 3 is evidence still to come, not
+a broken handoff: nothing is signed, the outcome says evidence is pending, and
+the spool is removed as usual. (A non-zero exit other than 3 without a bundle
+is still refused.) If the bundle was written, it is signed and imported as
+always, and the run stays `COMMITTED_PENDING` for what else is pending (a
+checkpoint is recorded by artio-run's next run of the contract); submit the
+bundle again, as below, to close the run once nothing is left.
+
+On the bus the outcome is `status: FAILED` with `status_detail:
+COMMITTED_PENDING`: the status enum did not grow, so the contract stays
+`FULL_TRANSITIVE`, and a reader that predates the detail sees a run that did
+not succeed — which holds every dependant — rather than one that did.
+
+What `COMMITTED_PENDING` means in the Master:
+
+| | |
+|---|---|
+| Retries | Never. No `RERUN` action and no recovery-policy restart fires, whatever the job's `retries`, `restartExitCodes` or error matchers say. |
+| Compensation | Never: no `FORCE_DOWNSTREAM` and no `SET_SIGNAL`. The run raises none of its `downstream_signals` until it succeeds. |
+| Dependants | Wait. `COMMITTED_PENDING` satisfies none of the `SUCCESS`, `FAILURE` or `DONE` conditions (`STARTED` is met), and a dependency-only job gets no slot. They run when the run becomes `SUCCESS`, for the run's own completion time, or after the job's next run. |
+| Alerts | `NOTIFY` actions configured on `FAILURE`, and a recovery policy's `escalationChannels`, fire once; the message says the rows must not be resent and how to deliver what is pending. |
+| Control file | Marked used, as on success: it must not release the same window again. |
+
+### Delivering the evidence later
+
+The Agent's evidence path is temporary, so a bundle rebuilt later comes back
+through the Master's API:
+
+1. On the host that ran the job, rebuild the bundle without moving data:
+   `artio-run evidence retry <run dir|run id> -contract <contract.yaml>
+   -artio-orchestra-context <context.json> -evidence-out bundle.json`. The
+   context must be the run's own (its `correlation_id` is the dispatch id).
+2. Sign it with the Agent's key and submit it for the run:
+
+   ```sh
+   python -m artio_orchestra_agent.evidence submit bundle.json \
+     --master https://orchestra.example --project finance --run <run id> \
+     --token-file /path/to/token
+   ```
+
+   `sign` instead of `submit` prints the `{bundle, attestation}` body for
+   `POST /projects/{project_id}/runs/{run_id}/evidence`. The key and its id are
+   read as the Agent reads them (`ARTIO_ORCHESTRA_GOVERNANCE_SIGNING_KEY`,
+   `ARTIO_ORCHESTRA_GOVERNANCE_SIGNING_KEY_ID`).
+
+A job that ran artio-run without the governance handoff (its own context
+file) is closed the same way, with a context whose `correlation_id` is the
+run's `correlation_id`: that is what binds evidence to an Orchestra run.
+Until a bundle is accepted the run stays `COMMITTED_PENDING`; the job's next
+run that finishes is what its dependants then follow. Bundles are taken
+inline, up to 512 KiB.
+
+The API refuses a run that is not `COMMITTED_PENDING` (409), and a bundle that
+is not the run's (422): its evidence events must carry the run's dispatch id,
+it must name artio-run's run id when the run reported one, and a bundle with
+no evidence event names no run and is refused. An accepted submission is queued
+(202) as the run's final outcome through the dispatch outbox. The outcome
+consumer then verifies the signature against the key of the Agent that ran the
+job — the same verification as evidence arriving with a run — imports the
+bundle and moves the run to `SUCCESS`, keeping its original completion time and
+exit code; success actions run then, and dependants are released. A bundle
+whose signature does not verify is quarantined to dead letters with the reason,
+and the run stays `COMMITTED_PENDING`.
+
+### What the console and API show
+
+`GET /projects/{project_id}/runs` and `/runs/{run_id}` carry `evidence` for a
+run that has any: `evidence` (`DELIVERED`, `PENDING` or `NOT_REQUESTED`),
+`pending`, artio-run's `native_run_id` and `run_state` (with its guidance), and
+the bundle's `delivery` (data, checkpoint, `rows_must_not_be_resent`) and `dq`
+— every verdict with its reason, so `not_applicable` (nothing to compare) and
+`indeterminate` (could not compare) are never read as a pass. The Runs page
+shows the same under each run, and the overview counts committed-pending runs
+under *Needs attention*.

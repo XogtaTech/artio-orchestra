@@ -91,7 +91,10 @@ class ContractCodec:
     def encode(self, message: Message) -> bytes:
         schema = self._schema_for(type(message))
         buffer = BytesIO()
-        schemaless_writer(buffer, schema, self._to_record(message))
+        record = self._to_record(message)
+        if isinstance(message, Outcome):
+            record = _outcome_wire_status(record)
+        schemaless_writer(buffer, schema, record)
         return buffer.getvalue()
 
     def decode_dispatch(self, payload: bytes) -> WorkDispatch:
@@ -200,9 +203,13 @@ class ContractCodec:
 
     @classmethod
     def _outcome_from_record(cls, record: Dict[str, Any]) -> Outcome:
+        status = OutcomeStatus(record.pop("status"))
+        detail = record.pop("status_detail", None)
+        if status is OutcomeStatus.FAILED and detail == OutcomeStatus.COMMITTED_PENDING.value:
+            status = OutcomeStatus.COMMITTED_PENDING
         return Outcome(
             envelope=cls._envelope_from_record(record.pop("envelope")),
-            status=OutcomeStatus(record.pop("status")),
+            status=status,
             **record,
         )
 
@@ -237,3 +244,18 @@ def _enum_values(value: Any) -> Any:
     if hasattr(value, "value"):
         return value.value
     return value
+
+
+# Statuses the outcome contract's status enum cannot carry without breaking
+# FULL_TRANSITIVE compatibility travel as the nearest status it has, refined
+# by status_detail. COMMITTED_PENDING is FAILED on the wire: a reader that
+# predates the detail sees a run that did not succeed, which keeps every
+# dependant waiting, rather than one that did.
+_WIRE_STATUS = {OutcomeStatus.COMMITTED_PENDING.value: OutcomeStatus.FAILED.value}
+
+
+def _outcome_wire_status(record: Dict[str, Any]) -> Dict[str, Any]:
+    status = record["status"]
+    record["status_detail"] = status if status in _WIRE_STATUS else None
+    record["status"] = _WIRE_STATUS.get(status, status)
+    return record

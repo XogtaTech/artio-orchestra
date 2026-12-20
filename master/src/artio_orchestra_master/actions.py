@@ -82,12 +82,19 @@ class NotificationEnqueuer:
             outcome.envelope.correlation_id,
             action_index,
         )
+        body = "Run {} ended with {}".format(outcome.run_id, outcome.status.value)
+        if outcome.status is OutcomeStatus.COMMITTED_PENDING:
+            body += (
+                ". Its rows are in the destination: do not run it again or resend them. "
+                "Deliver what is pending (artio-run evidence retry, then submit the bundle "
+                "to POST /projects/{}/runs/{}/evidence); the run then succeeds."
+            ).format(outcome.envelope.project_id, outcome.run_id)
         self._outbox.enqueue(Notification(
             str(uuid5(NAMESPACE_URL, key)),
             outcome.envelope.project_id,
             channel,
-            "{} {}".format(outcome.job_id, outcome.status.value.lower()),
-            "Run {} ended with {}".format(outcome.run_id, outcome.status.value),
+            "{} {}".format(outcome.job_id, outcome.status.value.lower().replace("_", " ")),
+            body,
             outcome.ended_at or outcome.envelope.timestamp,
         ))
 
@@ -200,8 +207,15 @@ class PostRunActionExecutor:
         policy = getattr(job, "recovery_policy", None)
         policy_actions = policy.actions_for(outcome) if policy is not None else ()
         actions = tuple(scheduled.actions) + policy_actions
+        alert_only = outcome.status is OutcomeStatus.COMMITTED_PENDING
         for index, action in enumerate(actions):
             if action.on not in events:
+                continue
+            if alert_only and action.action_type is not ActionType.NOTIFY:
+                # A committed-pending run is alerted on and nothing else: a
+                # rerun or a compensating job would act on rows that are
+                # already in the destination, and a signal would release
+                # what waits on a run that has not finished.
                 continue
             project_id = outcome.envelope.project_id
             correlation_id = outcome.envelope.correlation_id
@@ -257,6 +271,10 @@ class PostRunActionExecutor:
         if status is OutcomeStatus.SUCCESS:
             events.add(ActionEvent.SUCCESS)
         if status is OutcomeStatus.FAILED:
+            events.add(ActionEvent.FAILURE)
+        if status is OutcomeStatus.COMMITTED_PENDING:
+            # The alerts configured for a failure fire, because someone has to
+            # deliver what is pending; execute() lets only NOTIFY through.
             events.add(ActionEvent.FAILURE)
         latest_start = getattr(scheduled, "latest_start", None)
         if latest_start and outcome.started_at and outcome.started_at > latest_start:
