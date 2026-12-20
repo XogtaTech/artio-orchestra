@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { cancelRun, cancelRunRequest, consoleAuthState, createCalendar, createEnvironment, createJob, createSchedule, deleteSchedule, publishEvent, requestJobRun, setJobEnabled, setResourceCapacity, transportLabel } from "./api";
 import { navigation, NavigationPalette, useTheme } from "./components/Navigation";
 import type { Page } from "./components/Navigation";
 import { useDashboard } from "./useDashboard";
 import { buildLineage } from "./lineage";
 import type { LineageNode } from "./lineage";
-import type { ActiveEvent, AuditRecord, BusinessCalendar, BusinessCalendarInput, ChildAirflowHealthSummary, DashboardData, Environment, EnvironmentInput, Job, JobInput, Notification, ResourceCapacity, Run, RunRequest, Schedule, ScheduleInput } from "./types";
+import type { ActiveEvent, AuditRecord, BusinessCalendar, BusinessCalendarInput, ChildAirflowHealthSummary, DashboardData, Environment, EnvironmentInput, Job, JobInput, Notification, ResourceCapacity, Run, RunEvidence, RunRequest, Schedule, ScheduleInput } from "./types";
 
 const emptyData: DashboardData = { calendars: [], resources: [], events: [], environments: [], jobs: [], schedules: [], runRequests: [], runs: [], notifications: [], audit: [], childHealth: { project_id: "", evaluated_at: "", stale_after_seconds: 90, healthy: 0, stale: 0, unreported: 0, children: [] } };
 
@@ -147,6 +147,7 @@ function Overview({ data, navigate, inspectRuns }: { data: DashboardData; naviga
       <div className="section-heading"><div><h3 id="attention-title">Needs attention</h3><p>Observed in the loaded snapshot · up to 200 runs and 50 requests. Counts are not an SLA or overall health score.</p></div></div>
       <div className="attention-grid">
         <button className="attention-card" onClick={() => inspectRuns("FAILED")}><span className="status-text error">Failed runs</span><strong>{data.runs.filter((run) => run.status === "FAILED").length}</strong><span>Inspect failed outcomes <span aria-hidden="true">→</span></span></button>
+        <button className="attention-card" onClick={() => inspectRuns("COMMITTED_PENDING")}><span className="status-text warning">Committed, evidence pending</span><strong>{data.runs.filter((run) => run.status === "COMMITTED_PENDING").length}</strong><span>Rows landed · deliver what is pending <span aria-hidden="true">→</span></span></button>
         <button className="attention-card" onClick={() => inspectRuns("PENDING")}><span className="status-text warning">Pending requests</span><strong>{data.runRequests.filter((request) => request.status === "PENDING").length}</strong><span>Review dispatch requests <span aria-hidden="true">→</span></span></button>
         <button className="attention-card" onClick={() => navigate("airflow")}><span className="status-text warning">Unreported children</span><strong>{data.childHealth.unreported ?? "—"}</strong><span>Inspect Airflow reports <span aria-hidden="true">→</span></span></button>
       </div>
@@ -190,7 +191,7 @@ function RunsPage({ runs, requests, jobs, environments, statusFilter, setStatusF
       <div className="button-group filter-bar">
         <select aria-label="Filter by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
           <option value="">All statuses</option>
-          {[...new Set(["FAILED", "RUNNING", "SUCCESS", "CANCELLED", "PENDING", "DISPATCHED", "REJECTED", ...runs.map((run) => run.status), ...requests.map((request) => request.status)])].map((status) => <option key={status} value={status}>{pretty(status)}</option>)}
+          {[...new Set(["FAILED", "COMMITTED_PENDING", "RUNNING", "SUCCESS", "CANCELLED", "PENDING", "DISPATCHED", "REJECTED", ...runs.map((run) => run.status), ...requests.map((request) => request.status)])].map((status) => <option key={status} value={status}>{pretty(status)}</option>)}
         </select>
         <select aria-label="Filter by job" value={jobFilter} onChange={(event) => setJobFilter(event.target.value)}>
           <option value="">All jobs</option>
@@ -213,7 +214,8 @@ function RunsPage({ runs, requests, jobs, environments, statusFilter, setStatusF
   </Panel>
   {groups.length ? groups.map((group) => <Panel key={group.key} title={group.title} subtitle={group.subtitle} aside={<RunTally runs={group.runs} />}>
     <div className="table-scroll"><table><thead><tr><th>Run</th><th>Job</th><th>Started</th><th>Duration</th><th>Exit</th><th>Status</th><th>Action</th></tr></thead><tbody>
-      {group.runs.map((run) => <tr key={run.run_id}><td><strong>{run.run_id}</strong><small>{run.correlation_id}</small></td><td>{run.job_id}</td><td>{run.started_at ? new Date(run.started_at).toLocaleString() : "—"}</td><td>{duration(run.duration_ms)}</td><td>{run.exit_code ?? "—"}</td><td><RunStatus status={run.status} /></td><td>{run.status === "RUNNING" && jobsById.get(run.job_id)?.launch_spec.execution_mode === "REMOTE" ? <ActiveRunCancel runId={run.run_id} onCancel={onCancelRun} /> : "—"}</td></tr>)}
+      {group.runs.map((run) => <Fragment key={run.run_id}><tr><td><strong>{run.run_id}</strong><small>{run.correlation_id}</small></td><td>{run.job_id}</td><td>{run.started_at ? new Date(run.started_at).toLocaleString() : "—"}</td><td>{duration(run.duration_ms)}</td><td>{run.exit_code ?? "—"}</td><td><RunStatus status={run.status} /></td><td>{run.status === "RUNNING" && jobsById.get(run.job_id)?.launch_spec.execution_mode === "REMOTE" ? <ActiveRunCancel runId={run.run_id} onCancel={onCancelRun} /> : "—"}</td></tr>
+        {run.evidence && <tr className="evidence-row"><td colSpan={7}><RunEvidenceSummary run={run} evidence={run.evidence} /></td></tr>}</Fragment>)}
     </tbody></table></div>
   </Panel>) : <Panel title="Run history" subtitle="Progress and terminal outcomes from serving agents">
     <Empty message={hasFilters ? "No runs match these filters. Clear filters to see all loaded outcomes." : "No outcomes have been recorded for this project."} />
@@ -251,6 +253,7 @@ function RunTally({ runs }: { runs: Run[] }) {
     <span className="status-text success">✓ {counted("SUCCESS")}</span>
     <span className="status-text warning">● {counted("RUNNING")}</span>
     <span className="status-text error">× {counted("FAILED")}</span>
+    {counted("COMMITTED_PENDING") > 0 && <span className="status-text warning" title="Committed, evidence pending">◐ {counted("COMMITTED_PENDING")}</span>}
     <span className="status-text muted">{runs.length} total</span>
   </div>;
 }
@@ -956,8 +959,8 @@ function LineagePage({ jobs, schedules, runs }: { jobs: Job[]; schedules: Schedu
 
 function LineageBlock({ node, focus }: { node: LineageNode; focus?: boolean }) {
   const status = node.run?.status;
-  const tone = status === "SUCCESS" ? "success" : status === "FAILED" ? "error" : status === "RUNNING" ? "warning" : "muted";
-  const mark = status === "SUCCESS" ? "✓" : status === "FAILED" ? "×" : status === "RUNNING" ? "●" : "—";
+  const tone = status ? statusTone(status) : "muted";
+  const mark = status ? statusMark(status) : "—";
   return (
     <div className={`lineage-block${focus ? " is-focus" : ""}${node.kind === "SIGNAL" ? " is-signal" : ""}`} tabIndex={0}>
       <span className="eyebrow">{node.kind === "SIGNAL" ? "Signal" : pretty(node.runtime_type ?? "job")}</span>
@@ -990,7 +993,34 @@ function Metric({ label, value, detail }: { label: string; value: number; detail
 function Panel({ title, subtitle, action, onAction, aside, children }: React.PropsWithChildren<{ title: string; subtitle?: string; action?: string; onAction?: () => void; aside?: React.ReactNode }>) { return <section className="panel"><header><div><h3>{title}</h3>{subtitle && <p>{subtitle}</p>}</div>{aside}{action && <button className="link-button" onClick={onAction}>{action} →</button>}</header>{children}</section>; }
 function ScheduleRow({ schedule }: { schedule: Schedule }) { return <div className="schedule-row"><div><strong>{schedule.job_id}</strong><small>{schedule.environment_name} · {schedule.time_trigger?.time_zone ?? "Event driven"}</small></div><span>{scheduleLabel(schedule)}</span><span className="policy">{pretty(schedule.misfire_policy)}</span></div>; }
 function RunRow({ run }: { run: Run }) { return <div className="run-row"><div><strong>{run.job_id}</strong><small>{run.started_at ? new Date(run.started_at).toLocaleString() : run.run_id}</small></div><span>{duration(run.duration_ms)}</span><RunStatus status={run.status} /></div>; }
-function RunStatus({ status }: { status: Run["status"] }) { const tone = status === "SUCCESS" ? "success" : status === "FAILED" ? "error" : status === "RUNNING" ? "warning" : "muted"; const mark = status === "SUCCESS" ? "✓" : status === "FAILED" ? "×" : status === "RUNNING" ? "●" : "—"; return <span className={`status-text ${tone}`}>{mark} {pretty(status)}</span>; }
+function RunStatus({ status }: { status: Run["status"] }) { return <span className={`status-text ${statusTone(status)}`}>{statusMark(status)} {pretty(status)}</span>; }
+function statusTone(status: Run["status"]) { return status === "SUCCESS" ? "success" : status === "FAILED" ? "error" : status === "RUNNING" || status === "COMMITTED_PENDING" ? "warning" : "muted"; }
+function statusMark(status: Run["status"]) { return status === "SUCCESS" ? "✓" : status === "FAILED" ? "×" : status === "RUNNING" ? "●" : status === "COMMITTED_PENDING" ? "◐" : "—"; }
+function dqTone(verdict: string) { return verdict === "pass" ? "success" : verdict === "fail" ? "error" : verdict === "warn" || verdict === "indeterminate" ? "warning" : "muted"; }
+
+/** What a run's evidence says: whether Orchestra holds the bundle, what is
+ *  still pending after a commit, and the bundle's delivery and DQ verdicts —
+ *  with the reason for a check that did not apply or could not compare. */
+function RunEvidenceSummary({ run, evidence }: { run: Run; evidence: RunEvidence }) {
+  const delivery = evidence.delivery;
+  const state = evidence.run_state;
+  const resend = delivery?.rows_must_not_be_resent ?? state?.rows_must_not_be_resent;
+  return <div className="run-evidence">
+    <div className="run-evidence-line">
+      <span className="eyebrow">Evidence</span>
+      <span className={`status-text ${evidence.evidence === "DELIVERED" ? "success" : evidence.evidence === "PENDING" ? "warning" : "muted"}`}>{pretty(evidence.evidence)}</span>
+      {evidence.native_run_id && <small>artio-run {evidence.native_run_id}</small>}
+      {(delivery?.data ?? state?.data) && <span>Data {pretty(delivery?.data ?? state?.data ?? "")}</span>}
+      {(delivery?.checkpoint ?? state?.checkpoint) && <span>Checkpoint {pretty(delivery?.checkpoint ?? state?.checkpoint ?? "")}</span>}
+      {resend && <strong className="status-text warning">Rows must not be resent</strong>}
+    </div>
+    {run.status === "COMMITTED_PENDING" && <p className="run-evidence-note">Rows committed · pending: {evidence.pending.length ? evidence.pending.join(", ") : "unknown"}. Do not rerun this window; deliver what is pending (artio-run evidence retry, then submit the bundle) and the run succeeds.</p>}
+    {run.status === "COMMITTED_PENDING" && state?.guidance && <p className="run-evidence-note">{state.guidance}</p>}
+    {evidence.dq.length > 0 && <ul className="dq-list" aria-label="Data quality">
+      {evidence.dq.map((item, index) => <li key={`${item.check}-${index}`}><span className={`status-text ${dqTone(item.verdict)}`}>{pretty(item.verdict)}</span> <strong>{item.check}</strong>{item.reason ? <small> — {item.reason}</small> : item.detail ? <small> — {item.detail}</small> : null}</li>)}
+    </ul>}
+  </div>;
+}
 function LoadingState() { return <div className="state"><span className="spinner" /><h2>Loading project</h2><p>Reading registry and schedule state.</p></div>; }
 function ErrorState({ message, retry }: { message: string; retry: () => void }) { return <div className="state error-state"><h2>Unable to load project</h2><p>{message}</p><button className="primary-button" onClick={retry}>Try again</button></div>; }
 function Empty({ message }: { message: string }) { return <div className="empty"><span aria-hidden="true">◇</span><p>{message}</p></div>; }

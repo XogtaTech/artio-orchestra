@@ -101,20 +101,28 @@ CommandRunner = Callable[
 ]
 
 MAX_CAPTURE_BYTES = 1_048_576
-_TRUNCATION_NOTICE = "\n...[artio-orchestra: output truncated at {} bytes]"
+#: How much of the end of a truncated stream is kept. A job says how it ended
+#: last (artio-run's committed-run report is the last lines of its stderr), so
+#: the end of a long stream matters more than its middle.
+TAIL_CAPTURE_BYTES = 65_536
+_TRUNCATION_NOTICE = "\n...[artio-orchestra: output truncated at {} bytes; the last {} bytes follow]\n"
 
 
 class _BoundedCapture:
-    """Drain a pipe in the background, keeping at most ``limit`` bytes.
+    """Drain a pipe in the background, keeping at most ``limit`` bytes: the
+    beginning of the stream and, once it overflows, its end.
 
-    Everything beyond the cap is discarded so chatty jobs cannot exhaust
-    agent memory while the process is still running.
+    Everything between is discarded so chatty jobs cannot exhaust agent memory
+    while the process is still running.
     """
 
-    def __init__(self, stream, limit: int = MAX_CAPTURE_BYTES) -> None:
+    def __init__(self, stream, limit: int = MAX_CAPTURE_BYTES, tail: int = TAIL_CAPTURE_BYTES) -> None:
         self._stream = stream
         self._limit = limit
+        self._tail_limit = min(tail, limit // 2)
+        self._head_limit = limit - self._tail_limit
         self._buffer = bytearray()
+        self._tail = bytearray()
         self._received = 0
         self._log_file = None
 
@@ -132,19 +140,27 @@ class _BoundedCapture:
                 if not chunk:
                     break
                 self._received += len(chunk)
-                if len(self._buffer) < self._limit:
-                    self._buffer.extend(chunk[: self._limit - len(self._buffer)])
                 if self._log_file is not None:
                     self._log_file.write(chunk)
                     self._log_file.flush()
+                room = self._head_limit - len(self._buffer)
+                if room > 0:
+                    self._buffer.extend(chunk[:room])
+                    chunk = chunk[room:]
+                if chunk and self._tail_limit:
+                    self._tail.extend(chunk)
+                    del self._tail[: max(0, len(self._tail) - self._tail_limit)]
         finally:
             self._stream.close()
 
     def value(self) -> str:
-        text = self._buffer.decode("utf-8", errors="replace")
-        if self._received > len(self._buffer):
-            text += _TRUNCATION_NOTICE.format(self._limit)
-        return text
+        if self._received <= self._limit:
+            return (self._buffer + self._tail).decode("utf-8", errors="replace")
+        return (
+            self._buffer.decode("utf-8", errors="replace")
+            + _TRUNCATION_NOTICE.format(self._limit, len(self._tail))
+            + self._tail.decode("utf-8", errors="replace")
+        )
 
 
 def _drain(

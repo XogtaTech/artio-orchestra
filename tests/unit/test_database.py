@@ -36,6 +36,6 @@ def test_all_master_stores_register_versions_in_shared_database(postgres_dsn) ->
     )
     assert versions == {component: COMPONENT_VERSIONS[component] for component in expected}
     assert versions["registry"] == 2
-    assert versions["scheduler-state"] == 4
+    assert versions["scheduler-state"] == 5
     for store in stores:
         store.close()

@@ -143,3 +143,4 @@ tbody tr:hover { background: var(--canvas); }
   .navigation-palette { max-height: 86dvh; padding: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+.evidence-row td { padding-top: 0; }.run-evidence { display: grid; gap: 6px; padding: 8px 10px; border-left: 2px solid var(--hairline); }.run-evidence-line { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }.run-evidence-note { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }.dq-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; }.dq-list li { overflow-wrap: anywhere; }.dq-list small { color: var(--text-tertiary); }

@@ -423,6 +423,11 @@ class MasterScheduler:
     ) -> bool:
         key = (project_id, job_id)
         status = state.outcomes.get(key)
+        # COMMITTED_PENDING meets none of SUCCESS, FAILURE or DONE. Its rows
+        # are in the destination, so it did not fail; its evidence (or
+        # checkpoint) is not, so it is not done either. A dependant waits
+        # until the delivered bundle moves the run to SUCCESS, or until the
+        # job's next run finishes. STARTED is met: the run did start.
         matches = {
             DependencyCondition.SUCCESS: status is OutcomeStatus.SUCCESS,
             DependencyCondition.FAILURE: status is OutcomeStatus.FAILED,

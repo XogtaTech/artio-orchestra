@@ -148,12 +148,57 @@ export type AuditRecord = {
   status_code: number;
 };
 
+/** The bundle's `delivery`: what happened to the run's rows and checkpoint. */
+export type RunDelivery = {
+  data?: string | null;
+  checkpoint?: string | null;
+  rows_must_not_be_resent?: boolean | null;
+};
+
+/** One data-quality verdict. not_applicable is a check with nothing to
+ *  compare; indeterminate is a comparison that could not be made. Neither is
+ *  a pass. */
+export type DQResult = {
+  check: string;
+  verdict: "pass" | "warn" | "fail" | "not_applicable" | "indeterminate" | string;
+  detail?: string | null;
+  reason?: string | null;
+  on_fail?: string | null;
+};
+
+/** artio-run's run-state.json, as the Agent read it when the run ended. */
+export type RunStateRecord = {
+  native_run_id?: string | null;
+  data?: string | null;
+  checkpoint?: string | null;
+  evidence?: string | null;
+  rows_must_not_be_resent?: boolean | null;
+  guidance?: string | null;
+  run_dir?: string | null;
+  pending: string[];
+};
+
+/** A run's evidence: DELIVERED (Orchestra holds the signed bundle),
+ *  PENDING (expected, not yet arrived) or NOT_REQUESTED. */
+export type RunEvidence = {
+  evidence: "DELIVERED" | "PENDING" | "NOT_REQUESTED" | string;
+  agent_id?: string | null;
+  native_run_id?: string | null;
+  pending: string[];
+  run_state?: RunStateRecord | null;
+  delivery?: RunDelivery | null;
+  dq: DQResult[];
+  resolved_at?: string | null;
+};
+
 export type Run = {
   project_id: string;
   job_id: string;
   run_id: string;
   correlation_id: string;
-  status: "SUCCESS" | "FAILED" | "RUNNING" | "SKIPPED" | "CANCELLED";
+  /** COMMITTED_PENDING: the rows are in the destination and the evidence,
+   *  checkpoint or archive is still pending. Never retried. */
+  status: "SUCCESS" | "FAILED" | "RUNNING" | "SKIPPED" | "CANCELLED" | "COMMITTED_PENDING";
   started_at?: string;
   ended_at?: string;
   duration_ms?: number;
@@ -165,6 +210,7 @@ export type Run = {
   produced_datasets: string[];
   downstream_signals: string[];
   updated_at: string;
+  evidence?: RunEvidence | null;
 };
 
 export type RunRequest = {

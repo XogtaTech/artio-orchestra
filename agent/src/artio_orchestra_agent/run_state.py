@@ -1,0 +1,140 @@
+"""What an artio-run job says about itself when its data committed and
+something after it did not.
+
+artio-run separates a run into its data, its checkpoint and its evidence, and
+exits 3 when the rows are in the destination and one of the others is still
+to be done. Exit 1 is a failure; exit 3 is not, and the difference is the one
+an orchestrator must not get wrong: retrying a run whose rows committed sends
+them a second time.
+
+Exit 3 means this only for a job that speaks artio-run's contract. A shell
+script that happens to exit 3 has failed. So the Agent takes exit 3 as
+COMMITTED_PENDING when either
+
+* the dispatch is governed (``artio_orchestra_governance``): the governance
+  handoff is artio-run's evidence contract, and exit 3 is part of it; or
+* the job's stderr carries artio-run's own report of a committed run
+  (``run committed: <run id>`` ... ``state: <run dir>/run-state.json``),
+  which it prints on exit 3 and on nothing else.
+
+The report names the run's ``run-state.json``. When the Agent can read it,
+what is pending (checkpoint, evidence, archive), whether the rows must not be
+resent, and artio-run's own guidance go out with the outcome, so the console
+shows them without anyone opening the run directory.
+"""
+
+import json
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional
+
+#: artio-run's exit code for "the rows committed; something after them is
+#: pending". Distinct from 1 so that nothing acting on exit codes retries it.
+COMMITTED_PENDING_EXIT_CODE = 3
+
+#: The extra-attributes key the run state travels under.
+RUN_STATE_KEY = "artio_orchestra_run_state"
+RUN_STATE_SCHEMA_VERSION = "1.0.0"
+
+#: run-state.json is a few hundred bytes; anything this large is not one.
+MAXIMUM_STATE_BYTES = 256 * 1024
+
+# artio-run's report (cmd/artio-run/main.go, reportCommitted). The header is
+# the first line of the report, the state line its last.
+_COMMITTED = re.compile(r"^run committed: (?P<run_id>\S+)", re.MULTILINE)
+_FINISHED = re.compile(r"^run finished its data: (?P<run_id>\S+)", re.MULTILINE)
+_STATE = re.compile(r"^\s+state: (?P<path>.*run-state\.json)\s*$", re.MULTILINE)
+
+# What is carried from run-state.json, and nothing else from it.
+_TEXT_FIELDS = (
+    "run_id", "contract", "run_dir", "data", "checkpoint", "checkpoint_error",
+    "evidence", "evidence_error", "archive_error", "guidance", "updated_at",
+)
+_MAXIMUM_TEXT = 4096
+
+
+class CommittedReport:
+    """artio-run's account of a committed run, read from its stderr."""
+
+    def __init__(self, run_id: str, rows_committed: bool, state_path: Optional[str]) -> None:
+        self.run_id = run_id
+        self.rows_committed = rows_committed
+        self.state_path = state_path
+
+
+def committed_report(stderr: Optional[str]) -> Optional[CommittedReport]:
+    """The committed-run report in a job's stderr, if it printed one."""
+    if not stderr:
+        return None
+    headers = [
+        (match.start(), match.group("run_id"), True) for match in _COMMITTED.finditer(stderr)
+    ] + [
+        (match.start(), match.group("run_id"), False) for match in _FINISHED.finditer(stderr)
+    ]
+    if not headers:
+        return None
+    _, run_id, rows_committed = max(headers)
+    states = _STATE.findall(stderr)
+    return CommittedReport(run_id, rows_committed, states[-1].strip() if states else None)
+
+
+def run_state(report: Optional[CommittedReport]) -> Dict[str, Any]:
+    """The run state to report: run-state.json as artio-run left it, when it
+    can be read, and what the report itself said when it cannot.
+
+    Never raises: the run state explains a committed run, and a run whose
+    state file has gone is still a run whose rows committed.
+    """
+    state: Dict[str, Any] = {"schema_version": RUN_STATE_SCHEMA_VERSION, "source": "artio-run"}
+    if report is not None:
+        state["native_run_id"] = report.run_id
+        state["rows_must_not_be_resent"] = report.rows_committed
+    if report is None or report.state_path is None:
+        state["state_unavailable"] = "the job did not name its run-state.json"
+        state["pending"] = []
+        return state
+    try:
+        recorded = _read_state(Path(report.state_path))
+    except (OSError, ValueError) as error:
+        state["state_unavailable"] = "{}: {}".format(report.state_path, error)
+        state["pending"] = []
+        return state
+    for name in _TEXT_FIELDS:
+        value = recorded.get(name)
+        if isinstance(value, str) and value:
+            state[name] = value[:_MAXIMUM_TEXT]
+    if isinstance(recorded.get("rows_must_not_be_resent"), bool):
+        state["rows_must_not_be_resent"] = recorded["rows_must_not_be_resent"]
+    if "run_id" in state:
+        state["native_run_id"] = state.pop("run_id")
+    state["state_path"] = report.state_path
+    state["pending"] = pending(state)
+    return state
+
+
+def pending(state: Mapping[str, Any]) -> List[str]:
+    """What is outstanding after the data committed: artio-run's own rule
+    (RunState.Pending)."""
+    out = []
+    if state.get("checkpoint") == "pending":
+        out.append("checkpoint")
+    if state.get("evidence") in ("pending", "failed"):
+        out.append("evidence")
+    if state.get("archive_error"):
+        out.append("archive")
+    return out
+
+
+def _read_state(path: Path) -> Mapping[str, Any]:
+    if path.name != "run-state.json":
+        raise ValueError("not a run-state.json")
+    if not path.is_file():
+        raise ValueError("not a file")
+    with path.open("rb") as stream:
+        data = stream.read(MAXIMUM_STATE_BYTES + 1)
+    if len(data) > MAXIMUM_STATE_BYTES:
+        raise ValueError("larger than a run state")
+    document = json.loads(data.decode("utf-8"))
+    if not isinstance(document, dict):
+        raise ValueError("not a JSON object")
+    return document

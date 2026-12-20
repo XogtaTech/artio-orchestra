@@ -47,7 +47,13 @@ class PostgresRunTrendStore:
                     duration_ms, input_volume, upstream_completion_ms,
                     ended_at, recorded_at
                 ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT DO NOTHING
+                ON CONFLICT (project_id, correlation_id) DO UPDATE SET
+                    status = excluded.status,
+                    recorded_at = excluded.recorded_at
+                -- A committed-pending run becomes a success when its evidence
+                -- arrives; every other terminal fact is written once.
+                WHERE run_trend_events.status = 'COMMITTED_PENDING'
+                  AND excluded.status = 'SUCCESS'
                 """,
                 (
                     outcome.envelope.project_id,

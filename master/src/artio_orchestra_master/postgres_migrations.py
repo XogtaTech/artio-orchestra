@@ -330,6 +330,10 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
             UNIQUE (project_id, schedule_instance_id, attempt_number)
         )
         """,
+        # What is known about a run's evidence: whether Orchestra holds its
+        # bundle, the run state artio-run reported, the bundle's delivery and
+        # DQ sections (artio_orchestra_master.run_evidence).
+        "ALTER TABLE scheduler_runs ADD COLUMN IF NOT EXISTS evidence_json TEXT",
         "CREATE INDEX IF NOT EXISTS idx_scheduler_runs_project_updated ON scheduler_runs (project_id, updated_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_scheduler_runs_job_updated ON scheduler_runs (project_id, job_id, updated_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_scheduler_runs_ended_at ON scheduler_runs (ended_at) WHERE ended_at IS NOT NULL",
@@ -655,7 +659,7 @@ COMPONENT_VERSIONS["registry"] = 2
 # A component's statements are applied only when its recorded version is
 # behind; every statement is idempotent, so a bump re-applies the list and
 # a database created before a table or column existed gains it.
-COMPONENT_VERSIONS["scheduler-state"] = 4   # scheduler_inflight; scheduler_job_outcomes.outputs_json; scheduler_event_consumptions
+COMPONENT_VERSIONS["scheduler-state"] = 5   # scheduler_inflight; scheduler_job_outcomes.outputs_json; scheduler_event_consumptions; scheduler_runs.evidence_json
 COMPONENT_VERSIONS["scheduler-leader"] = 2  # scheduler_replicas
 COMPONENT_VERSIONS["run-requests"] = 3      # run_requests.parameters; run_requests.claimed_at
 COMPONENT_VERSIONS["dispatch-ledger"] = 2   # scheduler_skipped_slots

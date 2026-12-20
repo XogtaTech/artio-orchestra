@@ -38,15 +38,20 @@ class GovernanceBundleImporter:
         self._verifier = verifier
 
     def import_outcome(self, outcome: Outcome) -> bool:
+        return self.import_outcome_bundle(outcome) is not None
+
+    def import_outcome_bundle(self, outcome: Outcome) -> Optional[Mapping[str, Any]]:
+        """Verify and import the evidence an outcome carries, and return the
+        bundle; None when it carries none."""
         payload = outcome.envelope.extra_attributes
         if not payload:
-            return False
+            return None
         try:
             document = json.loads(payload)
         except (UnicodeDecodeError, json.JSONDecodeError):
-            return False
+            return None
         if not isinstance(document, dict) or EVIDENCE_KEY not in document:
-            return False
+            return None
         try:
             handoff = _mapping(document[EVIDENCE_KEY], EVIDENCE_KEY)
             if handoff.get("schema_version") != HANDOFF_SCHEMA_VERSION:
@@ -76,7 +81,7 @@ class GovernanceBundleImporter:
                 raise ValueError("governance evidence verifier is not configured")
             self._verifier.verify(bundle, attestation, outcome.envelope.source)
             self._import_bundle(outcome, bundle)
-            return True
+            return bundle
         except GovernanceEvidenceRejected:
             raise
         except (KeyError, TypeError, ValueError) as error:

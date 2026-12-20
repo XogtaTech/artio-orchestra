@@ -24,6 +24,12 @@
     {"name": "outputs", "type": {"type": "map", "values": "string"}, "default": {}},
     {"name": "artifact_refs", "type": {"type": "array", "items": "string"}, "default": []},
     {"name": "produced_datasets", "type": {"type": "array", "items": "string"}, "default": []},
-    {"name": "downstream_signals", "type": {"type": "array", "items": "string"}, "default": []}
+    {"name": "downstream_signals", "type": {"type": "array", "items": "string"}, "default": []},
+    {
+      "name": "status_detail",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "Refines status. COMMITTED_PENDING (with status FAILED): the job's data committed and its evidence, checkpoint or archive is pending; it must not be retried. A reader ignores a detail it does not know and keeps status."
+    }
   ]
 }

@@ -712,8 +712,12 @@ class SchedulerLoop:
             at = state.outcome_times.get((project_id, dependency.job_id))
             if at is None:
                 return None
-            if state.outcomes.get((project_id, dependency.job_id)) is OutcomeStatus.RUNNING:
-                # Started, not finished: its start is no completion to run after.
+            if state.outcomes.get((project_id, dependency.job_id)) in (
+                OutcomeStatus.RUNNING, OutcomeStatus.COMMITTED_PENDING,
+            ):
+                # Started, not finished: its start is no completion to run
+                # after. A run whose data committed and whose evidence is
+                # still pending has not finished either.
                 return None
             if own is not None and at <= own:
                 # This dependency has not completed since the job last ran.

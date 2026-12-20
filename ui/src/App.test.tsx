@@ -151,6 +151,57 @@ describe("Artio Orchestra dashboard", () => {
     expect(headings).toEqual(["Run requests", "Finance analytics", "Finance production", "Unplaced"]);
   });
 
+  it("shows a committed-pending run's pending evidence and a delivered bundle's DQ verdicts", async () => {
+    const environments = [
+      { environment_id: "finance-prod", name: "Finance production", kind: "K8S_CLUSTER", project_id: "finance", region: "us-east-1", runtime_identity_ref: "irsa:finance", serving_agents: ["agent-a"], endpoints: {}, version: 1 },
+    ];
+    const jobs = [
+      { job_id: "daily-ledger", name: "Daily ledger", project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "SHELL", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 50, retries: 3, extra_attributes_base64: "", enabled: true, version: 1 },
+    ];
+    const base = { project_id: "finance", job_id: "daily-ledger", started_at: "2026-12-20T09:00:00Z", ended_at: "2026-12-20T09:30:00Z", duration_ms: 1800000, exit_code: 3, metrics: {}, outputs: {}, artifact_refs: [], produced_datasets: [], downstream_signals: [], updated_at: "2026-12-20T09:30:00Z" };
+    const runs = [
+      { ...base, run_id: "run-pending", correlation_id: "dispatch-1", status: "COMMITTED_PENDING", evidence: {
+        evidence: "PENDING", agent_id: "agent-a", native_run_id: "r-41", pending: ["evidence"], dq: [], delivery: null,
+        run_state: { native_run_id: "r-41", data: "committed", checkpoint: "published", evidence: "failed", rows_must_not_be_resent: true, guidance: "The rows of this run are in the destination. Do not run this window again or resend its rows.", pending: ["evidence"] },
+      } },
+      { ...base, run_id: "run-delivered", correlation_id: "dispatch-2", status: "SUCCESS", evidence: {
+        evidence: "DELIVERED", agent_id: "agent-a", native_run_id: "r-42", pending: [], run_state: null,
+        delivery: { data: "committed", checkpoint: "published", rows_must_not_be_resent: true },
+        dq: [
+          { check: "row_count", verdict: "pass", detail: "2400 rows" },
+          { check: "volume_vs_previous", verdict: "indeterminate", reason: "the previous run's manifest cannot be read" },
+          { check: "schema_drift", verdict: "not_applicable", reason: "first run" },
+        ],
+      } },
+    ];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      const body = path.includes("/environments") ? environments : path.includes("/jobs") ? jobs : path.includes("/runs?") ? runs : [];
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("Committed, evidence pending")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("Committed, evidence pending"));
+    await waitFor(() => expect(screen.getByText("run-pending")).toBeInTheDocument());
+    expect(screen.queryByText("run-delivered")).not.toBeInTheDocument();
+    expect(screen.getAllByText("◐ Committed Pending").length).toBeGreaterThan(0);
+    expect(screen.getByText(/Rows committed · pending: evidence/)).toBeInTheDocument();
+    expect(screen.getByText(/Do not run this window again or resend its rows/)).toBeInTheDocument();
+    expect(screen.getByText("Rows must not be resent")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "SUCCESS" } });
+    await waitFor(() => expect(screen.getByText("run-delivered")).toBeInTheDocument());
+    const dq = screen.getByRole("list", { name: "Data quality" });
+    expect(within(dq).getByText("Pass")).toBeInTheDocument();
+    expect(within(dq).getByText("Indeterminate")).toBeInTheDocument();
+    expect(within(dq).getByText(/the previous run's manifest cannot be read/)).toBeInTheDocument();
+    expect(within(dq).getByText("Not Applicable")).toBeInTheDocument();
+    expect(within(dq).getByText(/first run/)).toBeInTheDocument();
+    expect(screen.getByText("Delivered")).toBeInTheDocument();
+    expect(screen.getByText("Data Committed")).toBeInTheDocument();
+  });
+
   it("carries opaque extra attributes from the job editor", async () => {
     const environments = [
       { environment_id: "finance-k8s", name: "Finance Kubernetes", kind: "K8S_CLUSTER", project_id: "finance", region: "us-east-1", runtime_identity_ref: "irsa:finance", serving_agents: ["agent-a"], endpoints: {}, version: 1 },

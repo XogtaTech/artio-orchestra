@@ -26,7 +26,7 @@ from typing import Any, Dict, Optional, Tuple
 ENVIRONMENT_ID = "finance-k8s"
 JOB_ID = "artio-orchestra-smoke"
 AGENT_ID = "finance-agent-a"
-TERMINAL_STATUSES = {"SUCCESS", "FAILED", "SKIPPED", "CANCELLED"}
+TERMINAL_STATUSES = {"SUCCESS", "FAILED", "SKIPPED", "CANCELLED", "COMMITTED_PENDING"}
 
 
 class SmokeFailure(RuntimeError):

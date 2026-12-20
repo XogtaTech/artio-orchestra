@@ -82,6 +82,18 @@ class RecoveryPolicy:
         return json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":")).encode("utf-8")
 
     def actions_for(self, outcome: Outcome) -> Tuple[JobAction, ...]:
+        if outcome.status is OutcomeStatus.COMMITTED_PENDING:
+            # The rows committed: never restarted, never compensated, whatever
+            # the exit code or error matchers say. The escalation channels
+            # are told, because something is still pending.
+            return tuple(
+                JobAction(
+                    ActionEvent.FAILURE,
+                    ActionType.NOTIFY,
+                    {"channel": channel, "recovery_policy": "true"},
+                )
+                for channel in self.escalation_channels
+            )
         if outcome.status is not OutcomeStatus.FAILED:
             return ()
 

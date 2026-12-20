@@ -1,0 +1,205 @@
+"""A run's evidence as the console and API show it, and the rules a bundle
+delivered after the run must pass.
+
+A run that committed its data and could not write its evidence bundle (artio-run
+exit 3) is COMMITTED_PENDING: its rows must not be sent again, and its evidence
+is still to come. The bundle is rebuilt later (``artio-run evidence retry``),
+signed by the Agent that ran the job, and submitted to
+``POST /projects/{project_id}/runs/{run_id}/evidence``. The API checks that the
+bundle belongs to the run and queues it as the run's final outcome; the outcome
+consumer verifies its signature exactly as it verifies any evidence, imports
+it, and moves the run to SUCCESS.
+
+What is kept per run (``scheduler_runs.evidence_json``) is a summary, never the
+bundle: which Agent reported the run (the key its evidence must be signed
+with), artio-run's run id and run state, whether Orchestra holds the bundle,
+and the bundle's own ``delivery`` and ``dq`` sections.
+"""
+
+import json
+from typing import Any, Dict, List, Mapping, Optional
+
+from artio_orchestra_core import Outcome, OutcomeStatus
+
+EVIDENCE_KEY = "artio_orchestra_governance_evidence"
+RUN_STATE_KEY = "artio_orchestra_run_state"
+
+#: Orchestra's evidence states for a run.
+EVIDENCE_DELIVERED = "DELIVERED"
+EVIDENCE_PENDING = "PENDING"
+EVIDENCE_NOT_REQUESTED = "NOT_REQUESTED"
+
+#: The DQ verdicts artio-run reaches. not_applicable is a check with nothing
+#: to compare (a first run); indeterminate is a comparison that could not be
+#: made. Neither is a pass.
+DQ_VERDICTS = ("pass", "warn", "fail", "not_applicable", "indeterminate")
+
+#: The largest bundle taken inline after the run: the Agent's own inline limit,
+#: since it travels the outcome topic the same way.
+MAXIMUM_INLINE_BUNDLE_BYTES = 512 * 1024
+
+_MAXIMUM_TEXT = 4096
+_MAXIMUM_DQ = 200
+_RUN_STATE_TEXT = (
+    "native_run_id", "contract", "run_dir", "state_path", "data", "checkpoint",
+    "checkpoint_error", "evidence", "evidence_error", "archive_error", "guidance",
+    "updated_at", "state_unavailable",
+)
+
+
+class BundleDoesNotBelongToRun(ValueError):
+    """A bundle submitted for a run that is not that run's."""
+
+
+def attributes(outcome: Outcome) -> Mapping[str, Any]:
+    payload = outcome.envelope.extra_attributes
+    if not payload:
+        return {}
+    try:
+        document = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    return document if isinstance(document, dict) else {}
+
+
+def run_state(outcome: Outcome) -> Optional[Dict[str, Any]]:
+    """The run state the Agent reported with an outcome, cleaned to what is
+    shown; None when it reported none."""
+    state = attributes(outcome).get(RUN_STATE_KEY)
+    if not isinstance(state, dict):
+        return None
+    out: Dict[str, Any] = {}
+    for name in _RUN_STATE_TEXT:
+        value = state.get(name)
+        if isinstance(value, str) and value:
+            out[name] = value[:_MAXIMUM_TEXT]
+    if isinstance(state.get("rows_must_not_be_resent"), bool):
+        out["rows_must_not_be_resent"] = state["rows_must_not_be_resent"]
+    if isinstance(state.get("bundle_received"), bool):
+        out["bundle_received"] = state["bundle_received"]
+    pending = state.get("pending")
+    out["pending"] = [
+        item for item in pending if isinstance(item, str) and item in ("checkpoint", "evidence", "archive")
+    ] if isinstance(pending, list) else []
+    return out
+
+
+def summary(outcome: Outcome, bundle: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """What is recorded about a final outcome's evidence; None for an outcome
+    that has nothing to say about it (an ungoverned job that did not report a
+    run state)."""
+    if outcome.status is OutcomeStatus.RUNNING:
+        return None
+    state = run_state(outcome)
+    if bundle is None and state is None:
+        return None
+    governed = bundle is not None or (state is not None and "bundle_received" in state)
+    record: Dict[str, Any] = {
+        "evidence": (
+            EVIDENCE_DELIVERED if bundle is not None
+            else EVIDENCE_PENDING if governed
+            else EVIDENCE_NOT_REQUESTED
+        ),
+        "agent_id": outcome.envelope.source,
+        "attempt_id": outcome.attempt_id,
+        "native_run_id": None,
+        "pending": [],
+        "run_state": None,
+        "delivery": None,
+        "dq": [],
+    }
+    if state is not None:
+        record["run_state"] = state
+        record["native_run_id"] = state.get("native_run_id")
+        record["pending"] = list(state.get("pending", []))
+        if governed and bundle is None and "evidence" not in record["pending"]:
+            record["pending"].append("evidence")
+    if bundle is not None:
+        record.update(bundle_sections(bundle))
+        record["native_run_id"] = bundle.get("native_run_id") or record["native_run_id"]
+        record["pending"] = [item for item in record["pending"] if item != "evidence"]
+    return record
+
+
+def resolved(previous: Optional[Mapping[str, Any]], outcome: Outcome, bundle: Mapping[str, Any]) -> Dict[str, Any]:
+    """The summary of a committed-pending run once its bundle is accepted."""
+    record = dict(previous or {})
+    record.update(bundle_sections(bundle))
+    record["evidence"] = EVIDENCE_DELIVERED
+    record["native_run_id"] = bundle.get("native_run_id") or record.get("native_run_id")
+    record["pending"] = [item for item in record.get("pending", []) if item != "evidence"]
+    record["resolved_at"] = (outcome.envelope.timestamp).isoformat()
+    record.setdefault("agent_id", outcome.envelope.source)
+    return record
+
+
+def bundle_sections(bundle: Mapping[str, Any]) -> Dict[str, Any]:
+    """The bundle's ``delivery`` and ``dq`` sections, as far as they are
+    well formed. Both are additive within schema 1.x; a bundle without them
+    shows none."""
+    out: Dict[str, Any] = {"delivery": None, "dq": []}
+    delivery = bundle.get("delivery")
+    if isinstance(delivery, dict):
+        cleaned: Dict[str, Any] = {}
+        for name in ("data", "checkpoint"):
+            if isinstance(delivery.get(name), str):
+                cleaned[name] = delivery[name][:_MAXIMUM_TEXT]
+        if isinstance(delivery.get("rows_must_not_be_resent"), bool):
+            cleaned["rows_must_not_be_resent"] = delivery["rows_must_not_be_resent"]
+        out["delivery"] = cleaned or None
+    dq = bundle.get("dq")
+    if isinstance(dq, list):
+        results: List[Dict[str, str]] = []
+        for item in dq[:_MAXIMUM_DQ]:
+            if not isinstance(item, dict):
+                continue
+            check, verdict = item.get("check"), item.get("verdict")
+            if not isinstance(check, str) or not check or not isinstance(verdict, str) or not verdict:
+                continue
+            result = {"check": check[:_MAXIMUM_TEXT], "verdict": verdict[:64]}
+            for name in ("detail", "reason", "on_fail"):
+                if isinstance(item.get(name), str) and item[name]:
+                    result[name] = item[name][:_MAXIMUM_TEXT]
+            results.append(result)
+        out["dq"] = results
+    return out
+
+
+def check_bundle_for_run(
+    bundle: Mapping[str, Any],
+    project_id: str,
+    correlation_id: str,
+    recorded: Optional[Mapping[str, Any]],
+) -> None:
+    """Refuse a bundle that is not this run's.
+
+    A run is bound to its bundle by Orchestra's dispatch id, which the Agent
+    hands artio-run as the context's correlation_id and artio-run writes on
+    every evidence event; and, when the run reported it, by artio-run's own
+    run id. A bundle with no evidence event names no run at all, and is
+    refused for that reason rather than accepted vacuously.
+    """
+    if not isinstance(bundle, dict):
+        raise BundleDoesNotBelongToRun("the evidence bundle must be a JSON object")
+    if bundle.get("project_id") != project_id:
+        raise BundleDoesNotBelongToRun(
+            "the bundle is for project {!r}, not {!r}".format(bundle.get("project_id"), project_id)
+        )
+    events = bundle.get("evidence_events")
+    if not isinstance(events, list) or not events:
+        raise BundleDoesNotBelongToRun("the bundle has no evidence event, so it names no run")
+    for event in events:
+        if not isinstance(event, dict) or event.get("correlation_id") != correlation_id:
+            raise BundleDoesNotBelongToRun(
+                "the bundle's evidence is for dispatch {!r}, not this run's {!r}".format(
+                    event.get("correlation_id") if isinstance(event, dict) else None,
+                    correlation_id,
+                )
+            )
+    native = (recorded or {}).get("native_run_id")
+    if native and bundle.get("native_run_id") != native:
+        raise BundleDoesNotBelongToRun(
+            "the bundle is for artio-run run {!r}; this run committed as {!r}".format(
+                bundle.get("native_run_id"), native
+            )
+        )

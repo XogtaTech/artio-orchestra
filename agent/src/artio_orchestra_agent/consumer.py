@@ -337,8 +337,11 @@ class WorkConsumer:
         )
         if self._execution_store is not None:
             self._execution_store.complete(work.envelope.message_id, ended_at)
-        if outcome.status is OutcomeStatus.SUCCESS:
-            # The control file that released the run is marked used.
+        if outcome.status in (OutcomeStatus.SUCCESS, OutcomeStatus.COMMITTED_PENDING):
+            # The control file that released the run is marked used. A run
+            # whose rows committed has used it too, whatever is still
+            # pending: left unmarked, the file would release the same window
+            # again and the rows would be sent twice.
             try:
                 for used in self._local_conditions.consumed(active.plan):
                     LOGGER.info("dispatch %s for job %s: control file marked used: %s",
