@@ -1,29 +1,78 @@
-FROM python:3.11-slim-bookworm
+# The runtime is distroless Python 3.13 on Debian 13: no shell, no package
+# manager and no pip. Every base is pinned by digest. The build stage uses the
+# same Debian 13 Python 3.13 as the runtime, so the virtual environment it
+# creates runs there unchanged.
+#
+# The Agent image carries Python and nothing else. Local jobs run as argv with
+# no shell: PYTHON jobs and commands such as ["python", ...] run here; SHELL
+# and JAR jobs (which need /bin/sh or a JVM) run in a runtime image or a
+# managed runtime.
+
+FROM gcr.io/distroless/python3-debian13:nonroot@sha256:ea9e345788506e3b546f48ac256f461ab4c98bd08360878ae27fb1ec500304f0 AS runtime-base
+
+FROM debian:13-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747 AS build
+
+# Build stage only; nothing from apt reaches the runtime image, which takes
+# the interpreter from its own (digest-pinned) base.
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends python3 python3-venv \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY pyproject.toml constraints.txt LICENSE NOTICE THIRD_PARTY_NOTICES.md ./
+COPY schemas schemas
+COPY master/src master/src
+COPY agent/src agent/src
+COPY libs libs
+COPY migration migration
+COPY tools tools
+
+# The installer (pip, setuptools, wheel) is removed once the services are
+# installed: the runtime never installs anything.
+RUN python3 -m venv /opt/artio-orchestra \
+    && /opt/artio-orchestra/bin/python -m pip install --no-cache-dir -c constraints.txt pip \
+    && /opt/artio-orchestra/bin/python -m pip install --no-cache-dir -c constraints.txt ".[kafka]" \
+    && /opt/artio-orchestra/bin/python -m pip uninstall --yes pip setuptools wheel
+
+# The runtime has no useradd: its account files are the base's plus ours.
+COPY --from=runtime-base /etc/passwd /etc/group /rootfs/etc/
+RUN echo 'artio-orchestra:x:10001:10001:artio-orchestra:/home/artio-orchestra:/sbin/nologin' >> /rootfs/etc/passwd \
+    && echo 'artio-orchestra:x:10001:' >> /rootfs/etc/group \
+    && install -d -o 10001 -g 10001 /rootfs/home/artio-orchestra /rootfs/var/lib/artio-orchestra
+
+FROM runtime-base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     ARTIO_ORCHESTRA_REPOSITORY_ROOT=/app \
-    PATH=/home/artio-orchestra/.local/bin:$PATH
+    HOME=/home/artio-orchestra \
+    VIRTUAL_ENV=/opt/artio-orchestra \
+    PATH=/opt/artio-orchestra/bin:/usr/local/bin:/usr/bin:/bin
+
+COPY --from=build /rootfs/ /
+COPY --from=build /opt/artio-orchestra /opt/artio-orchestra
 
 WORKDIR /app
 
-RUN groupadd --gid 10001 artio-orchestra \
-    && useradd --uid 10001 --gid artio-orchestra --create-home artio-orchestra
-
 # Only the runtime inputs: no tests, docs, charts or UI sources.
-COPY --chown=artio-orchestra:artio-orchestra pyproject.toml constraints.txt LICENSE NOTICE THIRD_PARTY_NOTICES.md /app/
-COPY --chown=artio-orchestra:artio-orchestra schemas /app/schemas
-COPY --chown=artio-orchestra:artio-orchestra master/src /app/master/src
-COPY --chown=artio-orchestra:artio-orchestra agent/src /app/agent/src
-COPY --chown=artio-orchestra:artio-orchestra libs /app/libs
-COPY --chown=artio-orchestra:artio-orchestra migration /app/migration
-COPY --chown=artio-orchestra:artio-orchestra tools /app/tools
-COPY --chown=artio-orchestra:artio-orchestra ci /app/ci
-
-RUN python -m pip install --no-cache-dir -c constraints.txt ".[kafka]" \
-    && mkdir -p /var/lib/artio-orchestra \
-    && chown artio-orchestra:artio-orchestra /var/lib/artio-orchestra
+COPY --chown=10001:10001 pyproject.toml constraints.txt LICENSE NOTICE THIRD_PARTY_NOTICES.md /app/
+COPY --chown=10001:10001 schemas /app/schemas
+COPY --chown=10001:10001 master/src /app/master/src
+COPY --chown=10001:10001 agent/src /app/agent/src
+COPY --chown=10001:10001 libs /app/libs
+COPY --chown=10001:10001 migration /app/migration
+COPY --chown=10001:10001 tools /app/tools
+COPY --chown=10001:10001 ci /app/ci
 
 USER 10001:10001
 
+# The worker heartbeat the chart's probes read (Kubernetes ignores
+# HEALTHCHECK); here for plain container runs.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["python", "-m", "artio_orchestra_core.health", "/tmp/artio-orchestra-ready", "120"]
+
+# The base's entrypoint is the interpreter; clear it so the chart's args (and
+# this CMD) are the command, resolved on PATH, with no shell.
+ENTRYPOINT []
 CMD ["python", "-m", "artio_orchestra_agent"]

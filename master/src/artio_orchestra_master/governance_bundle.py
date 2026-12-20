@@ -1,12 +1,7 @@
-"""The governance bundle, parsed without the external bindings.
+"""The governance bundle parser.
 
-``xogtatech-governance-bindings`` is the published parser for the bundle a
-artio-run writes at the end of a run. It is not always installable — a
-development machine without the private index, a container built from this
-repository alone — and a Master that cannot import it cannot start, which
-turns a packaging gap into an outage. This module is the fallback: the same
-contract, checked here, so the Master runs everywhere and the bindings are an
-extra rather than a requirement.
+This is the only parser for the bundle artio-run writes at the end of a run.
+It lives in this repository and has no external package behind it.
 
 What it checks is what ``GovernanceBundleImporter`` relies on: the schema
 version it knows, the identifying fields, that every evidence event belongs to

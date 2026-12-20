@@ -28,6 +28,8 @@ metadata:
   labels:
     {{- include "artio-orchestra-master.labels" $ | nindent 4 }}
     app.kubernetes.io/component: evidence-archive
+  annotations:
+    {{- include "artio-orchestra-master.checkovWorkload" $ | nindent 4 }}
 spec:
   schedule: {{ $schedule | quote }}
   # One export per project at a time is also enforced in the database.
@@ -49,6 +51,9 @@ spec:
           automountServiceAccountToken: false
           securityContext:
             runAsNonRoot: true
+            # The image's own user, stated so the pod does not depend on it.
+            runAsUser: 10001
+            runAsGroup: 10001
             fsGroup: {{ $.Values.master.fsGroup }}
             seccompProfile:
               type: RuntimeDefault

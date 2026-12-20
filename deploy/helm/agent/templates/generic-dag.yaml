@@ -4,6 +4,8 @@ metadata:
   name: artio-orchestra-generic-dag
   labels:
     {{- include "artio-orchestra-agent.labels" . | nindent 4 }}
+  annotations:
+    {{- include "artio-orchestra-agent.checkovNamespace" . | nindent 4 }}
 data:
   artio_orchestra_generic.py: |
 {{ .Files.Get "files/dags/artio_orchestra_generic.py" | indent 4 }}

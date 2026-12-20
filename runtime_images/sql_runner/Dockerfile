@@ -13,6 +13,10 @@ COPY --chown=artio-orchestra:artio-orchestra runtime_images/sql_runner/runner.py
 COPY --chown=artio-orchestra:artio-orchestra runtime_images/sql_runner/entrypoint.sh /usr/local/bin/artio-orchestra-sql-runner
 
 ENV PYTHONPATH=/opt/artio-orchestra
+# A run-to-completion job image, not a service: the job's exit status is its
+# health, so there is nothing for a periodic check to probe.
+HEALTHCHECK NONE
+
 USER 10001:10001
 WORKDIR /work
 ENTRYPOINT ["/usr/local/bin/artio-orchestra-sql-runner"]

@@ -52,7 +52,8 @@ def request(
     if payload is not None:
         call.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(call, timeout=timeout) as response:
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- CI smoke harness: requests go to the smoke cluster base URL it was given
+        with urllib.request.urlopen(call, timeout=timeout) as response:  # nosec B310 -- CI smoke harness: the smoke cluster base URL
             raw = response.read().decode("utf-8")
             return response.status, (json.loads(raw) if raw else None)
     except urllib.error.HTTPError as error:
@@ -67,7 +68,8 @@ def wait_for_ready(base_url: str, deadline: float) -> None:
     last: Any = "no response"
     while time.time() < deadline:
         try:
-            with urllib.request.urlopen(base_url.rstrip("/") + "/health/ready", timeout=5) as response:
+            # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- CI smoke harness: requests go to the smoke cluster base URL it was given
+            with urllib.request.urlopen(base_url.rstrip("/") + "/health/ready", timeout=5) as response:  # nosec B310 -- CI smoke harness: the smoke cluster base URL
                 if response.status == 200:
                     return
         except Exception as error:  # noqa: BLE001 - any transport failure is a retry

@@ -55,6 +55,7 @@ def clean_master_tables() -> None:
         "evidence_archive_segments", "chain_head_anchors", "project_anchor_blocks",
     )
     with psycopg.connect(DSN) as connection:
+        # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query, python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- test fixture against a throwaway test database; identifiers are composed with psycopg.sql or are constant table names
         connection.execute("TRUNCATE {} CASCADE".format(", ".join(tables)))
 
 

@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+### Security: the JWKS is fetched at most once per interval, off the event loop
+
+In `jwks` mode, a bearer token naming an unknown `kid` used to make the Master
+refetch the JWKS on every request. It needed no valid signature, and the fetch
+blocked the API's event loop for up to 5 s. Now:
+
+- A refetch for an unknown `kid` happens at most once per
+  `ARTIO_ORCHESTRA_OIDC_JWKS_MIN_REFRESH_SECONDS` (default 60; chart
+  `master.auth.jwksMinRefreshSeconds`). Inside the interval the token is
+  refused (`token signing key is unknown`) without a fetch. Only one fetch
+  runs at a time.
+- Token verification runs in a worker thread, so a slow identity provider
+  delays only the requests that wait on it.
+- A failed refresh keeps the last good key set. The JWKS URL must be `http`
+  or `https`, and a document over 1 MiB is refused.
+- A rotated signing key is accepted at the latest one interval after its
+  first use.
+
+### Changed: distroless runtime images
+
+The Master and Agent images now run on distroless Python 3.13 (Debian 13),
+pinned by digest. CI now tests Python 3.13 alongside the 3.11 floor.
+(Distroless Python 3.11 is built only on Debian 12, and that base is no
+longer refreshed: it carried 185 advisories with Debian fixes available,
+where Debian 13 carries none.) They have no shell, no package manager and no pip. A multi-stage
+build installs the services into a virtual environment
+(`/opt/artio-orchestra`) and removes pip, setuptools and wheel before
+copying it. The images carry no Python build tooling, which removes the
+pip, setuptools, wheel and jaraco.context advisories. A Trivy scan of the
+new images finds no advisory with a fix available (the previous
+python:3.11-slim-bookworm images had 10, all in that tooling). The chart's commands
+and probes were already exec-form Python, so nothing in the charts changes.
+
+- Local jobs on the Agent run as argv in this image. `PYTHON` jobs and
+  commands such as `["python", ...]` work. `SHELL` jobs need `/bin/sh` and
+  `JAR` jobs need a JVM, and neither is in the image (the Agent image never
+  had a JVM), so run them in a runtime image or on a managed runtime.
+- `kubectl exec ... -- ls` no longer works. The operator quickstart shows how
+  to read job logs with the image's Python.
+- Pods now set `runAsUser`/`runAsGroup` 10001 (the image's user) explicitly.
+
+### Removed: the `governance` extra
+
+The optional `governance` extra named `xogtatech-governance-bindings==1.1.0`,
+a package that is published nowhere. Anyone could have registered that name
+on a public index and had it installed. The extra is gone, along with the
+import that preferred such a package. `artio_orchestra_master.governance_bundle`
+is the only parser for the governance bundle.
+
 ### Added: artio-run's run states — committed, evidence pending
 
 artio-run now exits 3 when a run's rows committed and its checkpoint, evidence

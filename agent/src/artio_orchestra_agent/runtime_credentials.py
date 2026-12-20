@@ -78,6 +78,7 @@ class VaultFileCredentialSessionFactory:
         self._root = root
         if root is not None:
             root.mkdir(parents=True, exist_ok=True)
+            # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- sets mode 0700 (owner only); the rule flags every os.chmod
             os.chmod(root, 0o700)
 
     def open(self, plan: ExecutionPlan) -> Optional[VaultFileCredentialSession]:
@@ -91,6 +92,7 @@ class VaultFileCredentialSessionFactory:
         directory = Path(
             tempfile.mkdtemp(prefix="artio-orchestra-vault-", dir=self._root)
         )
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- sets mode 0700 (owner only); the rule flags every os.chmod
         os.chmod(directory, 0o700)
         credential_file = directory / "credentials.json"
         try:
@@ -185,6 +187,7 @@ class CloudCredentialSessionFactory:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         if root is not None:
             root.mkdir(parents=True, exist_ok=True)
+            # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- sets mode 0700 (owner only); the rule flags every os.chmod
             os.chmod(root, 0o700)
 
     def open(self, plan: ExecutionPlan) -> Optional[CloudCredentialSession]:
@@ -197,6 +200,7 @@ class CloudCredentialSessionFactory:
         result = self._exchanger.exchange(plan.runtime_identity_ref)
         credentials = result.credentials
         directory = Path(tempfile.mkdtemp(prefix="artio-orchestra-cloud-", dir=self._root))
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- sets mode 0700 (owner only); the rule flags every os.chmod
         os.chmod(directory, 0o700)
         try:
             environment = dict(plan.environment)
@@ -321,6 +325,7 @@ class WorkloadTokenSessionFactory:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         if root is not None:
             root.mkdir(parents=True, exist_ok=True)
+            # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- sets mode 0700 (owner only); the rule flags every os.chmod
             os.chmod(root, 0o700)
 
     def open(self, plan: ExecutionPlan) -> Optional[WorkloadTokenSession]:
@@ -381,6 +386,7 @@ class WorkloadTokenSessionFactory:
         purpose = claims.get(PURPOSE_CLAIM)
         jti = str(claims.get("jti", ""))
         directory = Path(tempfile.mkdtemp(prefix="artio-orchestra-workload-", dir=self._root))
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- sets mode 0700 (owner only); the rule flags every os.chmod
         os.chmod(directory, 0o700)
         try:
             token_file = directory / "token"

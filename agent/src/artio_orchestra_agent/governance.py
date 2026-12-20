@@ -59,6 +59,7 @@ class GovernanceHandoffManager:
                 dir=self._spool_root,
             )
         )
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- sets mode 0700 (owner only); the rule flags every os.chmod
         os.chmod(directory, 0o700)
         context_path = directory / "context.json"
         evidence_path = directory / "evidence.json"

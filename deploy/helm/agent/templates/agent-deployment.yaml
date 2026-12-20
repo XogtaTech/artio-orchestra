@@ -5,6 +5,8 @@ metadata:
   name: {{ include "artio-orchestra-agent.name" . }}-state
   labels:
     {{- include "artio-orchestra-agent.labels" . | nindent 4 }}
+  annotations:
+    {{- include "artio-orchestra-agent.checkovNamespace" . | nindent 4 }}
 spec:
   accessModes: ["ReadWriteOnce"]
   {{- if .Values.agent.state.storageClassName }}
@@ -21,6 +23,8 @@ metadata:
   name: {{ include "artio-orchestra-agent.name" . }}
   labels:
     {{- include "artio-orchestra-agent.labels" . | nindent 4 }}
+  annotations:
+    {{- include "artio-orchestra-agent.checkovWorkload" . | nindent 4 }}
 spec:
   replicas: {{ .Values.agent.replicas }}
   # One agent per state volume: a ReadWriteOnce volume cannot follow a rolling
@@ -44,6 +48,9 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
+        # The image's own user, stated so the pod does not depend on it.
+        runAsUser: 10001
+        runAsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
         # Secrets reach the Agent as owner-only files (NAME_FILE), never as

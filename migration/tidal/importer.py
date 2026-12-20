@@ -446,7 +446,7 @@ def import_tidal_xml(
     import xml.etree.ElementTree as ET
 
     try:
-        root = ET.fromstring(document)
+        root = ET.fromstring(document)  # nosec B314 -- by design: an offline import of the operator's own Tidal export; stdlib ElementTree resolves no external entities
     except ET.ParseError as error:
         raise ValueError("invalid Tidal XML: {}".format(error)) from error
 

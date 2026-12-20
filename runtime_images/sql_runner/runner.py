@@ -41,7 +41,8 @@ def resolve_sql(entrypoint: str, artifact_ref: str, work_dir: Path) -> Path:
 
     parsed = urlsplit(artifact_ref)
     if parsed.scheme in ("http", "https"):
-        with urlopen(artifact_ref) as response, destination.open("wb") as output:
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- the scheme is checked to be http or https on the line above; the URL is the artifact the job declares, and the destination is confined to /work
+        with urlopen(artifact_ref) as response, destination.open("wb") as output:  # nosec B310 -- scheme checked to be http or https on the line above
             shutil.copyfileobj(response, output)
     elif parsed.scheme == "file":
         shutil.copyfile(parsed.path, destination)

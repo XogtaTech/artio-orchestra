@@ -143,6 +143,7 @@ def test_master_api_defaults_to_rotating_jwks_authentication() -> None:
     assert "ARTIO_ORCHESTRA_AUTH_MODE" in deployment
     assert "ARTIO_ORCHESTRA_OIDC_JWKS_URL" in deployment
     assert "ARTIO_ORCHESTRA_OIDC_JWKS_CACHE_SECONDS" in deployment
+    assert "ARTIO_ORCHESTRA_OIDC_JWKS_MIN_REFRESH_SECONDS" in deployment
     assert "ARTIO_ORCHESTRA_OIDC_HMAC_SECRET" in deployment
     auth = schema["properties"]["master"]["properties"]["auth"]
     assert auth["properties"]["mode"]["enum"] == ["header", "jwt", "jwks"]

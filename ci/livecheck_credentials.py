@@ -49,7 +49,8 @@ class UrllibVaultClient:
             method=method,
         )
         request.add_header("X-Vault-Token", self._token)
-        with urllib.request.urlopen(request, timeout=15) as response:
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- CI live check: the Vault address comes from the operator environment
+        with urllib.request.urlopen(request, timeout=15) as response:  # nosec B310 -- CI live check: operator-configured Vault address or fixed cloud identity endpoints
             return json.loads(response.read().decode("utf-8") or "{}")
 
     def read(self, path: str, wrap_ttl: str = ""):
@@ -58,7 +59,8 @@ class UrllibVaultClient:
         request.add_header("X-Vault-Token", self._token)
         if wrap_ttl:
             request.add_header("X-Vault-Wrap-TTL", wrap_ttl)
-        with urllib.request.urlopen(request, timeout=15) as response:
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- CI live check: the Vault address comes from the operator environment
+        with urllib.request.urlopen(request, timeout=15) as response:  # nosec B310 -- CI live check: operator-configured Vault address or fixed cloud identity endpoints
             return json.loads(response.read().decode("utf-8") or "{}")
 
     class _Sys:
@@ -72,7 +74,8 @@ class UrllibVaultClient:
                 method="POST",
             )
             request.add_header("X-Vault-Token", self._outer._token)
-            with urllib.request.urlopen(request, timeout=15) as response:
+            # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- CI live check: the Vault address comes from the operator environment
+            with urllib.request.urlopen(request, timeout=15) as response:  # nosec B310 -- CI live check: operator-configured Vault address or fixed cloud identity endpoints
                 return json.loads(response.read().decode("utf-8") or "{}")
 
         def renew_lease(self, lease_id: str, increment: int):
@@ -188,13 +191,15 @@ def check_irsa() -> str:
 
 
 def check_gke_wi() -> str:
+    # nosemgrep: python.lang.security.audit.insecure-transport.urllib.insecure-request-object.insecure-request-object -- CI live check: the fixed GKE metadata-server endpoint, plain HTTP by platform design
     request = urllib.request.Request(
         "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
         method="GET",
     )
     request.add_header("Metadata-Flavor", "Google")
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- CI live check: the fixed GKE metadata-server endpoint
+        with urllib.request.urlopen(request, timeout=10) as response:  # nosec B310 -- CI live check: operator-configured Vault address or fixed cloud identity endpoints
             token_document = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         raise LiveCheckFailure("metadata server rejected the token request: {}".format(error.code)) from error
@@ -228,7 +233,8 @@ def check_azure_wi() -> str:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- CI live check: the fixed Microsoft identity platform endpoint
+        with urllib.request.urlopen(request, timeout=15) as response:  # nosec B310 -- CI live check: operator-configured Vault address or fixed cloud identity endpoints
             document = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         raise LiveCheckFailure("federation exchange failed: HTTP {}".format(error.code)) from error

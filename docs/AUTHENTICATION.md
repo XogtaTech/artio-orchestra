@@ -13,7 +13,7 @@ headers set by somebody else. Which one is chosen by `ARTIO_ORCHESTRA_AUTH_MODE`
 
 | Mode | How the caller is identified | What Orchestra verifies | What it trusts |
 |---|---|---|---|
-| `jwks` (Helm chart default) | `Authorization: Bearer <RS256 JWT>` | The RS256 signature against keys fetched from `ARTIO_ORCHESTRA_OIDC_JWKS_URL` (cached, default 300 s, refetched at once for an unknown `kid`); `iss` and `aud` (both required in this mode); `exp` (required) and `nbf` (when present); a non-empty `sub`; a non-empty project claim | The issuer: whoever holds its signing key decides `sub`, the project list and the roles |
+| `jwks` (Helm chart default) | `Authorization: Bearer <RS256 JWT>` | The RS256 signature against keys fetched from `ARTIO_ORCHESTRA_OIDC_JWKS_URL` (cached, default 300 s; an unknown `kid` triggers at most one refetch per `ARTIO_ORCHESTRA_OIDC_JWKS_MIN_REFRESH_SECONDS`, default 60 s, see below); `iss` and `aud` (both required in this mode); `exp` (required) and `nbf` (when present); a non-empty `sub`; a non-empty project claim | The issuer: whoever holds its signing key decides `sub`, the project list and the roles |
 | `jwt` | `Authorization: Bearer <HS256 JWT>` | The HS256 signature with the shared secret `ARTIO_ORCHESTRA_OIDC_HMAC_SECRET` (read from the file `ARTIO_ORCHESTRA_OIDC_HMAC_SECRET_FILE` names); `iss` and `aud` only if configured; `exp` (required) and `nbf` (when present); `sub`; a project claim | Everyone holding the shared secret, who can mint any identity |
 | `header` (default outside the chart) | `X-Artio-Orchestra-Operator-ID`, `X-Artio-Orchestra-Project-ID`, `X-Artio-Orchestra-Operator-Roles` | That the connection comes from an address in `ARTIO_ORCHESTRA_TRUSTED_PROXIES`; any other peer is refused with 401 before a header is read. The headers themselves are read as written | The proxies listed: whatever authenticates the caller and sets the headers. Anything that can connect from a listed address is whoever the headers say |
 
@@ -24,6 +24,20 @@ Details that follow from the code (`master/src/artio_orchestra_master/auth.py`,
   `project` or `project_id`, first non-empty wins; `*` means every project.
   Roles from `roles`, `role`, `groups` or `group`, first non-empty wins,
   matched case-insensitively.
+- **The JWKS is fetched at most once a minute, off the event loop.** A token
+  whose `kid` is not in the cached key set makes the Master refetch the JWKS,
+  but only when the last fetch started at least
+  `ARTIO_ORCHESTRA_OIDC_JWKS_MIN_REFRESH_SECONDS` ago (default 60; chart
+  `master.auth.jwksMinRefreshSeconds`). Inside that interval such a token is
+  refused (`token signing key is unknown`) without a fetch, so unauthenticated
+  callers cannot make the Master fetch from the identity provider once per
+  request. One fetch runs at a time; a request that would need a second one
+  while it runs is refused the same way. Token checks run in a worker thread,
+  so a slow identity provider never blocks other requests. A failed refresh
+  keeps the last good key set and is retried after the interval. The URL
+  must be `http` or `https`, and a JWKS document larger than 1 MiB is
+  refused. A newly rotated key is accepted at the latest one interval after
+  the first token that uses it.
 - **Every token must expire.** A token without an `exp` claim is refused
   (`token exp claim is required`), as is one whose `exp` is not a number or
   has passed. There is no setting to accept tokens without one; a token that

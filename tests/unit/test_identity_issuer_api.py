@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from artio_orchestra_master.api import create_api
 
 
+# nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- test-only key; 2048-bit RSA is what the code under test signs with
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 ISSUER = "https://orchestra.example.com"
 

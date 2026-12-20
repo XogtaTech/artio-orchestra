@@ -4,7 +4,10 @@ import hmac
 import ipaddress
 import json
 import time
+import logging
 import os
+import threading
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -12,6 +15,9 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 class AuthenticationError(ValueError):
@@ -281,7 +287,24 @@ class HmacJwtAuthenticator:
 
 
 class JwksJwtAuthenticator:
-    """Verify RS256 bearer tokens against a rotating OIDC JWKS document."""
+    """Verify RS256 bearer tokens against a rotating OIDC JWKS document.
+
+    The key set is fetched only by a request that needs it, and at most once
+    per ``min_refresh_seconds`` however many requests ask: a token naming an
+    unknown ``kid`` costs nothing more than a dictionary lookup until the
+    interval has passed, so an unauthenticated caller cannot make the Master
+    fetch the JWKS (or wait for it) on every request. Only one fetch runs at a
+    time; a request that would need a second one while the first is in flight
+    is refused as an unknown key rather than queued behind it. A failed
+    refresh keeps the last good key set. The document is read up to
+    ``max_document_bytes``. Requests run this off the event loop (see
+    ``api.authenticate_requests``), so a slow identity provider delays only
+    the requests that need the fetch.
+    """
+
+    DEFAULT_MIN_REFRESH_SECONDS = 60
+    DEFAULT_MAX_DOCUMENT_BYTES = 1024 * 1024
+    FETCH_TIMEOUT_SECONDS = 5
 
     def __init__(
         self,
@@ -291,18 +314,31 @@ class JwksJwtAuthenticator:
         cache_seconds: int = 300,
         clock=time.time,
         fetch: Optional[Callable[[str], Mapping[str, Any]]] = None,
+        min_refresh_seconds: float = DEFAULT_MIN_REFRESH_SECONDS,
+        max_document_bytes: int = DEFAULT_MAX_DOCUMENT_BYTES,
     ) -> None:
         if not jwks_url or not issuer or not audience:
             raise ValueError("JWKS URL, issuer, and audience are required")
+        if urllib.parse.urlsplit(jwks_url).scheme not in {"https", "http"}:
+            raise ValueError("JWKS URL must be an http or https URL")
         if cache_seconds <= 0:
             raise ValueError("JWKS cache seconds must be positive")
+        if min_refresh_seconds <= 0:
+            raise ValueError("JWKS minimum refresh interval must be positive")
+        if max_document_bytes <= 0:
+            raise ValueError("JWKS maximum document size must be positive")
         self._jwks_url = jwks_url
         self._cache_seconds = cache_seconds
+        self._min_refresh_seconds = float(min_refresh_seconds)
+        self._max_document_bytes = max_document_bytes
         self._clock = clock
         self._fetch = fetch or self._fetch_json
         self._claims = JwtClaims(issuer, audience, clock)
         self._keys = {}
         self._expires_at = 0.0
+        # Start of the last fetch, successful or not; None before the first.
+        self._last_attempt: Optional[float] = None
+        self._refresh_lock = threading.Lock()
 
     def authenticate(self, authorization: str) -> Principal:
         scheme, _, token = authorization.partition(" ")
@@ -337,14 +373,55 @@ class JwksJwtAuthenticator:
 
     def _key(self, key_id: str):
         if self._clock() >= self._expires_at:
-            self._refresh()
+            # Expired (or never fetched): refresh if the interval allows. Only
+            # a request with no key set at all waits for a fetch another
+            # request is already making; one whose key is in the old set
+            # carries on with it.
+            self._maybe_refresh(wait=not self._keys)
         key = self._keys.get(key_id)
         if key is None:
-            self._refresh()
+            # Possibly a rotation: one refetch, rate-limited and single-flight.
+            self._maybe_refresh(wait=False)
             key = self._keys.get(key_id)
         if key is None:
+            if not self._keys:
+                raise AuthenticationError("OIDC signing keys are unavailable")
             raise AuthenticationError("token signing key is unknown")
         return key
+
+    def _maybe_refresh(self, wait: bool) -> None:
+        """Fetch the key set unless a fetch started less than the minimum interval ago.
+
+        ``wait`` decides what happens when another request is already
+        fetching: False returns at once, so the caller decides with the keys
+        it has; True waits for that fetch (bounded by its timeout). Only a
+        request that has no key set at all waits, so an unknown ``kid`` never
+        queues anything.
+        """
+        if not self._refresh_due():
+            return
+        timeout = 2 * self.FETCH_TIMEOUT_SECONDS if wait else 0
+        if not self._refresh_lock.acquire(blocking=wait, timeout=timeout if wait else -1):
+            return
+        try:
+            # Re-checked under the lock: whoever held it may just have fetched.
+            if not self._refresh_due():
+                return
+            self._last_attempt = self._clock()
+            try:
+                self._refresh()
+            except AuthenticationError:
+                LOGGER.warning("OIDC JWKS refresh from %s failed; keeping %d cached keys",
+                               self._jwks_url, len(self._keys))
+        finally:
+            self._refresh_lock.release()
+
+    def _refresh_due(self) -> bool:
+        if self._last_attempt is None:
+            return True
+        since = self._clock() - self._last_attempt
+        # A clock that moved backwards must not stop refreshes for good.
+        return since < 0 or since >= self._min_refresh_seconds
 
     def _refresh(self) -> None:
         try:
@@ -367,12 +444,18 @@ class JwksJwtAuthenticator:
                 ).public_key()
             if not parsed:
                 raise ValueError("JWKS contains no usable RSA signing keys")
-        except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
+        except (OSError, ValueError, TypeError, AttributeError, json.JSONDecodeError) as error:
             raise AuthenticationError("OIDC signing keys are unavailable") from error
         self._keys = parsed
         self._expires_at = self._clock() + self._cache_seconds
 
-    @staticmethod
-    def _fetch_json(url: str) -> Mapping[str, Any]:
-        with urllib.request.urlopen(url, timeout=5) as response:
-            return json.loads(response.read().decode("utf-8"))
+    def _fetch_json(self, url: str) -> Mapping[str, Any]:
+        # The scheme was checked in __init__ (http or https only); the URL is
+        # the operator's ARTIO_ORCHESTRA_OIDC_JWKS_URL, never request input.
+        with urllib.request.urlopen(url, timeout=self.FETCH_TIMEOUT_SECONDS) as response:  # nosec B310 -- operator-configured http(s) JWKS URL, scheme validated in __init__  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+            body = response.read(self._max_document_bytes + 1)
+        if len(body) > self._max_document_bytes:
+            raise ValueError(
+                "JWKS document is larger than {} bytes".format(self._max_document_bytes)
+            )
+        return json.loads(body.decode("utf-8"))

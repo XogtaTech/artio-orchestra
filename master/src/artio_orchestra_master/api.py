@@ -12,6 +12,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from artio_orchestra_calendar import BusinessCalendar
@@ -1212,6 +1213,9 @@ def create_api(
             os.environ.get("ARTIO_ORCHESTRA_OIDC_ISSUER", ""),
             os.environ.get("ARTIO_ORCHESTRA_OIDC_AUDIENCE", ""),
             cache_seconds=int(os.environ.get("ARTIO_ORCHESTRA_OIDC_JWKS_CACHE_SECONDS", "300")),
+            min_refresh_seconds=float(os.environ.get(
+                "ARTIO_ORCHESTRA_OIDC_JWKS_MIN_REFRESH_SECONDS",
+                str(JwksJwtAuthenticator.DEFAULT_MIN_REFRESH_SECONDS))),
         )
     if os.environ.get("ARTIO_ORCHESTRA_JSON_LOGGING", "true").lower() == "true":
         configure_json_logging("artio-orchestra-master-api")
@@ -1321,7 +1325,13 @@ def create_api(
         ):
             return await call_next(request)
         try:
-            request.state.principal = request_principal(request)
+            if selected_auth_mode in {"jwt", "jwks"}:
+                # Off the event loop: verifying a token can fetch the JWKS
+                # (blocking I/O) and checks an RSA signature, neither of which
+                # may stall every other request.
+                request.state.principal = await run_in_threadpool(request_principal, request)
+            else:
+                request.state.principal = request_principal(request)
             return await call_next(request)
         except AuthenticationError as error:
             return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": str(error)})

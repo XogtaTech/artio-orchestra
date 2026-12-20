@@ -102,6 +102,7 @@ def postgres_schema(monkeypatch):
     def make() -> str:
         schema = "test_{}".format(uuid4().hex[:16])
         with connect(base, autocommit=True) as connection:
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- test fixture against a throwaway test database; identifiers are composed with psycopg.sql or are constant table names
             connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         schemas.append(schema)
         return make_conninfo(
@@ -120,6 +121,7 @@ def postgres_schema(monkeypatch):
                     "WHERE application_name = %s AND pid <> pg_backend_pid()",
                     (schema,),
                 )
+                # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- test fixture against a throwaway test database; identifiers are composed with psycopg.sql or are constant table names
                 connection.execute(
                     sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
                 )

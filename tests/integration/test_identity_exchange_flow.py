@@ -68,6 +68,7 @@ from tests.identity_fakes import (
 
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
+# nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- test-only key; 2048-bit RSA is what the code under test signs with
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 ROLE = "arn:aws:iam::123456789012:role/finance-ledger"
 GCP_PROVIDER = "//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/artio/providers/orchestra"
@@ -163,6 +164,7 @@ def test_denied_role_is_refused_over_http(cloud):
 
 
 def test_rotated_key_is_accepted_once_published(cloud, tmp_path):
+    # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- test-only key; 2048-bit RSA is what the code under test signs with
     next_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     handle = mint(cloud, "ledger-s3")
     rotated = workload_identity_broker(exchange_provider=ExchangeIdentityProvider(
