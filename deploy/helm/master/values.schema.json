@@ -186,7 +186,8 @@
             "issuer",
             "audience",
             "jwksUrl",
-            "jwksCacheSeconds"
+            "jwksCacheSeconds",
+            "jwksMinRefreshSeconds"
           ],
           "properties": {
             "mode": {
@@ -214,6 +215,10 @@
               "type": "string"
             },
             "jwksCacheSeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "jwksMinRefreshSeconds": {
               "type": "integer",
               "minimum": 1
             },

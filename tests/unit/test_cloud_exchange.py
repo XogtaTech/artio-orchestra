@@ -52,6 +52,7 @@ from tests.identity_fakes import (
 )
 
 
+# nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- test-only key; 2048-bit RSA is what the code under test signs with
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 ISSUER = "https://orchestra.example.com"
 FAKE = "http://127.0.0.1:9"
@@ -259,6 +260,7 @@ def test_entra_subject_mismatch_is_denied():
 
 
 def test_forged_token_fails_signature_verification():
+    # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- test-only key; 2048-bit RSA is what the code under test signs with
     other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     forged = ExchangeIdentityProvider(profiles(), OidcTokenIssuer(ISSUER, other)).mint(
         IdentityRequest(identity_ref="oidc-exchange:s3", target_environment_id="prod", project_id="finance",

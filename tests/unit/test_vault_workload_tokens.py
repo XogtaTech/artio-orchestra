@@ -45,6 +45,7 @@ from artio_orchestra_identity.oidc_issuer import discovery_document, jwks_docume
 from artio_orchestra_master.auth import JwksJwtAuthenticator
 
 
+# nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- test-only key; 2048-bit RSA is what the code under test signs with
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 ISSUER = "https://orchestra.example.com/oidc"
 NOW = datetime(2026, 12, 13, 9, 0, tzinfo=timezone.utc)

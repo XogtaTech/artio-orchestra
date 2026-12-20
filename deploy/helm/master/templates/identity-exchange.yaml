@@ -5,6 +5,8 @@ metadata:
   name: {{ include "artio-orchestra-master.name" . }}-identity-exchange
   labels:
     {{- include "artio-orchestra-master.labels" . | nindent 4 }}
+  annotations:
+    {{- include "artio-orchestra-master.checkovNamespace" . | nindent 4 }}
 data:
   # Profiles only: role ARNs, service accounts, client ids, scopes. No
   # secret belongs here; the issuer's signing key is a Secret.

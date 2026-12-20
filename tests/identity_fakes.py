@@ -257,6 +257,7 @@ class FakeClouds:
         lifetime = int(str(body.get("lifetime", "3600s")).rstrip("s"))
         expires = datetime.fromtimestamp(self.clock(), tz=timezone.utc) + timedelta(seconds=lifetime)
         return self._json(200, {
+            # nosemgrep: generic.secrets.security.detected-google-oauth-access-token.detected-google-oauth-access-token -- test fake: a synthetic token returned by the in-process fake metadata server
             "accessToken": "ya29.FAKE-{}".format(len(self.requests)),
             # Google returns nanosecond precision.
             "expireTime": expires.strftime("%Y-%m-%dT%H:%M:%S.123456789Z"),
@@ -319,7 +320,8 @@ class FakeTransport:
 
 
 def fetch_json(url: str) -> Mapping[str, Any]:
-    with urllib.request.urlopen(url, timeout=5) as response:
+    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- test helper: fetches from the in-process fake identity server
+    with urllib.request.urlopen(url, timeout=5) as response:  # nosec B310 -- test helper: the in-process fake identity server
         return json.loads(response.read().decode("utf-8"))
 
 

@@ -5,6 +5,8 @@ metadata:
   labels:
     {{- include "artio-orchestra-master.labels" . | nindent 4 }}
     app.kubernetes.io/component: control
+  annotations:
+    {{- include "artio-orchestra-master.checkovWorkload" . | nindent 4 }}
 spec:
   replicas: {{ .Values.master.replicas }}
   strategy:
@@ -29,6 +31,9 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
+        # The image's own user, stated so the pod does not depend on it.
+        runAsUser: 10001
+        runAsGroup: 10001
         # Secrets reach the processes as owner-only files (NAME_FILE), never
         # as environment variables. A secret volume is root's; the pod's
         # group is what lets the non-root image read it, mode 0440.
@@ -79,6 +84,8 @@ spec:
               value: {{ .Values.master.auth.jwksUrl | quote }}
             - name: ARTIO_ORCHESTRA_OIDC_JWKS_CACHE_SECONDS
               value: {{ .Values.master.auth.jwksCacheSeconds | quote }}
+            - name: ARTIO_ORCHESTRA_OIDC_JWKS_MIN_REFRESH_SECONDS
+              value: {{ .Values.master.auth.jwksMinRefreshSeconds | quote }}
             {{- include "artio-orchestra-master.identityExchangeApiEnv" . | nindent 12 }}
             {{- if eq .Values.master.auth.mode "jwt" }}
             - name: ARTIO_ORCHESTRA_OIDC_HMAC_SECRET_FILE
@@ -284,6 +291,8 @@ metadata:
   name: {{ include "artio-orchestra-master.name" . }}-api
   labels:
     {{- include "artio-orchestra-master.labels" . | nindent 4 }}
+  annotations:
+    {{- include "artio-orchestra-master.checkovNamespace" . | nindent 4 }}
 spec:
   type: ClusterIP
   selector:

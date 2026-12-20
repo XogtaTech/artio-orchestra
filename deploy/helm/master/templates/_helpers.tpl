@@ -169,3 +169,25 @@ file is world-readable.
         path: ca.crt
 {{- end }}
 {{- end -}}
+
+{{/*
+Checkov skips, as annotations (checkov.io/skipN: CHECK=reason), for checks
+that do not fit an installable chart. Namespace: the chart sets none of its
+own; Helm installs into the release namespace (helm install -n).
+*/}}
+{{- define "artio-orchestra-master.checkovNamespace" -}}
+checkov.io/skip1: CKV_K8S_21=Installed into the Helm release namespace (helm install -n); the chart names none of its own
+{{- end -}}
+
+{{/*
+Workloads add: the pull policy (release tags are immutable; image.pullPolicy
+overrides it), the digest (release images are cosign-signed by digest; set
+image.tag to <version>@sha256:<digest> to pin one) and the Kafka SASL
+username, which is not a secret: passwords, keys and DSNs are files.
+*/}}
+{{- define "artio-orchestra-master.checkovWorkload" -}}
+{{ include "artio-orchestra-master.checkovNamespace" . }}
+checkov.io/skip2: CKV_K8S_15=Release tags are immutable so IfNotPresent is safe; image.pullPolicy overrides it
+checkov.io/skip3: CKV_K8S_43=Release images are cosign-signed by digest; set image.tag to version@sha256:digest to pin
+checkov.io/skip4: CKV_K8S_35=Only the Kafka SASL username, not a secret, is an env var; passwords, keys and DSNs are mounted files
+{{- end -}}

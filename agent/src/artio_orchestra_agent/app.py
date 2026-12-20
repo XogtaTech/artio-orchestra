@@ -229,7 +229,7 @@ class AgentApplication:
         cancellation_consumer: Optional[Any] = None,
         governance_uri_publisher: Optional[Any] = None,
         governance_signer: Optional[Any] = None,
-        ready_file: Path = Path("/tmp/artio-orchestra-ready"),
+        ready_file: Path = Path("/tmp/artio-orchestra-ready"),  # nosec B108 -- FP: readiness heartbeat in the container-private /tmp (an emptyDir in the chart); it holds a timestamp only and is written with mkstemp + os.replace
     ) -> None:
         self._settings = settings
         self._bus = bus or _bus_for(settings)

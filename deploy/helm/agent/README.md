@@ -44,6 +44,12 @@ cloud identity of the jobs the Agent runs, which their own SDKs read, and Orches
 does not read it. The image must include the `schemas/` tree at
 `/app/schemas` so the runtime codec loads the authoritative contracts.
 
+The published image is distroless: Python and the Agent, with no shell,
+package manager or JVM. Local jobs run as argv with no shell, so `PYTHON` jobs
+and commands such as `["python", ...]` run in it. `SHELL` and `JAR` jobs need
+a runtime image (`runtime_images/`) or a managed runtime. To inspect the pod,
+use `kubectl exec ... -- python -c ...`.
+
 Set the external metadata database connection, agent image, tenant/project, Kafka
 endpoint/Secret, and served Target Environment IDs before installation. Never put
 database or Kafka passwords in values files committed to Git.

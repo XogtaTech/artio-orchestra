@@ -118,13 +118,16 @@ def test_api_jwt_mode_requires_bearer_and_uses_project_claim() -> None:
 
 
 def test_jwks_jwt_validates_rs256_and_refreshes_unknown_key() -> None:
+    # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- test-only key; 2048-bit RSA is what the code under test signs with
     first_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- test-only key; 2048-bit RSA is what the code under test signs with
     rotated_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     documents = [
         {"keys": [jwk(first_key, "first")]},
         {"keys": [jwk(rotated_key, "rotated")]},
     ]
     fetch_count = 0
+    offset = 0.0
 
     def fetch(_url):
         nonlocal fetch_count
@@ -137,6 +140,7 @@ def test_jwks_jwt_validates_rs256_and_refreshes_unknown_key() -> None:
         issuer="https://issuer.example",
         audience="artio-orchestra",
         fetch=fetch,
+        clock=lambda: time.time() + offset,
     )
     claims = {
         "sub": "operator@example.com",
@@ -144,16 +148,20 @@ def test_jwks_jwt_validates_rs256_and_refreshes_unknown_key() -> None:
         "roles": ["operator"],
         "iss": "https://issuer.example",
         "aud": "artio-orchestra",
-        "exp": time.time() + 60,
+        "exp": time.time() + 3600,
     }
 
     assert authenticator.authenticate("Bearer " + rsa_token(claims, first_key, "first")).subject == "operator@example.com"
+    # A rotated key is fetched once the minimum refresh interval has passed.
+    offset = JwksJwtAuthenticator.DEFAULT_MIN_REFRESH_SECONDS
     assert authenticator.authenticate("Bearer " + rsa_token(claims, rotated_key, "rotated")).can_mutate()
     assert fetch_count == 2
 
 
 def test_jwks_jwt_rejects_unknown_key_and_wrong_signature() -> None:
+    # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- test-only key; 2048-bit RSA is what the code under test signs with
     trusted_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- test-only key; 2048-bit RSA is what the code under test signs with
     untrusted_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     authenticator = JwksJwtAuthenticator(
         "https://issuer.example/jwks",
@@ -182,6 +190,7 @@ def test_jwks_jwt_rejects_unknown_key_and_wrong_signature() -> None:
 
 
 def test_api_jwks_mode_uses_verified_principal() -> None:
+    # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- test-only key; 2048-bit RSA is what the code under test signs with
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     authenticator = JwksJwtAuthenticator(
         "https://issuer.example/jwks",
@@ -226,6 +235,7 @@ def test_hmac_jwt_requires_an_expiry() -> None:
 
 
 def test_jwks_jwt_requires_an_expiry() -> None:
+    # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- test-only key; 2048-bit RSA is what the code under test signs with
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     authenticator = JwksJwtAuthenticator(
         "https://issuer.example/jwks",

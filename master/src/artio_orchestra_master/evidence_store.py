@@ -325,6 +325,7 @@ class PostgresEvidenceStore:
         projects = set()
         with self._lock:
             for _, table, _ in _ARCHIVE_SOURCES:
+                # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query, python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- FP: table names and SQL bodies come from the constant _ARCHIVE_SOURCES, fragments are constants, values are bound parameters
                 rows = self._connection.execute(
                     """
                     WITH RECURSIVE projects(project_id) AS (
@@ -337,7 +338,7 @@ class PostgresEvidenceStore:
                         ) FROM projects WHERE projects.project_id IS NOT NULL
                     )
                     SELECT project_id FROM projects WHERE project_id IS NOT NULL
-                    """.format(table=table)
+                    """.format(table=table)  # nosec B608 -- FP: table names and SQL bodies come from the constant _ARCHIVE_SOURCES, fragments are constants, values are bound parameters
                 ).fetchall()
                 projects.update(row["project_id"] for row in rows)
         return sorted(projects)
@@ -352,10 +353,11 @@ class PostgresEvidenceStore:
                 WHERE project_id = %(project)s
                   AND (archive_xid, archive_seq) > (%(after_xid)s::xid8, %(after_seq)s)
                   AND archive_xid < %(horizon)s::xid8
-            )""".format(table=table)
+            )""".format(table=table)  # nosec B608 -- FP: table names and SQL bodies come from the constant _ARCHIVE_SOURCES, fragments are constants, values are bound parameters
             for _, table, _ in _ARCHIVE_SOURCES
         )
         with self._lock:
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- FP: table names and SQL bodies come from the constant _ARCHIVE_SOURCES, fragments are constants, values are bound parameters
             row = self._connection.execute(
                 "SELECT ({}) AS present".format(probes),
                 {
@@ -374,10 +376,11 @@ class PostgresEvidenceStore:
                 SELECT count(*) FROM {table}
                 WHERE project_id = %(project)s
                   AND (archive_xid, archive_seq) > (%(after_xid)s::xid8, %(after_seq)s)
-            )""".format(table=table)
+            )""".format(table=table)  # nosec B608 -- FP: table names and SQL bodies come from the constant _ARCHIVE_SOURCES, fragments are constants, values are bound parameters
             for _, table, _ in _ARCHIVE_SOURCES
         )
         with self._lock:
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- FP: table names and SQL bodies come from the constant _ARCHIVE_SOURCES, fragments are constants, values are bound parameters
             row = self._connection.execute(
                 "SELECT ({}) AS backlog".format(counts),
                 {"project": project_id, "after_xid": str(after[0]), "after_seq": after[1]},
@@ -415,7 +418,7 @@ class PostgresEvidenceStore:
                   AND {bound}
                 ORDER BY archive_xid, archive_seq
                 LIMIT %(limit)s
-            )""".format(kind=kind, table=table, body=body, bound=bound)
+            )""".format(kind=kind, table=table, body=body, bound=bound)  # nosec B608 -- FP: table names and SQL bodies come from the constant _ARCHIVE_SOURCES, fragments are constants, values are bound parameters
             for kind, table, body in _ARCHIVE_SOURCES
         )
         parameters = {
@@ -428,13 +431,14 @@ class PostgresEvidenceStore:
             "through_seq": None if through is None else through[1],
         }
         with self._lock:
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- FP: table names and SQL bodies come from the constant _ARCHIVE_SOURCES, fragments are constants, values are bound parameters
             rows = self._connection.execute(
                 """
                 SELECT kind, archive_xid::text AS archive_xid, archive_seq, body
                 FROM ({}) AS page
                 ORDER BY page.archive_xid, page.archive_seq
                 LIMIT %(limit)s
-                """.format(branches),
+                """.format(branches),  # nosec B608 -- FP: table names and SQL bodies come from the constant _ARCHIVE_SOURCES, fragments are constants, values are bound parameters
                 parameters,
             ).fetchall()
         return [

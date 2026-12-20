@@ -291,7 +291,7 @@ class OutcomeConsumerApplication:
         governance_uri_resolver: Optional[Any] = None,
         governance_verifier: Optional[Any] = None,
         trend_store: Optional[Any] = None,
-        ready_file: Path = Path("/tmp/artio-orchestra-ready"),
+        ready_file: Path = Path("/tmp/artio-orchestra-ready"),  # nosec B108 -- FP: readiness heartbeat in the container-private /tmp (an emptyDir in the chart); it holds a timestamp only and is written with mkstemp + os.replace
     ) -> None:
         self._bus = bus or _bus_for(settings)
         self._state_store = state_store
@@ -428,7 +428,7 @@ class SchedulerApplication:
         clock: Optional[Callable[[], datetime]] = None,
         identity_broker: Optional[IdentityBroker] = None,
         retention_coordinator: Optional[MasterRetentionCoordinator] = None,
-        ready_file: Path = Path("/tmp/artio-orchestra-ready"),
+        ready_file: Path = Path("/tmp/artio-orchestra-ready"),  # nosec B108 -- FP: readiness heartbeat in the container-private /tmp (an emptyDir in the chart); it holds a timestamp only and is written with mkstemp + os.replace
         partitioner: Optional[Any] = None,
     ) -> None:
         self._settings = settings
@@ -543,7 +543,7 @@ class NotificationDeliveryApplication:
         closeables: Sequence[Any] = (),
         clock: Optional[Callable[[], datetime]] = None,
         retention_coordinator: Optional[MasterRetentionCoordinator] = None,
-        ready_file: Path = Path("/tmp/artio-orchestra-ready"),
+        ready_file: Path = Path("/tmp/artio-orchestra-ready"),  # nosec B108 -- FP: readiness heartbeat in the container-private /tmp (an emptyDir in the chart); it holds a timestamp only and is written with mkstemp + os.replace
     ) -> None:
         self._settings = settings
         self._clock = clock or (lambda: datetime.now(timezone.utc))

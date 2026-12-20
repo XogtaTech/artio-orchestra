@@ -135,13 +135,14 @@ class PostgresAgentGroupStore:
 
     def _select(self, where: str, parameters: Sequence[str]) -> List[AgentGroup]:
         with self._lock:
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- FP: the WHERE fragment is a constant chosen inside this module; values are bound parameters
             rows = self._connection.execute(
                 """
                 SELECT g.group_id, g.project_id, g.version, m.agent_id
                 FROM agent_groups g JOIN agent_group_members m ON m.group_id = g.group_id
                 {}
                 ORDER BY g.group_id, m.position
-                """.format(where),
+                """.format(where),  # nosec B608 -- FP: the WHERE fragment is a constant chosen inside this module; values are bound parameters
                 parameters,
             ).fetchall()
         groups: Dict[str, Tuple[str, int, List[str]]] = {}

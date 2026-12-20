@@ -120,10 +120,14 @@ auth "$MASTER/projects/$PROJECT/jobs/daily-ledger/runs?limit=5"
 
 Local executions stream stdout/stderr to per-run log files on the agent
 (`agent.logs.enabled` in the agent chart, one file per message ID under
-`/var/lib/artio-orchestra/logs`). Read them where the pod ran:
+`/var/lib/artio-orchestra/logs`). Read them where the pod ran. The image has
+no shell or `ls`, so use its Python:
 
 ```sh
-kubectl exec -n artio-orchestra deploy/artio-orchestra-agent -- ls /var/lib/artio-orchestra/logs
+kubectl exec -n artio-orchestra deploy/artio-orchestra-agent -- \
+  python -c "import os; print(*sorted(os.listdir('/var/lib/artio-orchestra/logs')), sep='\n')"
+kubectl exec -n artio-orchestra deploy/artio-orchestra-agent -- \
+  python -c "import sys; print(open(sys.argv[1]).read())" /var/lib/artio-orchestra/logs/<message-id>.log
 ```
 
 **Run committed, evidence pending** (`COMMITTED_PENDING`) — an artio-run job

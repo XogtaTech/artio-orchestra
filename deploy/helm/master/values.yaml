@@ -61,6 +61,10 @@ master:
     audience: artio-orchestra
     jwksUrl: https://identity.example.com/.well-known/jwks.json
     jwksCacheSeconds: 300
+    # The JWKS is fetched at most once per this many seconds, however many
+    # requests carry an unknown key id; within the interval such a token is
+    # refused without a fetch. A rotated key is picked up after it.
+    jwksMinRefreshSeconds: 60
   # Native cloud credential exchange: jobs naming oidc-exchange:<profile>
   # get short-lived AWS, GCP or Azure credentials minted for each run. Off
   # by default; see docs/design/identity-exchange.md and

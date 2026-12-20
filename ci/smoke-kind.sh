@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-repository_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+repository_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repository_root"
 
 if command -v python >/dev/null 2>&1; then
@@ -250,6 +250,7 @@ if [ "$smoke_transport" = "postgres" ]; then
     agent_replicas=2
 fi
 
+# shellcheck disable=SC2086 # transport_sets is split on purpose into separate --set arguments
 helm upgrade --install artio-orchestra-master deploy/helm/master \
     --namespace "$smoke_namespace" \
     -f deploy/smoke/kind/master-values.yaml \
@@ -261,6 +262,7 @@ kubectl rollout status deployment/artio-orchestra-master-control \
     --namespace "$smoke_namespace" \
     --timeout=600s
 
+# shellcheck disable=SC2086 # transport_sets is split on purpose into separate --set arguments
 helm upgrade --install artio-orchestra-agent deploy/helm/agent \
     --namespace "$smoke_namespace" \
     -f deploy/smoke/kind/agent-values.yaml \

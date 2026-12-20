@@ -288,7 +288,7 @@ class IdentityExchanger:
             "AWS STS",
         )
         try:
-            root = ElementTree.fromstring(body)
+            root = ElementTree.fromstring(body)  # nosec B314 -- FP: the AWS STS response over TLS; stdlib ElementTree resolves no external entities and expat >= 2.4.1 bounds entity expansion
         except ElementTree.ParseError:
             raise ExchangeError("AWS STS returned HTTP {} without an XML body".format(status), status=status) from None
         if status != 200 or _local(root.tag) == "ErrorResponse":

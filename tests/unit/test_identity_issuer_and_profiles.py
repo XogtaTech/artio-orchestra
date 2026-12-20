@@ -36,7 +36,9 @@ from artio_orchestra_identity.oidc_issuer import (
 from artio_orchestra_master.auth import AuthenticationError, JwksJwtAuthenticator
 
 
+# nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- test-only key; 2048-bit RSA is what the code under test signs with
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+# nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- test-only key; 2048-bit RSA is what the code under test signs with
 OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 ISSUER = "https://orchestra.example.com/oidc"
 NOW = datetime(2026, 12, 13, 9, 0, tzinfo=timezone.utc)
@@ -193,8 +195,10 @@ def test_issuer_url_must_be_https_without_trailing_slash(url):
 
 def test_small_and_non_rsa_keys_are_refused():
     with pytest.raises(ValueError, match="2048"):
-        OidcTokenIssuer(ISSUER, rsa.generate_private_key(public_exponent=65537, key_size=1024))
+        # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- test: a deliberately weak key that the issuer must refuse
+        OidcTokenIssuer(ISSUER, rsa.generate_private_key(public_exponent=65537, key_size=1024))  # nosec B505 -- test: a deliberately weak key that the issuer must refuse
     with pytest.raises(ValueError, match="RSA"):
+        # nosemgrep: python.cryptography.security.insufficient-ec-key-size.insufficient-ec-key-size -- test: a non-RSA key that the issuer must refuse
         OidcTokenIssuer(ISSUER, ec.generate_private_key(ec.SECP256R1()))
 
 

@@ -98,11 +98,13 @@ def scratch_schema(dsn):
     """
     schema = "artio_benchmark_{}".format(uuid4().hex[:12])
     with psycopg.connect(dsn, autocommit=True) as connection:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- benchmark tool: the schema identifier is composed with psycopg.sql.Identifier
         connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
     try:
         yield make_conninfo(dsn, options="-c search_path={}".format(schema))
     finally:
         with psycopg.connect(dsn, autocommit=True) as connection:
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- benchmark tool: the schema identifier is composed with psycopg.sql.Identifier
             connection.execute(
                 sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema))
             )

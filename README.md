@@ -187,8 +187,9 @@ not covered either.
 
 ### Local development
 
-Python 3.11 is what CI and the images use, and the minimum `pyproject.toml`
-admits; `constraints.txt` is resolved for 3.11 and newer. Every package, direct and
+Python 3.11 is the minimum `pyproject.toml` admits and CI tests it; the
+Master and Agent images run Python 3.13 (distroless, Debian 13), which CI
+also tests. `constraints.txt` is resolved for 3.11 and newer. Every package, direct and
 transitive, is pinned in [`constraints.txt`](constraints.txt):
 
 ```bash
@@ -198,10 +199,9 @@ python3 -m venv .venv
 sh ci/check.sh
 ```
 
-The optional `governance` extra installs the published bundle parser
-(`xogtatech-governance-bindings==1.1.0`); without it
-`artio_orchestra_master.governance_bundle` stands in, and CI runs without
-it. The `aws`, `gcp` and `azure` extras add the SDKs the managed
+The governance bundle is parsed by
+`artio_orchestra_master.governance_bundle`, in this repository; there is no
+external parser package. The `aws`, `gcp` and `azure` extras add the SDKs the managed
 runtime drivers need.
 
 Tests that store anything need PostgreSQL. Point
