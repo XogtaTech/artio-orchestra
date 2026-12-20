@@ -27,7 +27,8 @@ The kind smoke passes with it.
 ### Security: the Java runner image is distroless
 
 `runtime_images/java_runner` is now built on
-`gcr.io/distroless/java21-debian13:nonroot`, pinned by digest: no shell, no
+`gcr.io/distroless/java17-debian13:nonroot` (Java 17, the platform's JDK;
+the former image ran Java 21), pinned by digest: no shell, no
 package manager, no perl and no dpkg (Trivy: 0 fixable). The entrypoint script
 is replaced by `JavaRunner`, a small Java program with the same contract: it
 fetches `ARTIO_ORCHESTRA_ARTIFACT_REF`, runs the job with `java -jar` or, with
