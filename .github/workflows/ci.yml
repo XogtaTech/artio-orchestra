@@ -132,6 +132,7 @@ jobs:
           docker build -f runtime_images/sql_runner/Dockerfile -t artio-orchestra-sql-runner:ci .
           docker build -t artio-orchestra-python-runner:ci runtime_images/python_runner
           docker build -f runtime_images/spark_runner/Dockerfile -t artio-orchestra-spark-runner:ci .
+          docker build -t artio-orchestra-java-runner:ci runtime_images/java_runner
       - name: No installer, service user
         run: |
           for image in artio-orchestra-sql-runner:ci artio-orchestra-python-runner:ci; do
@@ -149,6 +150,14 @@ jobs:
             echo "the Spark runner has a shell" >&2
             exit 1
           fi
+          java=artio-orchestra-java-runner:ci
+          test "$(docker image inspect "$java" --format '{{.Config.User}}')" = "10001:10001"
+          for tool in sh perl dpkg apt-get; do
+            if docker run --rm --entrypoint "$tool" "$java" --version; then
+              echo "the Java runner has $tool" >&2
+              exit 1
+            fi
+          done
       - name: SQL runner runs a query against PostgreSQL
         run: |
           jobs="$RUNNER_TEMP/jobs"
@@ -191,6 +200,38 @@ jobs:
             artio-orchestra-python-runner:ci world)
           test "$output" = "hello world"
           test "$(docker run --rm --entrypoint sh artio-orchestra-python-runner:ci -c 'echo shell')" = "shell"
+      - name: Java runner runs a mounted and a downloaded jar
+        run: |
+          jars="$RUNNER_TEMP/jars"
+          mkdir -p "$jars/src" "$jars/classes"
+          printf '%s\n' 'public class Hello {' \
+            '  public static void main(String[] args) {' \
+            '    System.out.println("hello " + String.join(" ", args));' \
+            '    if (args.length > 0 && args[0].equals("fail")) System.exit(7);' \
+            '  }' \
+            '}' > "$jars/src/Hello.java"
+          javac --release 17 -d "$jars/classes" "$jars/src/Hello.java"
+          jar --create --file "$jars/hello.jar" --main-class Hello -C "$jars/classes" .
+          chmod a+r "$jars/hello.jar"
+          java=artio-orchestra-java-runner:ci
+          output=$(docker run --rm -v "$jars:/jars:ro" \
+            -e ARTIO_ORCHESTRA_ARTIFACT_REF=/jars/hello.jar "$java" world)
+          test "$output" = "hello world"
+          status=0
+          docker run --rm -v "$jars:/jars:ro" -e ARTIO_ORCHESTRA_ARTIFACT_REF=file:///jars/hello.jar \
+            -e ARTIO_ORCHESTRA_JAVA_MAIN_CLASS=Hello "$java" fail || status=$?
+          test "$status" = 7
+          docker network inspect smoke >/dev/null 2>&1 || docker network create smoke
+          docker run -d --name smoke-jars --network smoke -v "$jars:/srv:ro" \
+            --entrypoint python artio-orchestra-python-runner:ci -m http.server 8000 --directory /srv
+          for _ in $(seq 30); do
+            if output=$(docker run --rm --network smoke \
+              -e ARTIO_ORCHESTRA_ARTIFACT_REF=http://smoke-jars:8000/hello.jar "$java" downloaded); then
+              break
+            fi
+            sleep 1
+          done
+          test "$output" = "hello downloaded"
       - name: Spark runner runs SparkPi on Kubernetes
         env:
           # Apache's Spark 3.5.10 (Java 17) image: the job's image, in which

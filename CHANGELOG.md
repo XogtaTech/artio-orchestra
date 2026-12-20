@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+### Security: the in-cluster PostgreSQL chart is hardened
+
+`deploy/helm/postgres` (dev and smoke only; production uses an external
+server) now:
+
+- pulls `postgres:17-alpine` by its multi-arch digest (`postgres.image.digest`,
+  and the same for the backup and restore-test images);
+- runs the server, the backup and the restore test as uid/gid 10070 with the
+  `RuntimeDefault` seccomp profile, a read-only root filesystem (emptyDirs for
+  `/var/run/postgresql` and `/tmp`), all capabilities dropped and no privilege
+  escalation. The uid changed from 70: an existing data volume from an older
+  install needs its owner changed, or a fresh volume;
+- mounts the password as a file (`POSTGRES_PASSWORD_FILE`, and `PGPASSWORD`
+  read from the file in the backup jobs) instead of an environment variable;
+- sets `automountServiceAccountToken: false`, and requests and limits for the
+  backup and restore-test jobs (`postgres.backup.resources`,
+  `postgres.restoreTest.resources`);
+- mounts the TLS secret with mode 0440, so PostgreSQL accepts the private key
+  when TLS is on.
+
+The kind smoke passes with it.
+
+### Security: the Java runner image is distroless
+
+`runtime_images/java_runner` is now built on
+`gcr.io/distroless/java21-debian13:nonroot`, pinned by digest: no shell, no
+package manager, no perl and no dpkg (Trivy: 0 fixable). The entrypoint script
+is replaced by `JavaRunner`, a small Java program with the same contract: it
+fetches `ARTIO_ORCHESTRA_ARTIFACT_REF`, runs the job with `java -jar` or, with
+`ARTIO_ORCHESTRA_JAVA_MAIN_CLASS`, `java -cp`, and exits with the job's status.
+Differences: the job runs in a child JVM, HTTP redirects from HTTPS to HTTP are
+no longer followed, and a failed download exits with status 1. CI now builds
+the image and runs a mounted, a downloaded and a failing jar through it.
+
 ### Security: the JWKS is fetched at most once per interval, off the event loop
 
 In `jwks` mode, a bearer token naming an unknown `kid` used to make the Master

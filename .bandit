@@ -1,0 +1,4 @@
+# Read by `bandit -r .`: it points Bandit at the [tool.bandit] settings in
+# pyproject.toml.
+[bandit]
+configfile = pyproject.toml

@@ -2,6 +2,9 @@ postgres:
   image:
     repository: postgres
     tag: "17-alpine"
+    # The multi-arch index digest of postgres:17-alpine. The image is pulled
+    # by this digest; the tag above is only a label. Bump both together.
+    digest: "sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
     pullPolicy: IfNotPresent
   database: artio-orchestra
   username: artio-orchestra
@@ -43,6 +46,7 @@ postgres:
     image:
       repository: postgres
       tag: "17-alpine"
+      digest: "sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
       pullPolicy: IfNotPresent
     existingClaim: ""
     storageClassName: ""
@@ -50,6 +54,13 @@ postgres:
     retentionDays: 14
     successfulJobsHistoryLimit: 3
     failedJobsHistoryLimit: 3
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
   restoreTest:
     enabled: false
     schedule: "0 3 * * 0"
@@ -57,17 +68,29 @@ postgres:
     image:
       repository: postgres
       tag: "17-alpine"
+      digest: "sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
       pullPolicy: IfNotPresent
-  # postgres:*-alpine runs the server as uid/gid 70. Running the container as
-  # that user keeps the image entrypoint out of its root branch, which would
-  # otherwise chown PGDATA and fail because the container drops all
-  # capabilities. fsGroup makes the mounted volume group-writable so the
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+  # The server, the backup and the restore test all run as this non-root
+  # user. Running as non-root keeps the image entrypoint out of its root
+  # branch, which would otherwise chown PGDATA and fail because the containers
+  # drop all capabilities. The uid needs no passwd entry: the entrypoint runs
+  # initdb under nss_wrapper when it has none. A uid above 10000 stays clear
+  # of host accounts. fsGroup makes the mounted volumes group-writable so the
   # entrypoint can create the PGDATA subdirectory it then chmods to 0700.
   podSecurityContext:
-    runAsUser: 70
-    runAsGroup: 70
+    runAsUser: 10070
+    runAsGroup: 10070
     runAsNonRoot: true
-    fsGroup: 70
+    fsGroup: 10070
+    seccompProfile:
+      type: RuntimeDefault
   nodeSelector: {}
   tolerations: []
   affinity: {}
