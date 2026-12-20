@@ -1,9 +1,26 @@
+"""Artio Orchestra Spark runner: a cluster-mode launcher for Spark on Kubernetes.
+
+The runner validates the job's settings and builds the spark-submit command.
+spark-submit then runs in a pod of the job's own Spark image
+(ARTIO_ORCHESTRA_SPARK_IMAGE, the image the driver and executors run), so the
+Spark that submits is the Spark that runs the job, and this image carries no
+JVM or Spark. The runner creates that pod through the Kubernetes API with its
+own service account (TLS verified against the cluster CA), streams its log,
+exits with its exit status, and deletes it.
+"""
+
 import json
 import os
 import re
+import signal
+import ssl
 import sys
-from typing import Dict, List, Mapping, Sequence
-from urllib.parse import urlsplit
+import time
+import urllib.error
+import uuid
+import urllib.request
+from typing import Any, Dict, List, Mapping, Optional, Sequence, TextIO
+from urllib.parse import quote, urlsplit
 
 
 _KUBERNETES_NAME = re.compile(r"^[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?$")
@@ -12,6 +29,7 @@ _PROTECTED_CONF = {
     "spark.app.name",
     "spark.kubernetes.authenticate.driver.serviceAccountName",
     "spark.kubernetes.container.image",
+    "spark.kubernetes.driver.label.artio-orchestra-submission",
     "spark.kubernetes.namespace",
     "spark.master",
     "spark.submit.deployMode",
@@ -34,7 +52,12 @@ class ConfigurationError(ValueError):
     pass
 
 
-def build_command(environment: Mapping[str, str], arguments: Sequence[str]) -> List[str]:
+_SUBMISSION_LABEL = "artio-orchestra-submission"
+
+
+def build_command(
+    environment: Mapping[str, str], arguments: Sequence[str], submission_id: Optional[str] = None
+) -> List[str]:
     application = environment.get("ARTIO_ORCHESTRA_SPARK_APPLICATION", "")
     image = environment.get("ARTIO_ORCHESTRA_SPARK_IMAGE", "")
     if not application:
@@ -69,6 +92,10 @@ def build_command(environment: Mapping[str, str], arguments: Sequence[str]) -> L
             "spark.kubernetes.namespace": namespace,
         }
     )
+    if submission_id is not None:
+        # Labels the driver pod so the runner can read the driver's exit status:
+        # spark-submit exits 0 when the application fails.
+        configuration["spark.kubernetes.driver.label.{}".format(_SUBMISSION_LABEL)] = submission_id
     for variable in ("ARTIO_ORCHESTRA_EXTRA_ATTRIBUTES_BASE64", "ARTIO_ORCHESTRA_RUNTIME_IDENTITY_REF"):
         value = environment.get(variable)
         if value:
@@ -141,15 +168,237 @@ def _configuration(raw: str) -> Dict[str, str]:
     return configuration
 
 
-def main(arguments: Sequence[str]) -> int:
+_SERVICE_ACCOUNT_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
+_DEFAULT_SUBMIT_BIN = "/opt/spark/bin/spark-submit"
+_POLL_SECONDS = 2.0
+# A submitter pod that cannot start never will without a change to the job.
+_FATAL_WAITING_REASONS = {
+    "CreateContainerConfigError",
+    "CreateContainerError",
+    "ErrImageNeverPull",
+    "ErrImagePull",
+    "ImagePullBackOff",
+    "InvalidImageName",
+}
+
+
+class KubernetesError(RuntimeError):
+    pass
+
+
+def submitter_pod(environment: Mapping[str, str], command: Sequence[str]) -> Dict[str, Any]:
+    """The pod that runs spark-submit in the job's own Spark image."""
+    name = environment.get("ARTIO_ORCHESTRA_SPARK_NAME", "artio-orchestra-spark-job")
+    binary = environment.get("ARTIO_ORCHESTRA_SPARK_SUBMIT_BIN", _DEFAULT_SUBMIT_BIN)
+    if not binary.startswith("/"):
+        raise ConfigurationError("ARTIO_ORCHESTRA_SPARK_SUBMIT_BIN must be an absolute path")
+    return {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+            # Kubernetes appends five characters; the name stays within 63.
+            "generateName": "{}-submit-".format(name[:44].rstrip("-.")),
+            "labels": {
+                "app.kubernetes.io/managed-by": "artio-orchestra",
+                "app.kubernetes.io/component": "spark-submit",
+            },
+        },
+        "spec": {
+            "restartPolicy": "Never",
+            "serviceAccountName": environment.get(
+                "ARTIO_ORCHESTRA_SPARK_SERVICE_ACCOUNT", "artio-orchestra-runtime"
+            ),
+            "containers": [
+                {
+                    "name": "spark-submit",
+                    "image": environment["ARTIO_ORCHESTRA_SPARK_IMAGE"],
+                    "command": [binary],
+                    "args": list(command),
+                    "securityContext": {
+                        "allowPrivilegeEscalation": False,
+                        "capabilities": {"drop": ["ALL"]},
+                    },
+                }
+            ],
+        },
+    }
+
+
+class Kubernetes:
+    """The few Kubernetes API calls the runner makes, over verified TLS."""
+
+    def __init__(self, base_url: str, token: str, context: ssl.SSLContext) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._token = token
+        self._context = context
+
+    @classmethod
+    def in_cluster(cls, environment: Mapping[str, str]) -> "Kubernetes":
+        host = environment.get("KUBERNETES_SERVICE_HOST")
+        port = environment.get("KUBERNETES_SERVICE_PORT", "443")
+        if not host:
+            raise KubernetesError("the Spark runner must run in a Kubernetes pod (KUBERNETES_SERVICE_HOST is unset)")
+        if ":" in host:
+            host = "[{}]".format(host)
+        try:
+            with open(os.path.join(_SERVICE_ACCOUNT_DIR, "token"), encoding="utf-8") as handle:
+                token = handle.read().strip()
+            context = ssl.create_default_context(cafile=os.path.join(_SERVICE_ACCOUNT_DIR, "ca.crt"))
+        except OSError as error:
+            raise KubernetesError("the pod's service account token or CA is unavailable: {}".format(error)) from error
+        return cls("https://{}:{}".format(host, port), token, context)
+
+    def _request(self, method: str, path: str, body: Optional[Dict[str, Any]] = None, timeout: Optional[float] = 30):
+        request = urllib.request.Request(
+            self._base_url + path,
+            data=None if body is None else json.dumps(body).encode("utf-8"),
+            method=method,
+            headers={"Authorization": "Bearer " + self._token, "Content-Type": "application/json"},
+        )
+        try:
+            # The URL is the in-cluster API server (https, from KUBERNETES_SERVICE_HOST)
+            # plus fixed API paths; TLS is verified against the cluster CA.
+            return urllib.request.urlopen(request, timeout=timeout, context=self._context)  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- in-cluster API URL, CA-verified TLS
+        except urllib.error.HTTPError as error:
+            detail = error.read(2048).decode("utf-8", "replace")
+            raise KubernetesError("{} {} failed: HTTP {} {}".format(method, path.split("?")[0], error.code, detail)) from error
+        except (urllib.error.URLError, OSError) as error:
+            raise KubernetesError("{} {} failed: {}".format(method, path.split("?")[0], error)) from error
+
+    @staticmethod
+    def _pods(namespace: str) -> str:
+        return "/api/v1/namespaces/{}/pods".format(quote(namespace, safe=""))
+
+    def create_pod(self, namespace: str, pod: Dict[str, Any]) -> str:
+        with self._request("POST", self._pods(namespace), pod) as response:
+            return json.load(response)["metadata"]["name"]
+
+    def get_pod(self, namespace: str, name: str) -> Dict[str, Any]:
+        with self._request("GET", "{}/{}".format(self._pods(namespace), quote(name, safe=""))) as response:
+            return json.load(response)
+
+    def stream_log(self, namespace: str, name: str, output: TextIO) -> None:
+        path = "{}/{}/log?follow=true".format(self._pods(namespace), quote(name, safe=""))
+        with self._request("GET", path, timeout=None) as response:
+            for line in response:
+                output.write(line.decode("utf-8", "replace"))
+                output.flush()
+
+    def list_pods(self, namespace: str, label_selector: str) -> List[Dict[str, Any]]:
+        path = "{}?labelSelector={}".format(self._pods(namespace), quote(label_selector, safe=""))
+        with self._request("GET", path) as response:
+            return json.load(response).get("items", [])
+
+    def delete_pod(self, namespace: str, name: str) -> None:
+        with self._request("DELETE", "{}/{}".format(self._pods(namespace), quote(name, safe=""))):
+            pass
+
+
+def _container_state(pod: Mapping[str, Any]) -> Mapping[str, Any]:
+    statuses = pod.get("status", {}).get("containerStatuses") or [{}]
+    return statuses[0].get("state") or {}
+
+
+def _wait_until_started(client: Kubernetes, namespace: str, name: str, sleep=time.sleep) -> None:
+    while True:
+        pod = client.get_pod(namespace, name)
+        if pod.get("status", {}).get("phase") != "Pending":
+            return
+        waiting = _container_state(pod).get("waiting") or {}
+        if waiting.get("reason") in _FATAL_WAITING_REASONS:
+            raise KubernetesError(
+                "spark-submit pod {} cannot start: {} {}".format(name, waiting["reason"], waiting.get("message", ""))
+            )
+        sleep(_POLL_SECONDS)
+
+
+def _wait_for_exit(client: Kubernetes, namespace: str, name: str, sleep=time.sleep) -> int:
+    while True:
+        pod = client.get_pod(namespace, name)
+        terminated = _container_state(pod).get("terminated")
+        if terminated is not None:
+            return int(terminated.get("exitCode", 70))
+        if pod.get("status", {}).get("phase") == "Failed":
+            return 70
+        sleep(_POLL_SECONDS)
+
+
+def _driver_exit_code(client: Kubernetes, namespace: str, submission_id: str) -> Optional[int]:
+    """The driver's exit status, or None while it runs (waitAppCompletion=false)."""
+    drivers = client.list_pods(namespace, "{}={},spark-role=driver".format(_SUBMISSION_LABEL, submission_id))
+    if not drivers:
+        raise KubernetesError("spark-submit finished but no driver pod is labelled {}={}".format(_SUBMISSION_LABEL, submission_id))
+    statuses = drivers[0].get("status", {}).get("containerStatuses") or []
+    for status in statuses:
+        if status.get("name") == "spark-kubernetes-driver" or len(statuses) == 1:
+            terminated = (status.get("state") or {}).get("terminated")
+            return None if terminated is None else int(terminated.get("exitCode", 70))
+    return None
+
+
+def _delete_drivers(client: Kubernetes, namespace: str, submission_id: str) -> None:
     try:
-        command = build_command(os.environ, arguments)
+        for driver in client.list_pods(namespace, "{}={}".format(_SUBMISSION_LABEL, submission_id)):
+            client.delete_pod(namespace, driver["metadata"]["name"])
+    except KubernetesError as error:
+        print("could not delete the Spark driver: {}".format(error), file=sys.stderr)
+
+
+def run_submitter(
+    client: Kubernetes,
+    namespace: str,
+    pod: Dict[str, Any],
+    submission_id: Optional[str] = None,
+    output: TextIO = sys.stdout,
+    sleep=time.sleep,
+) -> int:
+    name = client.create_pod(namespace, pod)
+    print("spark-submit pod {}/{} created".format(namespace, name), file=sys.stderr, flush=True)
+    try:
+        _wait_until_started(client, namespace, name, sleep)
+        client.stream_log(namespace, name, output)
+        status = _wait_for_exit(client, namespace, name, sleep)
+        if status != 0 or submission_id is None:
+            return status
+        driver = _driver_exit_code(client, namespace, submission_id)
+        if driver:
+            print("the Spark driver exited with status {}".format(driver), file=sys.stderr)
+            return driver
+        return 0
+    except SystemExit:
+        # The run was cancelled: stop the application too. Executors are
+        # owned by the driver pod and go with it.
+        if submission_id is not None:
+            _delete_drivers(client, namespace, submission_id)
+        raise
+    finally:
+        try:
+            client.delete_pod(namespace, name)
+        except KubernetesError as error:
+            print("could not delete spark-submit pod {}: {}".format(name, error), file=sys.stderr)
+
+
+def _terminate(signum, frame):
+    # Turn SIGTERM (a cancelled or timed-out run) into an exception so the
+    # submitter pod is deleted on the way out.
+    raise SystemExit(128 + signum)
+
+
+def main(arguments: Sequence[str], environment: Mapping[str, str] = os.environ) -> int:
+    submission_id = uuid.uuid4().hex
+    try:
+        command = build_command(environment, arguments, submission_id)
+        pod = submitter_pod(environment, command)
     except ConfigurationError as error:
         print(str(error), file=sys.stderr)
         return 64
-    binary = os.environ.get("ARTIO_ORCHESTRA_SPARK_SUBMIT_BIN", "/opt/spark/bin/spark-submit")
-    os.execv(binary, [binary, *command])
-    return 70
+    namespace = environment.get("ARTIO_ORCHESTRA_SPARK_NAMESPACE", "default")
+    signal.signal(signal.SIGTERM, _terminate)
+    try:
+        return run_submitter(Kubernetes.in_cluster(environment), namespace, pod, submission_id)
+    except KubernetesError as error:
+        print(str(error), file=sys.stderr)
+        return 70
 
 
 if __name__ == "__main__":

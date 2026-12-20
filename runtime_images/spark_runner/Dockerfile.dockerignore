@@ -1,0 +1,5 @@
+# Build context for this Dockerfile only (BuildKit reads <Dockerfile>.dockerignore
+# in place of the repository's .dockerignore, which admits only the service
+# images' inputs). Everything is excluded; the runner's input comes back in.
+*
+!runtime_images/spark_runner/runner.py

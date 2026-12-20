@@ -118,9 +118,9 @@ jobs:
             echo "the image has a shell" >&2
             exit 1
           fi
-  # The SQL runner is distroless; the Python runner keeps a shell for its
-  # entrypoint and for SHELL jobs. Neither carries an installer. Build both and
-  # run a real job in each.
+  # The SQL and Spark runners are distroless; the Python runner keeps a shell
+  # for its entrypoint and for SHELL jobs. None carries an installer. Build
+  # each and run a real job in each.
   runner-images:
     name: runner images
     runs-on: ubuntu-latest
@@ -131,6 +131,7 @@ jobs:
         run: |
           docker build -f runtime_images/sql_runner/Dockerfile -t artio-orchestra-sql-runner:ci .
           docker build -t artio-orchestra-python-runner:ci runtime_images/python_runner
+          docker build -f runtime_images/spark_runner/Dockerfile -t artio-orchestra-spark-runner:ci .
       - name: No installer, service user
         run: |
           for image in artio-orchestra-sql-runner:ci artio-orchestra-python-runner:ci; do
@@ -139,6 +140,13 @@ jobs:
           done
           if docker run --rm --entrypoint sh artio-orchestra-sql-runner:ci -c true; then
             echo "the SQL runner has a shell" >&2
+            exit 1
+          fi
+          spark=artio-orchestra-spark-runner:ci
+          test "$(docker image inspect "$spark" --format '{{.Config.User}}')" = "10001:10001"
+          docker run --rm --entrypoint /usr/bin/python3 "$spark" -c "import importlib.util as u; assert not [m for m in ('pip', 'setuptools', 'wheel') if u.find_spec(m)]"
+          if docker run --rm --entrypoint sh "$spark" -c true; then
+            echo "the Spark runner has a shell" >&2
             exit 1
           fi
       - name: SQL runner runs a query against PostgreSQL
@@ -183,3 +191,67 @@ jobs:
             artio-orchestra-python-runner:ci world)
           test "$output" = "hello world"
           test "$(docker run --rm --entrypoint sh artio-orchestra-python-runner:ci -c 'echo shell')" = "shell"
+      - name: Spark runner runs SparkPi on Kubernetes
+        env:
+          # Apache's Spark 3.5.10 (Java 17) image: the job's image, in which
+          # the runner's spark-submit pod, the driver and the executors run.
+          DRIVER_IMAGE: docker.io/apache/spark@sha256:41da384441fd153220c33f6a73f95a7b44ae0a2ecf188d57cf265eec465b9dd8
+        run: |
+          kind create cluster --name spark --wait 120s
+          # The node pulls the job image itself: `kind load` cannot import a
+          # multi-platform image from Docker's containerd image store.
+          docker exec spark-control-plane crictl pull "$DRIVER_IMAGE"
+          docker exec spark-control-plane ctr --namespace k8s.io images tag "$DRIVER_IMAGE" docker.io/library/artio-spark-job:ci
+          kind load docker-image --name spark artio-orchestra-spark-runner:ci
+          kubectl create serviceaccount artio-orchestra-runtime
+          kubectl create rolebinding artio-orchestra-runtime-edit --clusterrole=edit --serviceaccount=default:artio-orchestra-runtime
+          runner_pod() { # name, main class
+            cat <<YAML | kubectl apply -f -
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: $1
+          spec:
+            restartPolicy: Never
+            serviceAccountName: artio-orchestra-runtime
+            containers:
+              - name: runner
+                image: artio-orchestra-spark-runner:ci
+                imagePullPolicy: Never
+                args: ["20"]
+                env:
+                  - name: ARTIO_ORCHESTRA_SPARK_APPLICATION
+                    value: local:///opt/spark/examples/jars/spark-examples.jar
+                  - name: ARTIO_ORCHESTRA_SPARK_MAIN_CLASS
+                    value: $2
+                  - name: ARTIO_ORCHESTRA_SPARK_IMAGE
+                    value: artio-spark-job:ci
+                  - name: ARTIO_ORCHESTRA_SPARK_NAME
+                    value: $1
+                  - name: ARTIO_ORCHESTRA_SPARK_CONF_JSON
+                    value: '{"spark.executor.instances":1,"spark.driver.memory":"512m","spark.executor.memory":"512m","spark.kubernetes.driver.request.cores":"0.2","spark.kubernetes.executor.request.cores":"0.2","spark.kubernetes.container.image.pullPolicy":"Never"}'
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop: ["ALL"]
+          YAML
+          }
+          runner_pod spark-runner org.apache.spark.examples.SparkPi
+          runner_pod spark-runner-fails org.example.Missing
+          kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/spark-runner --timeout=600s || {
+            kubectl describe pod spark-runner
+            kubectl logs spark-runner || true
+            kubectl get pods
+            exit 1
+          }
+          kubectl logs spark-runner > "$RUNNER_TEMP/runner.log"
+          grep 'phase: Succeeded' "$RUNNER_TEMP/runner.log"
+          kubectl logs -l spark-role=driver --tail=200 > "$RUNNER_TEMP/driver.log"
+          grep 'Pi is roughly 3\.1' "$RUNNER_TEMP/driver.log"
+          # A failed application fails the run: spark-submit exits 0, the runner
+          # reports the driver's exit status.
+          kubectl wait --for=jsonpath='{.status.phase}'=Failed pod/spark-runner-fails --timeout=600s
+          kubectl logs spark-runner-fails > "$RUNNER_TEMP/runner-fails.log"
+          grep 'the Spark driver exited with status' "$RUNNER_TEMP/runner-fails.log"
+          # The runner deletes its spark-submit pods.
+          test -z "$(kubectl get pods -l app.kubernetes.io/component=spark-submit -o name)"
