@@ -50,10 +50,7 @@ class OutcomeStatus(str, Enum):
     # its evidence, its checkpoint or its archive (artio-run exits 3). Not a
     # failure: running it again sends the rows a second time, so nothing
     # retries it, no rerun or compensation action fires, and a dependant does
-    # not run until a delivered evidence bundle moves the run to SUCCESS. On
-    # the wire it is FAILED with status_detail COMMITTED_PENDING (see
-    # schemas/outcome), so a reader that predates it still sees a run that
-    # did not succeed.
+    # not run until a delivered evidence bundle moves the run to SUCCESS.
     COMMITTED_PENDING = "COMMITTED_PENDING"
 
 

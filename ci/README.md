@@ -9,6 +9,12 @@ Schema compatibility is `FULL_TRANSITIVE`: every current governed subject must
 be readable by and able to read every schema revision since the pinned baseline.
 Move the baseline only as part of an explicitly approved compatibility reset.
 
+Compatibility resets:
+
+| Date | Baseline | Why | Approved |
+|---|---|---|---|
+| 2026-12-20 | `507a53223a57` | `COMMITTED_PENDING` added to the outcome contract's status enum (artio-run exit 3: rows committed, evidence pending). An enum symbol cannot be added FULL_TRANSITIVE. | The user's decision of 2026-12-20: there are no prior deployments, so the contract keeps no compatibility with earlier revisions. |
+
 The CI workflow runs the same script. Version tags also run `release.yml`, which
 publishes multi-architecture Master and Agent images plus all four OCI Helm
 charts to GHCR. BuildKit emits SBOM and provenance attestations, and cosign
