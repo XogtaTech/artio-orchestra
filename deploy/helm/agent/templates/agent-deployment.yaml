@@ -143,6 +143,14 @@ spec:
               value: /var/run/artio-orchestra/runtime-credentials/cloud
             - name: ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_ALLOWED_ENDPOINTS
               value: {{ join "," .allowedEndpoints | quote }}
+            {{- if .issuer.url }}
+            # Every Orchestra-signed token is verified against the issuer's
+            # public keys before the Agent reads, delivers or logs a claim.
+            - name: ARTIO_ORCHESTRA_IDENTITY_ISSUER_URL
+              value: {{ .issuer.url | quote }}
+            - name: ARTIO_ORCHESTRA_IDENTITY_ISSUER_PUBLIC_KEYS_FILE
+              value: /var/run/artio-orchestra/identity-issuer/{{ .issuer.publicKeysKey }}
+            {{- end }}
             {{- if .upstreamToken.enabled }}
             - name: ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_TOKEN_FILES
               value: /var/run/secrets/artio-orchestra/upstream-token
@@ -188,6 +196,11 @@ spec:
             {{- if and .Values.agent.identityExchange.enabled .Values.agent.identityExchange.upstreamToken.enabled }}
             - name: identity-exchange-upstream-token
               mountPath: /var/run/secrets/artio-orchestra
+              readOnly: true
+            {{- end }}
+            {{- if and .Values.agent.identityExchange.enabled .Values.agent.identityExchange.issuer.url }}
+            - name: identity-issuer-public-keys
+              mountPath: /var/run/artio-orchestra/identity-issuer
               readOnly: true
             {{- end }}
             {{- if eq .Values.transport "kafka" }}
@@ -248,6 +261,17 @@ spec:
                   path: upstream-token
                   audience: {{ .Values.agent.identityExchange.upstreamToken.audience | quote }}
                   expirationSeconds: {{ .Values.agent.identityExchange.upstreamToken.expirationSeconds }}
+        {{- end }}
+        {{- if and .Values.agent.identityExchange.enabled .Values.agent.identityExchange.issuer.url }}
+        # The Master's identity issuer public keys only (public-keys.pem):
+        # never the signing key.
+        - name: identity-issuer-public-keys
+          secret:
+            secretName: {{ .Values.agent.identityExchange.issuer.secretName }}
+            defaultMode: 0444
+            items:
+              - key: {{ .Values.agent.identityExchange.issuer.publicKeysKey }}
+                path: {{ .Values.agent.identityExchange.issuer.publicKeysKey }}
         {{- end }}
         {{- if eq .Values.transport "kafka" }}
         - name: kafka-tls

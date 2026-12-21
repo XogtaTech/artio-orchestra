@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Security: the Agent verifies a run's identity token before it uses any claim
+
+Pentest 2026-12-21, finding E-2. The Agent read an `oidc-exchange:jwt:`
+handle's claims without checking its signature: an unsigned handle naming
+`artio-vault` was written to the run's token file and audit-logged as
+delivered, with the attacker's subject, run and purpose; a genuine token was
+delivered to any run; and the same token any number of times.
+
+- The Agent verifies the token first: RS256 under one of the Master's issuer
+  public keys (new on the Agent: `ARTIO_ORCHESTRA_IDENTITY_ISSUER_URL` and
+  `ARTIO_ORCHESTRA_IDENTITY_ISSUER_PUBLIC_KEYS_FILE`; chart
+  `agent.identityExchange.issuer`), `iss`, finite `exp`/`nbf`/`iat`, `jti`.
+  Without the keys the Agent warns at startup and refuses every run
+  dispatched with such a token.
+- The token is bound to the run: `project`, `job`, `run_id`, `attempt_id`
+  and `agent` must be the plan's and this Agent's.
+- A token's `jti` is delivered to one dispatch only (a spot-preemption
+  fallback of the same dispatch is the same run): new journal table
+  `agent_workload_tokens`, shared by the Agent's replicas, rows kept until
+  the token's `exp` and deleted after it. `deploy/postgres/bus-agent-grants.sql`
+  grants the Agent's role on it.
+- Nothing a token claims is delivered or logged until it verifies: a refusal
+  is audited with a fingerprint of the token and the plan's own ids. The
+  cloud exchange path verifies the same way before any token service is
+  called.
+
 ### Security: a file-watch marker is read only from the watch directory, and its keys cannot collide
 
 Pentest 2026-12-21, finding E-8. A control file (`marker: json`) that is a

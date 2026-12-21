@@ -35,12 +35,18 @@ from artio_orchestra_agent.runtime_credentials import (
     CloudCredentialSessionFactory,
     CompositeCredentialSessionFactory,
     ExchangeDisabledSessionFactory,
+    UNCONFIGURED_VERIFIER,
+    PostgresTokenReplayCache,
     RuntimeCredentialSessionFactory,
     WorkloadTokenSessionFactory,
+    WorkloadTokenVerifier,
 )
 from artio_orchestra_identity import EndpointPolicy, IdentityExchanger
 from artio_orchestra_identity.own_link import EgressProxy, egress_proxy, warn_egress_proxy
 from artio_orchestra_core.observability import configure_json_logging
+
+
+LOGGER = logging.getLogger("artio_orchestra_agent.app")
 
 
 def _bus_for(settings: AgentSettings):
@@ -104,6 +110,10 @@ class AgentSettings:
     identity_exchange_directory: Optional[Path] = None
     identity_exchange_allowed_endpoints: tuple = ()
     identity_exchange_token_files: tuple = ()
+    # The Master's identity issuer, which the Agent verifies every
+    # oidc-exchange:jwt: handle against before it reads, delivers or logs it.
+    identity_issuer_url: Optional[str] = None
+    identity_issuer_public_keys: Optional[Path] = None
     # The site's egress proxy (HTTPS_PROXY, HTTP_PROXY, NO_PROXY), honoured, warned about at
     # startup and recorded on each run; a malformed value stops startup.
     egress_proxy: Optional[EgressProxy] = None
@@ -167,6 +177,14 @@ class AgentSettings:
         if raw_exchange not in {"true", "false"}:
             raise ValueError("ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_ENABLED must be true or false")
 
+        issuer_url = values.get("ARTIO_ORCHESTRA_IDENTITY_ISSUER_URL", "").strip()
+        issuer_keys = values.get("ARTIO_ORCHESTRA_IDENTITY_ISSUER_PUBLIC_KEYS_FILE", "").strip()
+        if bool(issuer_url) != bool(issuer_keys):
+            raise ValueError(
+                "the Agent verifies identity tokens with both ARTIO_ORCHESTRA_IDENTITY_ISSUER_URL "
+                "and ARTIO_ORCHESTRA_IDENTITY_ISSUER_PUBLIC_KEYS_FILE; set both or neither"
+            )
+
         def listed(name: str) -> tuple:
             return tuple(
                 item.strip() for item in values.get(name, "").replace(" ", ",").split(",") if item.strip()
@@ -212,6 +230,8 @@ class AgentSettings:
             ),
             identity_exchange_allowed_endpoints=listed("ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_ALLOWED_ENDPOINTS"),
             identity_exchange_token_files=listed("ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_TOKEN_FILES"),
+            identity_issuer_url=issuer_url or None,
+            identity_issuer_public_keys=Path(issuer_keys) if issuer_keys else None,
             egress_proxy=egress_proxy(values),
             log_directory=(
                 Path(values["ARTIO_ORCHESTRA_AGENT_LOG_DIRECTORY"])
@@ -243,18 +263,20 @@ class AgentApplication:
         self._owned_closeables = []
         if consumer is None:
             if settings.identity_exchange:
-                # Built before anything else so a bad endpoint list stops the
-                # Agent at startup, not at a run.
+                # Built before anything else so a bad endpoint list or key
+                # file stops the Agent at startup, not at a run.
+                verifier = self._token_verifier(settings)
                 credential_sessions = CompositeCredentialSessionFactory(
                     # First: it claims only artio-vault tokens, which are
                     # delivered to the run rather than exchanged with a cloud.
-                    WorkloadTokenSessionFactory(root=settings.identity_exchange_directory),
+                    WorkloadTokenSessionFactory(root=settings.identity_exchange_directory, verifier=verifier),
                     CloudCredentialSessionFactory(
                         IdentityExchanger(
                             endpoint_policy=EndpointPolicy(settings.identity_exchange_allowed_endpoints),
                             token_files=settings.identity_exchange_token_files,
                         ),
                         root=settings.identity_exchange_directory,
+                        verifier=verifier,
                     ),
                     credential_sessions,
                 )
@@ -348,6 +370,25 @@ class AgentApplication:
         self._next_retention = datetime.now(timezone.utc)
         self._ready_file = ready_file
         self._running = True
+
+    def _token_verifier(self, settings: AgentSettings):
+        """What every oidc-exchange:jwt: handle is verified with: the issuer's
+        public keys, this Agent's id and a replay cache in the journal that
+        every replica shares. Without the keys every such handle is refused,
+        and the Agent says so now rather than at the first run."""
+        if settings.identity_issuer_public_keys is None:
+            LOGGER.warning(
+                "identity exchange is enabled but ARTIO_ORCHESTRA_IDENTITY_ISSUER_URL and "
+                "ARTIO_ORCHESTRA_IDENTITY_ISSUER_PUBLIC_KEYS_FILE are not set: every run "
+                "dispatched with an Orchestra-signed identity token will be refused, because "
+                "the Agent cannot verify it"
+            )
+            return UNCONFIGURED_VERIFIER
+        replay = PostgresTokenReplayCache(settings.journal_database)
+        self._owned_closeables.append(replay)
+        return WorkloadTokenVerifier.from_files(
+            settings.identity_issuer_url, settings.identity_issuer_public_keys, settings.agent_id, replay,
+        )
 
     def stop(self, signum=None, frame=None) -> None:
         self._running = False

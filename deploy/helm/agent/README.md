@@ -100,6 +100,11 @@ only the public token-service hosts and the origins in
 `agent.identityExchange.upstreamToken` projects the Agent's own
 service-account token for profiles with an upstream `token_source`. Tested
 against fake token services, not live clouds.
+`agent.identityExchange.issuer` names the Master's issuer URL and a Secret in
+this namespace with its public key bundle (`public-keys.pem` only); the Agent
+verifies every Orchestra-signed token against it, and that the token was
+minted for this run and this Agent, before delivering or exchanging it.
+Without it such runs are refused.
 
 The consumer mounts a `Memory`-backed `emptyDir` at
 `/var/run/artio-orchestra/runtime-credentials` for per-run Vault credential files. Configure

@@ -345,6 +345,7 @@
           "required": [
             "enabled",
             "allowedEndpoints",
+            "issuer",
             "upstreamToken"
           ],
           "properties": {
@@ -357,6 +358,29 @@
                 "type": "string",
                 "pattern": "^(https://[^/?#]+|http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]+)?)$"
               }
+            },
+            "issuer": {
+              "type": "object",
+              "required": [
+                "url",
+                "secretName",
+                "publicKeysKey"
+              ],
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "pattern": "^(|https://[^?#]*[^/?#])$"
+                },
+                "secretName": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "publicKeysKey": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false
             },
             "upstreamToken": {
               "type": "object",

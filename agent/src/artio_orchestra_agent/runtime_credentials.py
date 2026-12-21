@@ -1,13 +1,16 @@
+import hashlib
 import json
 import logging
 import os
 import shutil
 import tempfile
+import threading
+import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import MappingProxyType
-from typing import Optional, Protocol
+from typing import Any, Callable, Dict, Optional, Protocol, Sequence, Tuple
 
 from artio_orchestra_core import ExecutionMode
 from artio_orchestra_identity import (
@@ -24,7 +27,13 @@ from artio_orchestra_identity.exchange import (
     SPEC_VERSION,
     VAULT_PROVIDER,
 )
-from artio_orchestra_identity.oidc_issuer import unverified_claims
+from artio_orchestra_identity.oidc_issuer import (
+    TokenVerificationError,
+    load_public_keys,
+    unverified_claims,
+    validate_issuer_url,
+    verify_token,
+)
 
 from artio_orchestra_agent.generic_dag import ExecutionPlan
 
@@ -181,9 +190,13 @@ class CloudCredentialSessionFactory:
         exchanger: IdentityExchanger,
         root: Optional[Path] = None,
         clock=None,
+        verifier=None,
     ) -> None:
         self._exchanger = exchanger
         self._root = root
+        # The Agent always passes one (refusing every token when it has no
+        # issuer keys); the cloud verifies the signature again on exchange.
+        self._verifier = verifier
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         if root is not None:
             root.mkdir(parents=True, exist_ok=True)
@@ -197,6 +210,21 @@ class CloudCredentialSessionFactory:
             raise ValueError(
                 "exchanged cloud credentials are delivered as files and only support LOCAL_POD execution"
             )
+        if self._verifier is not None and plan.runtime_identity_ref.startswith(HANDLE_TOKEN_PREFIX):
+            token = plan.runtime_identity_ref[len(HANDLE_TOKEN_PREFIX):].strip()
+            try:
+                self._verifier.verify(token, plan)
+            except ValueError as error:
+                AUDIT_LOGGER.warning(
+                    "identity exchange failed",
+                    extra={
+                        "event": "identity_exchange", "outcome": "failure", "reason": str(error),
+                        "token_fingerprint": _fingerprint(token), "message_id": plan.message_id,
+                        "run_id": plan.schedule_instance_id, "attempt_id": plan.attempt_id,
+                        "project_id": plan.project_id, "job_id": plan.job_id,
+                    },
+                )
+                raise
         result = self._exchanger.exchange(plan.runtime_identity_ref)
         credentials = result.credentials
         directory = Path(tempfile.mkdtemp(prefix="artio-orchestra-cloud-", dir=self._root))
@@ -282,6 +310,173 @@ class CloudCredentialSessionFactory:
         return environment
 
 
+ISSUER_URL_VARIABLE = "ARTIO_ORCHESTRA_IDENTITY_ISSUER_URL"
+ISSUER_PUBLIC_KEYS_VARIABLE = "ARTIO_ORCHESTRA_IDENTITY_ISSUER_PUBLIC_KEYS_FILE"
+
+
+class TokenReplayCache(Protocol):
+    def claim(self, jti: str, message_id: str, expires_at: datetime, now: Optional[datetime] = None) -> None:
+        """Record that ``jti`` is delivered to ``message_id``; ValueError when
+        it was already delivered to another dispatch."""
+        ...
+
+
+def _replayed(jti_fingerprint: str) -> ValueError:
+    return ValueError(
+        "identity token {} was already delivered to another dispatch; a token is "
+        "delivered to the one run it was minted for, once".format(jti_fingerprint)
+    )
+
+
+def _fingerprint(value: str) -> str:
+    """A short, non-secret name for a token or jti in messages and logs."""
+    return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+
+
+class InMemoryTokenReplayCache:
+    """One process's replay cache: for tests and single-replica tooling. The
+    Agent uses :class:`PostgresTokenReplayCache`, which its replicas share."""
+
+    def __init__(self) -> None:
+        self._seen: Dict[str, Tuple[str, datetime]] = {}
+        self._lock = threading.Lock()
+
+    def claim(self, jti: str, message_id: str, expires_at: datetime, now: Optional[datetime] = None) -> None:
+        now = now or datetime.now(timezone.utc)
+        with self._lock:
+            for key in [key for key, (_, expiry) in self._seen.items() if expiry <= now]:
+                del self._seen[key]
+            existing = self._seen.get(jti)
+            if existing is not None and existing[0] != message_id:
+                raise _replayed(_fingerprint(jti))
+            self._seen[jti] = (message_id, expires_at)
+
+    def contains(self, jti: str) -> bool:
+        return jti in self._seen
+
+
+class PostgresTokenReplayCache:
+    """The jti of every token the Agent delivered, in its journal database,
+    until the token expires.
+
+    Shared by every replica of the Agent, so a token delivered by one replica
+    cannot be delivered again by another. A row lives only until its token's
+    ``exp`` (rows past it are deleted on every claim), since an expired
+    token is refused on its expiry alone."""
+
+    def __init__(self, dsn: str, connect=None) -> None:
+        import psycopg
+
+        from artio_orchestra_kafka.postgres_schema import AGENT_WORKLOAD_TOKENS_SCHEMA, ensure_relations
+
+        self._connection = (connect or psycopg.connect)(dsn, autocommit=True)
+        with self._connection.cursor() as cursor:
+            ensure_relations(cursor, ("agent_workload_tokens",), (AGENT_WORKLOAD_TOKENS_SCHEMA,))
+        self._lock = threading.Lock()
+
+    def claim(self, jti: str, message_id: str, expires_at: datetime, now: Optional[datetime] = None) -> None:
+        now = now or datetime.now(timezone.utc)
+        with self._lock, self._connection.cursor() as cursor:
+            cursor.execute("DELETE FROM agent_workload_tokens WHERE expires_at <= %s", (now,))
+            cursor.execute(
+                "INSERT INTO agent_workload_tokens (jti, message_id, expires_at, delivered_at) "
+                "VALUES (%s, %s, %s, %s) ON CONFLICT (jti) DO NOTHING",
+                (jti, message_id, expires_at, now),
+            )
+            cursor.execute("SELECT message_id FROM agent_workload_tokens WHERE jti = %s", (jti,))
+            row = cursor.fetchone()
+        if row is None or row[0] != message_id:
+            raise _replayed(_fingerprint(jti))
+
+    def contains(self, jti: str) -> bool:
+        with self._lock, self._connection.cursor() as cursor:
+            cursor.execute("SELECT 1 FROM agent_workload_tokens WHERE jti = %s", (jti,))
+            return cursor.fetchone() is not None
+
+    def close(self) -> None:
+        self._connection.close()
+
+
+# The claims that bind a token to the run it was minted for, and the plan
+# field each must equal.
+_BINDING = (
+    ("project", "project_id"),
+    ("job", "job_id"),
+    ("run_id", "schedule_instance_id"),
+    ("attempt_id", "attempt_id"),
+)
+
+
+class WorkloadTokenVerifier:
+    """Verifies an ``oidc-exchange:jwt:`` handle on the Agent before anything
+    in it is used.
+
+    The Master signs each run's token with the identity issuer's key; the
+    Agent holds the issuer's public keys (ARTIO_ORCHESTRA_IDENTITY_ISSUER_PUBLIC_KEYS_FILE,
+    the bundle the Master publishes) and its URL. A token is accepted only
+    when its signature verifies under one of them, it names this Agent and
+    the plan's project, job, run and attempt, and its ``jti`` has not been
+    delivered to another dispatch (``replay``). Only then are its claims
+    read, delivered or logged.
+    """
+
+    def __init__(
+        self,
+        issuer_url: str,
+        public_keys: Sequence[Any],
+        agent_id: str,
+        replay: TokenReplayCache,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._issuer = validate_issuer_url(issuer_url)
+        self._keys = tuple(public_keys)
+        if not self._keys:
+            raise ValueError("{} names no public keys".format(ISSUER_PUBLIC_KEYS_VARIABLE))
+        if not agent_id or not agent_id.strip():
+            raise ValueError("the Agent id is required to verify workload tokens")
+        self._agent_id = agent_id
+        self._replay = replay
+        self._clock = clock
+
+    @classmethod
+    def from_files(
+        cls, issuer_url: str, public_keys_file: Path, agent_id: str, replay: TokenReplayCache,
+    ) -> "WorkloadTokenVerifier":
+        return cls(issuer_url, load_public_keys(Path(public_keys_file)), agent_id, replay)
+
+    def verify(self, token: str, plan: ExecutionPlan) -> Dict[str, Any]:
+        claims = verify_token(token, self._keys, self._issuer, clock=self._clock)
+        expected = {claim: getattr(plan, field) for claim, field in _BINDING}
+        expected["agent"] = self._agent_id
+        for claim, value in expected.items():
+            if claims.get(claim) != value:
+                raise TokenVerificationError(
+                    "identity token was minted for another {} than this run's ({} {!r}); a token is "
+                    "delivered only to the run it was minted for".format(
+                        claim.replace("_id", ""), claim, value)
+                )
+        self._replay.claim(
+            claims["jti"], plan.message_id,
+            datetime.fromtimestamp(claims["exp"], tz=timezone.utc),
+            now=datetime.fromtimestamp(self._clock(), tz=timezone.utc),
+        )
+        return claims
+
+
+class _UnconfiguredVerifier:
+    """Stands in when the Agent has no issuer keys: every token is refused,
+    naming the settings that would let the Agent verify it."""
+
+    def verify(self, token: str, plan: ExecutionPlan) -> Dict[str, Any]:
+        raise ValueError(
+            "this Agent cannot verify identity tokens: set {} and {} (the public key bundle "
+            "the Master's identity issuer publishes)".format(ISSUER_URL_VARIABLE, ISSUER_PUBLIC_KEYS_VARIABLE)
+        )
+
+
+UNCONFIGURED_VERIFIER = _UnconfiguredVerifier()
+
+
 # The variable the Artio engines read the run's vault workload token from (a
 # path; the engine re-reads the file for every vault request).
 WORKLOAD_TOKEN_FILE_VARIABLE = "ARTIO_REVEAL_TOKEN_FILE"
@@ -320,9 +515,11 @@ class WorkloadTokenSessionFactory:
     environment value; only the file's path is.
     """
 
-    def __init__(self, root: Optional[Path] = None, clock=None) -> None:
+    def __init__(self, root: Optional[Path] = None, clock=None, verifier=None) -> None:
         self._root = root
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        # Without one, every token is refused: claims are never read unverified.
+        self._verifier = verifier or UNCONFIGURED_VERIFIER
         if root is not None:
             root.mkdir(parents=True, exist_ok=True)
             # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions -- sets mode 0700 (owner only); the rule flags every os.chmod
@@ -333,13 +530,27 @@ class WorkloadTokenSessionFactory:
         if not handle.startswith(HANDLE_TOKEN_PREFIX):
             return None
         token = handle[len(HANDLE_TOKEN_PREFIX):].strip()
+        # Nothing the token says is read, delivered or logged until it has
+        # verified: an unsigned handle once reached a run's token file and the
+        # audit log with the attacker's claims in both.
+        if not _routes_to_vault(token):
+            return None
         try:
-            claims = unverified_claims(token)
-        except ValueError:
-            raise ValueError("malformed identity exchange handle") from None
+            claims = self._verifier.verify(token, plan)
+        except ValueError as error:
+            AUDIT_LOGGER.warning(
+                "vault workload token refused",
+                extra={
+                    "event": "workload_token_delivery", "provider": VAULT_PROVIDER, "outcome": "failure",
+                    "reason": str(error), "token_fingerprint": _fingerprint(token),
+                    "message_id": plan.message_id, "run_id": plan.schedule_instance_id,
+                    "attempt_id": plan.attempt_id, "project_id": plan.project_id, "job_id": plan.job_id,
+                },
+            )
+            raise
         spec = claims.get(SPEC_CLAIM)
         if not isinstance(spec, dict) or spec.get("provider") != VAULT_PROVIDER:
-            return None
+            raise ValueError("identity token is not an artio-vault workload token")
         audit = {
             "event": "workload_token_delivery",
             "provider": VAULT_PROVIDER,
@@ -352,6 +563,7 @@ class WorkloadTokenSessionFactory:
             "attempt_id": claims.get("attempt_id"),
             "target_environment_id": claims.get("environment"),
             "agent_id": claims.get("agent"),
+            "message_id": plan.message_id,
         }
         try:
             session = self._deliver(plan, token, claims, spec)
@@ -415,6 +627,18 @@ class WorkloadTokenSessionFactory:
         except Exception:
             shutil.rmtree(directory, ignore_errors=True)
             raise
+
+
+def _routes_to_vault(token: str) -> bool:
+    """Whether the handle's token says it is for the vaults rather than a
+    cloud. Used only to pick the factory that verifies it: nothing it says is
+    delivered or logged before that factory's verification. A token that
+    cannot be decoded at all is a malformed handle."""
+    try:
+        spec = unverified_claims(token).get(SPEC_CLAIM)
+    except ValueError:
+        raise ValueError("malformed identity exchange handle") from None
+    return isinstance(spec, dict) and spec.get("provider") == VAULT_PROVIDER
 
 
 class ExchangeDisabledSessionFactory:

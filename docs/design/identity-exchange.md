@@ -124,10 +124,20 @@ When the run has its resources and is about to start, the credential session
 factory recognises the `oidc-exchange:` handle and:
 
 1. Refuses a non-`LOCAL_POD` run.
-2. Decodes the handle; refuses one within 5 s of expiry
+2. For a token handle, verifies the token before reading anything it says:
+   the RS256 signature under one of the issuer's public keys
+   (`ARTIO_ORCHESTRA_IDENTITY_ISSUER_PUBLIC_KEYS_FILE`, the bundle the Master
+   publishes), `iss`, `exp`/`nbf`/`iat`, that `project`, `job`, `run_id`,
+   `attempt_id` and `agent` are the plan's and this Agent's, and that its
+   `jti` was not delivered to another dispatch (a table in the Agent's
+   journal, `agent_workload_tokens`, shared by its replicas; a row lives
+   until the token's `exp`). The same dispatch again, a spot-preemption
+   fallback, is the same run and is allowed. A token that fails any of these
+   is refused, and nothing it claims is delivered or logged.
+3. Decodes the handle; refuses one within 5 s of expiry
    (`ExpiredBeforeExchange`: the dispatch waited longer than the token's TTL).
-3. For a spec handle, reads the token from the listed file.
-4. Calls the provider, each endpoint checked against the allowlist:
+4. For a spec handle, reads the token from the listed file.
+5. Calls the provider, each endpoint checked against the allowlist:
    - **AWS**: `POST <sts_endpoint>/` form `Action=AssumeRoleWithWebIdentity`,
      `Version=2011-06-15`, `RoleArn`, `RoleSessionName` (run id, made safe:
      `[\w+=,.@-]`, 2–64), `WebIdentityToken`, `DurationSeconds`, `Policy`.
@@ -213,6 +223,8 @@ startup with the profile named.
 | `ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_DIRECTORY` | Where per-run credential directories are made (default: the system temp dir). |
 | `ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_ALLOWED_ENDPOINTS` | Extra token-service origins (`https://host[:port]`; `http://` only to loopback). |
 | `ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_TOKEN_FILES` | Upstream token files profiles may name. |
+| `ARTIO_ORCHESTRA_IDENTITY_ISSUER_URL` | The Master's identity issuer URL, as the Master has it; a token's `iss` must equal it. Set with the next one, or neither. |
+| `ARTIO_ORCHESTRA_IDENTITY_ISSUER_PUBLIC_KEYS_FILE` | The issuer's public key bundle (`public-keys.pem`, the one the Master's API publishes). Every Orchestra-signed token is verified against it before the Agent reads, delivers or logs any claim. Unset: the Agent warns at startup and refuses every run dispatched with such a token. |
 
 The Agent's network policy, if egress is restricted, must allow HTTPS to the
 token services.
@@ -225,7 +237,10 @@ token services.
   `public-keys.pem` (mounted into the API when `serveDiscovery`). The schema
   requires at least one profile when enabled, `https://` without a trailing
   slash for the URL, and each provider's required keys.
-- Agent: `agent.identityExchange.{enabled, allowedEndpoints, upstreamToken.{enabled, audience, expirationSeconds}}`.
+- Agent: `agent.identityExchange.{enabled, allowedEndpoints, issuer.{url, secretName, publicKeysKey}, upstreamToken.{enabled, audience, expirationSeconds}}`.
+  `issuer` names the Master's issuer URL and a Secret holding its public key
+  bundle (only the public keys: copy `public-keys.pem` into the Agent's
+  namespace), mounted read-only for token verification.
   Credentials go under the existing memory-backed `runtime-credentials`
   volume; `upstreamToken` projects the Agent's service-account token to
   `/var/run/secrets/artio-orchestra/upstream-token`.
@@ -358,6 +373,12 @@ is written to `token`, mode 0600, in a fresh 0700 directory under
 | `ARTIO_REVEAL_TOKEN_FILE` | path of the token file; the engines re-read it for every vault request |
 | `ARTIO_ORCHESTRA_WORKLOAD_TOKEN_EXPIRES_AT` | the token's `exp`, RFC 3339 UTC |
 
+Before any of this, the token is verified (see "Exchange (Agent)" step 2):
+a handle whose signature does not verify, that names another run, attempt,
+job, project or Agent, or whose `jti` was already delivered to another
+dispatch is refused, and the refusal is audited with a fingerprint of the
+token, never its claims.
+
 The directory is removed when the run ends. A token already within five
 seconds of expiry when the run starts is refused (the run fails; raise
 `token_ttl_seconds` if dispatches wait that long), and the Agent warns when a
@@ -403,7 +424,7 @@ token, a key or a credential.
 | Where | Message | Fields |
 |---|---|---|
 | Master | `identity exchange token issued` / `… refused` | `outcome`, `profile`, `provider`, `principal` (role ARN / SA / client id; `artio-vault:<purpose>`), `subject`, `audience`, `purpose` (artio-vault), `jti`, `project_id`, `job_id`, `run_id`, `attempt_id`, `target_environment_id`, `agent_id`, `expires_at` or `reason` |
-| Agent | `vault workload token delivered` / `… refused` (artio-vault) | `outcome`, `provider`, `purpose`, `jti`, `subject`, `project_id`, `job_id`, `run_id`, `attempt_id`, `target_environment_id`, `agent_id`, `expires_at` or `reason` |
+| Agent | `vault workload token delivered` / `… refused` (artio-vault) | `outcome`, `provider`, `purpose`, `jti`, `subject`, `project_id`, `job_id`, `run_id`, `attempt_id`, `target_environment_id`, `agent_id`, `message_id`, `expires_at` or `reason`. A token that did not verify is logged with `token_fingerprint` (a SHA-256 prefix) and the plan's own `message_id`, `run_id`, `attempt_id`, `project_id`, `job_id`: never a claim from the token |
 | Agent | `identity exchange succeeded` / `… failed` | `outcome`, `provider`, `profile`, `principal`, `project_id`, `job_id`, `run_id`, `attempt_id`, `target_environment_id`, `agent_id`, `expires_at` (credentials) or `reason`, `code`, `denied`; `elapsed` |
 
 The existing `identity lease issued` record (hashed handle, expiry) is still
@@ -419,6 +440,7 @@ run id) and session tags; Google and Entra sign-in logs show the subject.
 | Profile unknown, environment or project not in profile, grant missing | Master dispatch | Dispatch refused (`ValueError` / `PermissionError`), nothing published, audited as `refused` |
 | Token expired before the run started (queue, resource wait) | Agent | Run fails with `ExpiredBeforeExchange`; raise `token_ttl_seconds` or reduce queueing |
 | Endpoint not allowlisted, token file not allowlisted | Agent | Run fails before any network call |
+| Token signature, issuer or key unknown; token minted for another run, attempt, job, project or Agent; `jti` already delivered to another dispatch; Agent has no issuer keys | Agent | Run fails before anything is written or exchanged; audited with the token's fingerprint |
 | Cloud unreachable / timeout (10 s) | Agent | Run fails, `… is unreachable`; the consumer's retry policy applies |
 | Wrong audience, untrusted issuer, bad signature, unknown `kid` | Cloud | `InvalidIdentityToken`, `invalid_grant`, `AADSTS700212/700027`; run fails, `denied=true` |
 | Subject not trusted, impersonation not granted, missing `sts:TagSession` | Cloud | `AccessDenied`, `PERMISSION_DENIED`, `AADSTS700213`; run fails |

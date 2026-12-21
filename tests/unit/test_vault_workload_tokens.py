@@ -20,7 +20,11 @@ from artio_orchestra_agent import (
     GenericDagInterpreter,
     WorkloadTokenSessionFactory,
 )
-from artio_orchestra_agent.runtime_credentials import ExchangeDisabledSessionFactory
+from artio_orchestra_agent.runtime_credentials import (
+    ExchangeDisabledSessionFactory,
+    InMemoryTokenReplayCache,
+    WorkloadTokenVerifier,
+)
 from artio_orchestra_core import (
     Envelope,
     ExecutionMode,
@@ -243,13 +247,19 @@ def plan(identity_ref, mode=ExecutionMode.LOCAL_POD, timeout=None):
         ),
         trigger_context=TriggerContext(trigger_type=TriggerType.EVENT, triggered_at=NOW),
         timeout_seconds=timeout,
+        # The run the token was minted for: the Agent delivers it to no other.
+        schedule_instance_id=RUN, attempt_id=RUN + "-a0",
     )
     return GenericDagInterpreter().interpret(work)
 
 
 def factory(tmp_path, seconds_after_mint=10):
     return WorkloadTokenSessionFactory(
-        root=tmp_path / "tokens", clock=lambda: NOW + timedelta(seconds=seconds_after_mint)
+        root=tmp_path / "tokens", clock=lambda: NOW + timedelta(seconds=seconds_after_mint),
+        verifier=WorkloadTokenVerifier(
+            ISSUER, [KEY.public_key()], "cards-agent-a", InMemoryTokenReplayCache(),
+            clock=lambda: NOW.timestamp() + seconds_after_mint,
+        ),
     )
 
 

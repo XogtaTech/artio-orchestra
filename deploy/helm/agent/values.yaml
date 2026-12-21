@@ -68,6 +68,15 @@ agent:
     # Credentials and Microsoft login hosts, e.g. an STS VPC endpoint or a
     # sovereign cloud: https://sts.vpce-0123.sts.eu-west-1.vpce.amazonaws.com
     allowedEndpoints: []
+    # The Master's identity issuer: its URL (master.identityExchange.issuer.url)
+    # and a Secret in this namespace holding its public key bundle
+    # (public-keys.pem only, never the signing key). The Agent verifies every
+    # Orchestra-signed token against it; without it, runs dispatched with
+    # such a token are refused.
+    issuer:
+      url: ""
+      secretName: artio-orchestra-identity-issuer-public
+      publicKeysKey: public-keys.pem
     # Mount the Agent's own projected service-account token for profiles
     # with token_source file:/var/run/secrets/artio-orchestra/upstream-token.
     upstreamToken:

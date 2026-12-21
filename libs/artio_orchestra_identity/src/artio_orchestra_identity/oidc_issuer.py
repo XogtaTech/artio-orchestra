@@ -32,6 +32,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Union
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
@@ -338,6 +339,84 @@ def unverified_claims(token: str) -> Dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("malformed identity token")
     return payload
+
+
+class TokenVerificationError(ValueError):
+    """An Orchestra-issued token that does not verify. The message never
+    repeats anything the token claims: until it verifies, it claims nothing."""
+
+
+#: How far the Agent's clock may trail the Master's for ``nbf``/``iat``.
+VERIFY_LEEWAY_SECONDS = 60
+#: 9999-12-31T23:59:59Z: no timestamp claim is larger.
+_MAX_TIMESTAMP = 253402300799
+
+
+def _refuse_constant(name: str):
+    raise ValueError("{} is not a JSON number".format(name))
+
+
+def _json_object(segment: str) -> Dict[str, Any]:
+    try:
+        document = json.loads(b64url_decode(segment).decode("utf-8"), parse_constant=_refuse_constant)
+    except (ValueError, UnicodeDecodeError) as error:
+        raise TokenVerificationError("identity token is malformed") from error
+    if not isinstance(document, dict):
+        raise TokenVerificationError("identity token is malformed")
+    return document
+
+
+def verify_token(
+    token: str,
+    public_keys: Sequence[rsa.RSAPublicKey],
+    issuer_url: str,
+    clock: Callable[[], float] = time.time,
+) -> Dict[str, Any]:
+    """The claims of a token Orchestra issued, once its signature verifies.
+
+    RS256 only, under a key in ``public_keys`` named by its RFC 7638
+    thumbprint (the ``kid`` the issuer writes); ``iss`` must be the issuer,
+    ``exp`` a finite time not yet passed, ``nbf`` and ``iat`` not in the
+    future beyond a minute's skew, and ``jti`` present. Nothing in the token
+    is read before the signature has verified, other than the header's
+    algorithm and key id that choose how to verify it.
+    """
+    keys = {public_jwk(key)["kid"]: key for key in public_keys}
+    if not keys:
+        raise TokenVerificationError("no issuer public keys to verify identity tokens with")
+    parts = token.split(".")
+    if len(parts) != 3 or not all(parts):
+        raise TokenVerificationError("identity token is malformed")
+    header = _json_object(parts[0])
+    if header.get("alg") != "RS256" or header.get("typ", "JWT") != "JWT":
+        raise TokenVerificationError("identity token algorithm is not RS256")
+    key = keys.get(header.get("kid")) if isinstance(header.get("kid"), str) else None
+    if key is None:
+        raise TokenVerificationError("identity token signing key is not one of the issuer's")
+    try:
+        signature = b64url_decode(parts[2])
+        key.verify(signature, "{}.{}".format(parts[0], parts[1]).encode("ascii"),
+                   padding.PKCS1v15(), hashes.SHA256())
+    except (InvalidSignature, ValueError) as error:
+        raise TokenVerificationError("identity token signature does not verify") from error
+    claims = _json_object(parts[1])
+    if claims.get("iss") != issuer_url:
+        raise TokenVerificationError("identity token issuer is not this Orchestra's")
+    now = clock()
+    for name in ("exp", "nbf", "iat"):
+        value = claims.get(name)
+        if value is None and name != "exp":
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= _MAX_TIMESTAMP:
+            raise TokenVerificationError("identity token {} claim is invalid".format(name))
+    if now >= claims["exp"]:
+        raise TokenVerificationError("identity token has expired")
+    for name in ("nbf", "iat"):
+        if claims.get(name) is not None and claims[name] > now + VERIFY_LEEWAY_SECONDS:
+            raise TokenVerificationError("identity token {} is in the future".format(name))
+    if not isinstance(claims.get("jti"), str) or not claims["jti"].strip():
+        raise TokenVerificationError("identity token has no jti")
+    return claims
 
 
 def publish(directory: Path, issuer_url: str, public_key_file: Path) -> List[Path]:

@@ -64,11 +64,23 @@ CREATE TABLE IF NOT EXISTS agent_consumer_retries (
 )
 """
 
+# The jti of each identity token the Agent delivered to a run, until the
+# token expires: a token is delivered to one dispatch only, by any replica.
+AGENT_WORKLOAD_TOKENS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_workload_tokens (
+    jti TEXT PRIMARY KEY,
+    message_id TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    delivered_at TIMESTAMPTZ NOT NULL
+)
+"""
+
 # (relation, statement) for every table of the Agent's journal.
 AGENT_JOURNAL = (
     ("agent_executions", AGENT_EXECUTIONS_SCHEMA),
     ("agent_managed_results", AGENT_MANAGED_RESULTS_SCHEMA),
     ("agent_consumer_retries", AGENT_CONSUMER_RETRIES_SCHEMA),
+    ("agent_workload_tokens", AGENT_WORKLOAD_TOKENS_SCHEMA),
 )
 
 
