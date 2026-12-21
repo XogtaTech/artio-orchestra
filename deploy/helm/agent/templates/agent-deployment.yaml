@@ -165,6 +165,12 @@ spec:
             - name: ARTIO_ORCHESTRA_BUS_LEASE_SECONDS
               value: {{ .Values.bus.postgres.leaseSeconds | quote }}
             {{- end }}
+            - name: ARTIO_ORCHESTRA_LOCAL_ISOLATION
+              value: {{ .Values.agent.localIsolation | default "auto" | quote }}
+            {{- with .Values.agent.jobEnvAllowlist }}
+            - name: ARTIO_ORCHESTRA_JOB_ENV_ALLOWLIST
+              value: {{ join "," . | quote }}
+            {{- end }}
             {{- with .Values.agent.extraEnvFrom }}
           envFrom:
             {{- toYaml . | nindent 12 }}

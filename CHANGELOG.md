@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+### Security: a LOCAL_POD job cannot read another run's credentials or the Agent's secrets
+
+Pentest 2026-12-21, finding E-1 (High). LOCAL_POD jobs ran as the Agent's
+user with the Agent's whole environment: a job read a concurrent run's vault
+workload token from the shared 0700 credential root, and the paths of the
+Agent's own secrets from its environment.
+
+- A job's environment is its own plus an allowlist of the Agent's host
+  variables (`PATH`, locale, `TZ`, the egress proxy, CA bundle, Java/Spark/
+  Hadoop homes); none of the Agent's `ARTIO_ORCHESTRA_*` settings, DSNs or
+  secret file paths. `ARTIO_ORCHESTRA_JOB_ENV_ALLOWLIST` (chart
+  `agent.jobEnvAllowlist`) adds names or `PREFIX*`; the Agent's own settings
+  are refused. **Changed:** a job no longer sees variables from
+  `agent.extraEnvFrom` unless they are allowlisted.
+- On Linux with bubblewrap and unprivileged user namespaces, each job runs
+  in its own user, mount, PID and IPC namespaces: the Agent's private roots
+  (new `ARTIO_ORCHESTRA_LOCAL_PRIVATE_DIRECTORY`, default
+  `$TMPDIR/artio-orchestra-private-<uid>`, where credential, workload-token
+  and governance directories are now made; the identity-exchange directory;
+  the job log directory; `ARTIO_ORCHESTRA_LOCAL_PRIVATE_ROOTS`) show only the
+  run's own entries, the Agent's secret files read as empty, and `/proc`
+  shows only the job's processes. Probed once at startup.
+- Where that is unavailable the Agent warns loudly at startup and runs
+  LOCAL_POD jobs one at a time; `ARTIO_ORCHESTRA_LOCAL_ISOLATION=required`
+  (chart `agent.localIsolation`) refuses to start instead. Production
+  guidance: a Kubernetes pod per run.
+- CI installs bubblewrap, allows user namespaces and requires the isolation
+  tests to run (`ARTIO_ORCHESTRA_TEST_REQUIRE_ISOLATION=1`).
+
 ### Security: the Agent verifies a run's identity token before it uses any claim
 
 Pentest 2026-12-21, finding E-2. The Agent read an `oidc-exchange:jwt:`

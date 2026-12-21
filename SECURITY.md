@@ -40,6 +40,14 @@ Orchestra decides what runs where, and with which identity. In scope:
 - **Secret disclosure**: a Vault path, wrapping token, Kafka credential,
   signing key or job secret reaching a log, an audit record, an API response
   or a Kafka message it should not.
+- **LOCAL_POD job separation**: a job reading another run's credentials,
+  workload token or governance hand-off, or the Agent's own settings or
+  secret files, on an Agent that reports isolation available; or two
+  LOCAL_POD jobs running at once on one that reports it unavailable. See
+  README.md, "What a LOCAL_POD job sees of the Agent". On a host without
+  isolation, jobs run one at a time as the Agent's user and can read
+  whatever that user can outside the private roots; run each job as a
+  Kubernetes pod in production.
 - **Governance evidence forgery**: an outcome's evidence accepted without a
   valid Ed25519 signature from the key bound to its source.
 - **Importer input**: an AutoSys, Control-M or Tidal file that causes code

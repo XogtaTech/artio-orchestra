@@ -148,8 +148,7 @@ an owner-only file (mode 0400 or 0600; group-readable only through the process's
 own group, which is how Kubernetes mounts a secret under the pod's `fsGroup`)
 holding the value. A secret given as the plain variable `NAME` is refused at
 startup, with an error naming `NAME` and `NAME_FILE`, because anything that can
-read a process's environment can read it, and every job the Agent starts inherits
-the Agent's.
+read a process's environment can read it.
 
 | Secret | Read by |
 | --- | --- |
@@ -207,17 +206,55 @@ To accept the plain variables while moving to files, opt in for the process with
 `--allow-env-secrets` (the Master workers, the Agent and the tools take it) or
 `ARTIO_ALLOW_ENV_SECRETS=1` (the only form the Master API, run by uvicorn,
 takes). Each variable is then accepted with one warning, and removed from the
-process environment once read. Note that the environment form of the opt-in is
-inherited by the jobs the Agent starts; the flag is not. `--require-secret-files`
+process environment once read. `--require-secret-files`
 and `ARTIO_REQUIRE_SECRET_FILES=1`, the opt-in to this behaviour before it was the
 default, are still accepted, change nothing on their own, and win over the opt-in
 when both are set. A value of either variable that is not a boolean is an error.
 
 What this cannot reach: variables a library or a job reads by itself. libpq reads
 `PGPASSWORD`, the cloud SDKs read their own credential variables, and a job reads
-whatever its code reads; `agent.extraEnvFrom` in the Agent chart exists to hand a
-job exactly such variables. Keep those out of the environment by configuration (a
-passfile, a role, workload identity) rather than by this switch. The test suite's
+whatever its code reads. Keep those out of the environment by configuration (a
+passfile, a role, workload identity) rather than by this switch. A job does not
+inherit them from the Agent unless they are named in
+`ARTIO_ORCHESTRA_JOB_ENV_ALLOWLIST` (below).
+
+### What a LOCAL_POD job sees of the Agent
+
+A `LOCAL_POD` job is a process the Agent starts on its own host, as its own
+user, so file modes alone do not keep one run's credentials from another.
+
+- **Environment.** A job gets its own environment (its definition, its run
+  parameters, what its credential sessions set) on top of an allowlist of the
+  Agent's host variables: `PATH`, `HOME`, `USER`, locale (`LANG`, `LC_*`),
+  `TZ`, `TMPDIR`, the egress proxy variables, `SSL_CERT_FILE`/`SSL_CERT_DIR`/
+  `REQUESTS_CA_BUNDLE`, `JAVA_HOME`, `SPARK_HOME`, `HADOOP_HOME`,
+  `HADOOP_CONF_DIR`, `HIVE_CONF_DIR`, `YARN_CONF_DIR`, `PYSPARK_PYTHON`,
+  `KRB5_CONFIG`. Nothing else of the Agent's: none of its `ARTIO_ORCHESTRA_*`
+  settings, DSNs or `*_FILE` secret paths. `ARTIO_ORCHESTRA_JOB_ENV_ALLOWLIST`
+  (chart `agent.jobEnvAllowlist`) adds names or `PREFIX*` patterns, for
+  variables a job is meant to have from the Agent's environment (for example
+  from `agent.extraEnvFrom`); the Agent's own settings cannot be added.
+- **Per-run isolation, where the host allows it.** On Linux with bubblewrap
+  (`bwrap`) and unprivileged user namespaces, each job runs in its own user,
+  mount, PID and IPC namespaces. The Agent's private roots (the directory it
+  makes each run's credential, workload-token and governance directories in,
+  `ARTIO_ORCHESTRA_LOCAL_PRIVATE_DIRECTORY`, default
+  `$TMPDIR/artio-orchestra-private-<uid>`; `ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_DIRECTORY`;
+  the job log directory; any in `ARTIO_ORCHESTRA_LOCAL_PRIVATE_ROOTS`) appear
+  empty but for the run's own entries, the files the Agent's secrets are read
+  from (every `*_FILE`, `*_LOCATION`, `*_KEY` it was started with) read as
+  empty, and `/proc` shows only the job's own processes. The Agent probes for
+  this once at startup and logs what it found.
+- **No isolation: one at a time.** Where the probe fails (macOS, no `bwrap`, a
+  container whose seccomp profile refuses user namespaces, as the default
+  Docker and Kubernetes profiles do), the Agent logs a loud warning at startup
+  and runs `LOCAL_POD` jobs one at a time, so no two runs' credentials exist
+  at once; a dispatch waits, unlaunched, until the running job ends.
+  `ARTIO_ORCHESTRA_LOCAL_ISOLATION=required` (chart `agent.localIsolation`)
+  makes the Agent refuse to start instead.
+
+In production run each job as its own Kubernetes pod (`REMOTE` execution):
+a pod per run is the separation this section approximates on one host. The test suite's
 `ARTIO_ORCHESTRA_TEST_POSTGRES_DSN` is read by the tests, not by Orchestra, and is
 not covered either.
 

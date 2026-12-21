@@ -117,6 +117,7 @@ class VaultFileCredentialSessionFactory:
             prepared = replace(
                 plan,
                 environment=MappingProxyType(environment),
+                private_paths=(*plan.private_paths, str(directory)),
             )
             return VaultFileCredentialSession(
                 _plan=prepared,
@@ -247,7 +248,10 @@ class CloudCredentialSessionFactory:
             # The handle stays on the plan: a spot-preemption fallback reopens
             # the session from it, which works while the token is unexpired.
             # A LOCAL_POD job never sees it; only its environment is passed on.
-            prepared = replace(plan, environment=MappingProxyType(environment))
+            prepared = replace(
+                plan, environment=MappingProxyType(environment),
+                private_paths=(*plan.private_paths, str(directory)),
+            )
             return CloudCredentialSession(
                 _plan=prepared,
                 _directory=directory,
@@ -616,7 +620,10 @@ class WorkloadTokenSessionFactory:
             # As for the cloud exchange, the handle stays on the plan so a
             # spot-preemption fallback can deliver it again; a LOCAL_POD job
             # is given only the environment, never the handle.
-            prepared = replace(plan, environment=MappingProxyType(environment))
+            prepared = replace(
+                plan, environment=MappingProxyType(environment),
+                private_paths=(*plan.private_paths, str(directory)),
+            )
             return WorkloadTokenSession(
                 _plan=prepared,
                 _directory=directory,

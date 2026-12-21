@@ -141,7 +141,22 @@ jobs:
       # constraints.txt pins every package, direct and transitive, and pip.
       - run: python -m pip install -c constraints.txt --upgrade pip
       - run: python -m pip install -c constraints.txt -e ".[dev,kafka]"
+      # LOCAL_POD isolation (agent/src/artio_orchestra_agent/isolation.py):
+      # bubblewrap, and unprivileged user namespaces, which Ubuntu 24.04's
+      # AppArmor restricts by default. With both, the isolation tests must
+      # run here rather than skip.
+      - name: Allow per-run user namespaces for the LOCAL_POD isolation tests
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --unshare-user --unshare-pid --dev-bind / / --proc /proc -- true
       - run: sh ci/check.sh
+        env:
+          ARTIO_ORCHESTRA_TEST_REQUIRE_ISOLATION: "1"
   # The release images are distroless: build them, and check they import,
   # carry no shell and no installer, and run as the service user.
   images:
