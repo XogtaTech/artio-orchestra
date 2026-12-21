@@ -78,7 +78,10 @@ CLIENT = "6f1c2c1e-7a55-4b52-9d3a-1f6d6c1c0a11"
 
 
 @pytest.fixture
-def cloud(tmp_path):
+def cloud(tmp_path, monkeypatch):
+    # The fake issuer and clouds listen on plain http on loopback, which
+    # Artio's own links allow only with the development flag.
+    monkeypatch.setenv("ARTIO_ALLOW_LOOPBACK_HTTP", "1")
     public_keys = tmp_path / "public-keys.pem"
     public_keys.write_bytes(KEY.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))

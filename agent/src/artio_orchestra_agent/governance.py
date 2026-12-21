@@ -166,7 +166,7 @@ class GovernanceEvidenceCollector:
             evidence = self.attest(bundle, stat.st_size, handoff.evidence_path, handoff.evidence_uri)
             payload = {EVIDENCE_KEY: evidence}
             if run_state is not None:
-                payload[RUN_STATE_KEY] = {**dict(run_state), "bundle_received": True}
+                payload[RUN_STATE_KEY] = {**_state_for_bundle(run_state, bundle), "bundle_received": True}
             return _payload(payload, producer_attributes)
         except FileNotFoundError as error:
             raise ValueError("governed execution did not produce its evidence bundle") from error
@@ -226,6 +226,26 @@ def _governance_specification(payload: bytes) -> Optional[Mapping[str, object]]:
     if not isinstance(specification, dict):
         raise ValueError("artio_orchestra_governance must be a JSON object")
     return specification
+
+
+def _state_for_bundle(run_state: Mapping[str, object], bundle: Mapping[str, object]) -> dict:
+    """The run state, if it is for the run this dispatch's bundle is for.
+
+    The bundle carries the dispatch's own context; a run state naming another
+    run is someone else's and is reported as unavailable, not attributed."""
+    state = dict(run_state)
+    native = state.get("native_run_id")
+    if native is None or native == bundle.get("native_run_id"):
+        return state
+    return {
+        "schema_version": state.get("schema_version"),
+        "source": state.get("source"),
+        "native_run_id": bundle.get("native_run_id"),
+        "rows_must_not_be_resent": True,
+        "state_unavailable": "the run state names run {!r}; this dispatch's evidence is for run {!r}".format(
+            native, bundle.get("native_run_id")),
+        "pending": [],
+    }
 
 
 def _context(plan: ExecutionPlan, specification: Mapping[str, object]) -> Mapping[str, str]:

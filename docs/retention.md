@@ -90,13 +90,14 @@ master:
     pageSize: 1000
     exportSchedule: "*/15 * * * *"
     verifySchedule: "30 3 * * *"
+    verifyMaxBehind: 10000
 ```
 
 The jobs use the Master image, the Master's DSN secret and its service account (give that account write access to the bucket through workload identity). The same commands run by hand:
 
 ```sh
 artio-orchestra evidence-archive export --archive-uri "$ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_URI" [--project-id ID]... [--max-segments N]
-artio-orchestra evidence-archive verify --archive-uri "$ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_URI" [--project-id ID]...
+artio-orchestra evidence-archive verify --archive-uri "$ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_URI" [--project-id ID]... [--max-behind N | --require-complete]
 artio-orchestra evidence-archive reconstruct --archive-uri "$ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_URI" --project-id ID --output records.ndjson
 ```
 
@@ -104,7 +105,7 @@ They read the DSN like every other command (`ARTIO_ORCHESTRA_POSTGRES_DSN_FILE`,
 
 ### Restore verification
 
-`verify` restores each project from the index and its segments, one segment at a time, and checks every segment's digest, its place in the hash chain, that its key range meets its predecessor's, and that its records equal the database rows in that range. It exits non-zero on any mismatch or missing object. `reconstruct` writes a project's archived records, in archive order, as NDJSON. If the database itself is lost, the segment objects are self-describing: list the project's `segments/` prefix in name order and follow the header chain from the first segment (`previous_sha256` of 64 zeros).
+`verify` restores each project from the index and its segments, one segment at a time, and checks every segment's digest, its place in the hash chain, that its key range meets its predecessor's, and that its records equal the database rows in that range. It exits non-zero on any mismatch or missing object. It then counts the governance records in the database after the last archived segment: an archive that matches but does not hold them is reported `verified, NOT CURRENT: behind by N record(s)` (`"current": false` and `"behind": N` with `--json`; gauge `artio_orchestra_evidence_archive_behind_records`). `verify` also exits non-zero when a project is more than `--max-behind` records behind (default `ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_MAX_BEHIND`, else 10000; chart `master.evidenceArchive.verifyMaxBehind`), and with `--require-complete` when any record is not archived. The count includes rows of transactions still open, which the next export takes once they commit, so `--require-complete` is for a quiet system or a final check before a cut-over. `reconstruct` writes a project's archived records, in archive order, as NDJSON. If the database itself is lost, the segment objects are self-describing: list the project's `segments/` prefix in name order and follow the header chain from the first segment (`previous_sha256` of 64 zeros).
 
 The archive is a cold evidence tier, not an operational backup. Database backup and WORM export must both run: the former restores service, while the latter preserves independently durable evidence.
 

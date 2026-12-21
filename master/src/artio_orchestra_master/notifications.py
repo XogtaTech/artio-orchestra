@@ -267,6 +267,15 @@ class NotificationDeliveryWorker:
         return NotificationDeliveryRun(attempted, sent, failed)
 
 
+# The keys each notification route type reads; any other key is a mistake.
+_ROUTE_KEYS = {
+    "webhook": frozenset({"type", "url"}),
+    "slack": frozenset({"type", "url"}),
+    "pagerduty": frozenset({"type", "url", "routing_key", "severity"}),
+    "email": frozenset({"type", "url", "to", "from"}),
+}
+
+
 class WebhookNotificationTransport:
     def __init__(
         self,
@@ -305,8 +314,13 @@ class WebhookNotificationTransport:
             if value is not None
         }
         route_type = route.get("type", "").lower()
-        if route_type not in {"webhook", "slack", "pagerduty", "email"}:
+        if route_type not in _ROUTE_KEYS:
             raise ValueError("notification route type is unsupported")
+        unknown = set(route) - _ROUTE_KEYS[route_type]
+        if unknown:
+            # A misspelt key (routing-key, sevrity) is refused, never ignored.
+            raise ValueError("notification route of type {} has unknown key(s): {}".format(
+                route_type, ", ".join(sorted(unknown))))
         if not route.get("url", "").strip():
             raise ValueError("notification route URL is required")
         if route_type == "pagerduty" and not route.get("routing_key", "").strip():

@@ -293,6 +293,49 @@ def test_verification_reports_a_tampered_or_missing_segment(postgres_dsn) -> Non
     assert not exporter.verify("finance", AT).ok
 
 
+def test_verification_reports_an_archive_behind_the_database_as_not_current(postgres_dsn) -> None:
+    _seed(postgres_dsn, "finance", 1, 10)
+    metrics = PostgresRetentionMetrics(postgres_dsn)
+    evidence, ledger, exporter = _stores(postgres_dsn, MemoryWormSink(), page_size=20, metrics=metrics)
+    exporter.export("finance", AT)
+    result = exporter.verify("finance", AT)
+    assert result.ok and result.current and result.behind == 0
+
+    _seed(postgres_dsn, "finance", 11, 5)
+    result = exporter.verify("finance", AT)
+
+    # What is archived still matches; the archive just does not hold it all.
+    assert result.ok
+    assert not result.current
+    assert result.behind == 15
+    assert 'artio_orchestra_evidence_archive_behind_records{project="finance"} 15' in metrics.prometheus()
+
+
+def test_cli_verify_fails_an_archive_behind_beyond_the_limit_or_when_completeness_is_required(
+    postgres_dsn, tmp_path, monkeypatch, capsys
+) -> None:
+    _seed(postgres_dsn, "finance", 1, 4)
+    monkeypatch.setenv("ARTIO_ORCHESTRA_POSTGRES_DSN", postgres_dsn)
+    archive = "file://{}/archive".format(tmp_path)
+    common = ["--allow-env-secrets", "evidence-archive"]
+    assert cli_main(common + ["export", "--archive-uri", archive]) == 0
+    capsys.readouterr()
+    assert cli_main(common + ["verify", "--archive-uri", archive, "--require-complete"]) == 0
+    assert "verified, current" in capsys.readouterr().out
+
+    _seed(postgres_dsn, "finance", 5, 2)  # six records the archive does not hold
+    assert cli_main(common + ["verify", "--archive-uri", archive]) == 0
+    assert "NOT CURRENT: behind by 6 record(s)" in capsys.readouterr().out
+    assert cli_main(common + ["verify", "--archive-uri", archive, "--require-complete"]) == 1
+    capsys.readouterr()
+    assert cli_main(common + ["verify", "--archive-uri", archive, "--max-behind", "5", "--json"]) == 1
+    [result] = json.loads(capsys.readouterr().out)
+    assert result["ok"] and not result["current"]
+    assert result["behind"] == 6 and not result["within_limit"]
+    monkeypatch.setenv("ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_MAX_BEHIND", "6")
+    assert cli_main(common + ["verify", "--archive-uri", archive]) == 0
+
+
 def test_export_publishes_last_success_and_backlog_metrics(postgres_dsn) -> None:
     _seed(postgres_dsn, "finance", 1, 30)
     metrics = PostgresRetentionMetrics(postgres_dsn)

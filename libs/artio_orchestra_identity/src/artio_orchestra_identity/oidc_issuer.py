@@ -23,6 +23,8 @@ import base64
 import hashlib
 import ipaddress
 import json
+import logging
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +34,13 @@ from uuid import uuid4
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+LOGGER = logging.getLogger(__name__)
+
+#: Set to 1 to allow plain http to a loopback address on Artio's own links
+#: (local fakes, development). Anything else, and every non-loopback http URL,
+#: is refused: the links carry tokens and signing keys.
+LOOPBACK_HTTP_VARIABLE = "ARTIO_ALLOW_LOOPBACK_HTTP"
 
 
 MIN_TOKEN_TTL_SECONDS = 60
@@ -65,15 +74,36 @@ def is_loopback_host(host: Optional[str]) -> bool:
         return False
 
 
-def require_secure_url(url: str, name: str) -> str:
-    """HTTPS, or plain HTTP to a loopback address (local fakes and tests)."""
+def loopback_http_allowed(environment: Optional[Mapping[str, str]] = None) -> bool:
+    values = os.environ if environment is None else environment
+    return values.get(LOOPBACK_HTTP_VARIABLE, "").strip() == "1"
+
+
+def require_https_url(url: str, name: str, environment: Optional[Mapping[str, str]] = None) -> str:
+    """https with a host. Plain http only to a loopback address, and only when
+    ARTIO_ALLOW_LOOPBACK_HTTP=1 says this is a development setup (logged
+    loudly). Anything else is refused."""
     parts = urlsplit(url)
     if parts.scheme == "https" and parts.hostname:
-        pass
-    elif parts.scheme == "http" and is_loopback_host(parts.hostname):
-        pass
-    else:
-        raise ValueError("{} must be an https:// URL (http:// only to a loopback address)".format(name))
+        return url
+    if parts.scheme == "http" and is_loopback_host(parts.hostname):
+        if loopback_http_allowed(environment):
+            LOGGER.warning(
+                "%s is plain http to a loopback address, allowed only because %s=1: "
+                "development only, never in production", name, LOOPBACK_HTTP_VARIABLE,
+            )
+            return url
+        raise ValueError(
+            "{} is plain http: https is required (http to a loopback address only "
+            "with {}=1, for development)".format(name, LOOPBACK_HTTP_VARIABLE)
+        )
+    raise ValueError("{} must be an https:// URL".format(name))
+
+
+def require_secure_url(url: str, name: str) -> str:
+    """HTTPS (see require_https_url), with no credentials, query or fragment."""
+    parts = urlsplit(url)
+    require_https_url(url, name)
     if parts.query or parts.fragment or parts.username or parts.password:
         raise ValueError("{} cannot carry credentials, a query or a fragment".format(name))
     return url

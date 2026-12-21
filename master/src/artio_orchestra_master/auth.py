@@ -16,6 +16,8 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from artio_orchestra_identity.oidc_issuer import require_https_url
+
 
 LOGGER = logging.getLogger(__name__)
 
@@ -296,14 +298,24 @@ class JwksJwtAuthenticator:
     fetch the JWKS (or wait for it) on every request. Only one fetch runs at a
     time; a request that would need a second one while the first is in flight
     is refused as an unknown key rather than queued behind it. A failed
-    refresh keeps the last good key set. The document is read up to
-    ``max_document_bytes``. Requests run this off the event loop (see
+    refresh keeps the last good key set, but only for ``max_stale_seconds``
+    after it was fetched: past that every token is refused until a refresh
+    succeeds, so keys the identity provider has revoked are not trusted
+    forever because its endpoint is down. The document is read up to
+    ``max_document_bytes``.
+
+    The JWKS URL and the issuer are https (plain http only to a loopback
+    address with ARTIO_ALLOW_LOOPBACK_HTTP=1), and a redirect that leaves
+    https is not followed. A key set with two keys under one ``kid`` is
+    refused whole, and RSA keys shorter than 2048 bits are ignored. Requests run this off the event loop (see
     ``api.authenticate_requests``), so a slow identity provider delays only
     the requests that need the fetch.
     """
 
     DEFAULT_MIN_REFRESH_SECONDS = 60
     DEFAULT_MAX_DOCUMENT_BYTES = 1024 * 1024
+    DEFAULT_MAX_STALE_SECONDS = 24 * 60 * 60
+    MINIMUM_RSA_BITS = 2048
     FETCH_TIMEOUT_SECONDS = 5
 
     def __init__(
@@ -316,18 +328,24 @@ class JwksJwtAuthenticator:
         fetch: Optional[Callable[[str], Mapping[str, Any]]] = None,
         min_refresh_seconds: float = DEFAULT_MIN_REFRESH_SECONDS,
         max_document_bytes: int = DEFAULT_MAX_DOCUMENT_BYTES,
+        max_stale_seconds: float = DEFAULT_MAX_STALE_SECONDS,
     ) -> None:
         if not jwks_url or not issuer or not audience:
             raise ValueError("JWKS URL, issuer, and audience are required")
-        if urllib.parse.urlsplit(jwks_url).scheme not in {"https", "http"}:
-            raise ValueError("JWKS URL must be an http or https URL")
+        require_https_url(jwks_url, "ARTIO_ORCHESTRA_OIDC_JWKS_URL")
+        require_https_url(issuer, "ARTIO_ORCHESTRA_OIDC_ISSUER")
         if cache_seconds <= 0:
             raise ValueError("JWKS cache seconds must be positive")
         if min_refresh_seconds <= 0:
             raise ValueError("JWKS minimum refresh interval must be positive")
         if max_document_bytes <= 0:
             raise ValueError("JWKS maximum document size must be positive")
+        if max_stale_seconds < cache_seconds:
+            raise ValueError(
+                "JWKS maximum stale age must be at least the cache lifetime ({} s)".format(cache_seconds)
+            )
         self._jwks_url = jwks_url
+        self._max_stale_seconds = float(max_stale_seconds)
         self._cache_seconds = cache_seconds
         self._min_refresh_seconds = float(min_refresh_seconds)
         self._max_document_bytes = max_document_bytes
@@ -336,6 +354,8 @@ class JwksJwtAuthenticator:
         self._claims = JwtClaims(issuer, audience, clock)
         self._keys = {}
         self._expires_at = 0.0
+        # When the key set in use was fetched.
+        self._fetched_at = 0.0
         # Start of the last fetch, successful or not; None before the first.
         self._last_attempt: Optional[float] = None
         self._refresh_lock = threading.Lock()
@@ -372,6 +392,7 @@ class JwksJwtAuthenticator:
         return self._claims.principal(claims)
 
     def _key(self, key_id: str):
+        self._drop_stale_keys()
         if self._clock() >= self._expires_at:
             # Expired (or never fetched): refresh if the interval allows. Only
             # a request with no key set at all waits for a fetch another
@@ -388,6 +409,22 @@ class JwksJwtAuthenticator:
                 raise AuthenticationError("OIDC signing keys are unavailable")
             raise AuthenticationError("token signing key is unknown")
         return key
+
+    def _drop_stale_keys(self) -> None:
+        """Forget a key set older than the maximum stale age.
+
+        Refreshes failing for that long leave no keys at all, so every token
+        is refused ("signing keys are unavailable") until one succeeds."""
+        if not self._keys:
+            return
+        age = self._clock() - self._fetched_at
+        if age > self._max_stale_seconds:
+            LOGGER.error(
+                "OIDC JWKS from %s is %.0f s old and every refresh since has failed; "
+                "refusing all tokens until a refresh succeeds (maximum stale age %.0f s)",
+                self._jwks_url, age, self._max_stale_seconds,
+            )
+            self._keys = {}
 
     def _maybe_refresh(self, wait: bool) -> None:
         """Fetch the key set unless a fetch started less than the minimum interval ago.
@@ -438,24 +475,53 @@ class JwksJwtAuthenticator:
                 exponent = value.get("e")
                 if not all(isinstance(item, str) and item for item in (key_id, modulus, exponent)):
                     continue
-                parsed[key_id] = rsa.RSAPublicNumbers(
+                if key_id in parsed:
+                    # Which of the two would verify a token is not ours to guess.
+                    raise ValueError("JWKS has more than one signing key with kid {!r}".format(key_id))
+                numbers = rsa.RSAPublicNumbers(
                     int.from_bytes(HmacJwtAuthenticator._decode(exponent), "big"),
                     int.from_bytes(HmacJwtAuthenticator._decode(modulus), "big"),
-                ).public_key()
+                )
+                if numbers.n.bit_length() < self.MINIMUM_RSA_BITS:
+                    LOGGER.warning(
+                        "OIDC JWKS key %r is a %d-bit RSA key; keys under %d bits are ignored",
+                        key_id, numbers.n.bit_length(), self.MINIMUM_RSA_BITS,
+                    )
+                    parsed[key_id] = None
+                    continue
+                parsed[key_id] = numbers.public_key()
+            parsed = {key_id: key for key_id, key in parsed.items() if key is not None}
             if not parsed:
                 raise ValueError("JWKS contains no usable RSA signing keys")
         except (OSError, ValueError, TypeError, AttributeError, json.JSONDecodeError) as error:
             raise AuthenticationError("OIDC signing keys are unavailable") from error
         self._keys = parsed
-        self._expires_at = self._clock() + self._cache_seconds
+        self._fetched_at = self._clock()
+        self._expires_at = self._fetched_at + self._cache_seconds
 
     def _fetch_json(self, url: str) -> Mapping[str, Any]:
-        # The scheme was checked in __init__ (http or https only); the URL is
-        # the operator's ARTIO_ORCHESTRA_OIDC_JWKS_URL, never request input.
-        with urllib.request.urlopen(url, timeout=self.FETCH_TIMEOUT_SECONDS) as response:  # nosec B310 -- operator-configured http(s) JWKS URL, scheme validated in __init__  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+        # The scheme was checked in __init__ (https, or loopback http in
+        # development); the URL is the operator's ARTIO_ORCHESTRA_OIDC_JWKS_URL,
+        # never request input. Redirects are held to the same rule.
+        opener = urllib.request.build_opener(_HttpsOnlyRedirect())
+        with opener.open(url, timeout=self.FETCH_TIMEOUT_SECONDS) as response:  # nosec B310 -- operator-configured https JWKS URL, scheme validated in __init__ and on every redirect  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
             body = response.read(self._max_document_bytes + 1)
         if len(body) > self._max_document_bytes:
             raise ValueError(
                 "JWKS document is larger than {} bytes".format(self._max_document_bytes)
             )
         return json.loads(body.decode("utf-8"))
+
+
+class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to where the original URL could have pointed:
+    https, never from https to plain http."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        if urllib.parse.urlsplit(req.full_url).scheme == "https" and \
+                urllib.parse.urlsplit(target).scheme != "https":
+            raise ValueError("JWKS redirect from https to {} refused".format(
+                urllib.parse.urlsplit(target).scheme or "a relative URL"))
+        require_https_url(target, "JWKS redirect target")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)

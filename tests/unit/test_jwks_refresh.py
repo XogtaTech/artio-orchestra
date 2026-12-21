@@ -239,7 +239,8 @@ def _serve(body):
     return server
 
 
-def test_the_jwks_document_size_is_bounded() -> None:
+def test_the_jwks_document_size_is_bounded(monkeypatch) -> None:
+    monkeypatch.setenv("ARTIO_ALLOW_LOOPBACK_HTTP", "1")
     document = json.dumps({"keys": [jwk(ACTIVE, "active")], "pad": "x" * 4096}).encode()
     server = _serve(document)
     try:
@@ -253,10 +254,151 @@ def test_the_jwks_document_size_is_bounded() -> None:
         server.shutdown()
 
 
-@pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://issuer.example/jwks", "issuer.example/jwks"])
-def test_the_jwks_url_must_be_http_or_https(url) -> None:
-    with pytest.raises(ValueError, match="http or https"):
+@pytest.mark.parametrize("url", [
+    "file:///etc/passwd", "ftp://issuer.example/jwks", "issuer.example/jwks",
+    "http://issuer.example/jwks", "http://10.0.0.5/jwks",
+])
+def test_the_jwks_url_must_be_https(url, monkeypatch) -> None:
+    # Not even the development flag lets plain http leave the machine.
+    monkeypatch.setenv("ARTIO_ALLOW_LOOPBACK_HTTP", "1")
+    with pytest.raises(ValueError, match="https"):
         JwksJwtAuthenticator(url, issuer=ISSUER, audience=AUDIENCE)
+
+
+@pytest.mark.parametrize("issuer", ["http://issuer.example", "issuer.example", "ftp://issuer.example"])
+def test_the_issuer_must_be_https(issuer, monkeypatch) -> None:
+    monkeypatch.setenv("ARTIO_ALLOW_LOOPBACK_HTTP", "1")
+    with pytest.raises(ValueError, match="ARTIO_ORCHESTRA_OIDC_ISSUER"):
+        JwksJwtAuthenticator(ISSUER + "/jwks", issuer=issuer, audience=AUDIENCE)
+
+
+def test_loopback_http_needs_the_development_flag(monkeypatch) -> None:
+    url = "http://127.0.0.1:8080/jwks"
+    monkeypatch.delenv("ARTIO_ALLOW_LOOPBACK_HTTP", raising=False)
+    with pytest.raises(ValueError, match="ARTIO_ALLOW_LOOPBACK_HTTP=1"):
+        JwksJwtAuthenticator(url, issuer=ISSUER, audience=AUDIENCE)
+    with pytest.raises(ValueError, match="ARTIO_ALLOW_LOOPBACK_HTTP=1"):
+        JwksJwtAuthenticator(ISSUER + "/jwks", issuer="http://localhost:8080", audience=AUDIENCE)
+    monkeypatch.setenv("ARTIO_ALLOW_LOOPBACK_HTTP", "1")
+    JwksJwtAuthenticator(url, issuer="http://localhost:8080", audience=AUDIENCE)
+
+
+class _Redirect(http.server.BaseHTTPRequestHandler):
+    location = ""
+
+    def do_GET(self):  # noqa: N802 - http.server API
+        self.send_response(302)
+        self.send_header("Location", self.location)
+        self.end_headers()
+
+    def log_message(self, *_args):
+        pass
+
+
+def test_a_redirect_that_leaves_https_is_not_followed() -> None:
+    from urllib.request import Request
+
+    from artio_orchestra_master.auth import _HttpsOnlyRedirect
+
+    request = Request("https://issuer.example/jwks")
+    for target in ("http://issuer.example/jwks", "http://127.0.0.1/jwks", "ftp://issuer.example/jwks"):
+        with pytest.raises(ValueError, match="refused"):
+            _HttpsOnlyRedirect().redirect_request(request, None, 302, "Found", {}, target)
+    followed = _HttpsOnlyRedirect().redirect_request(
+        request, None, 302, "Found", {}, "https://keys.issuer.example/jwks")
+    assert followed.full_url == "https://keys.issuer.example/jwks"
+
+
+def test_a_redirect_off_loopback_is_refused_and_the_old_keys_kept(monkeypatch) -> None:
+    # Development setup (loopback http allowed): a redirect to a plain-http
+    # host elsewhere is still refused, end to end through the real fetch.
+    monkeypatch.setenv("ARTIO_ALLOW_LOOPBACK_HTTP", "1")
+    good = _serve(json.dumps({"keys": [jwk(ACTIVE, "active")]}).encode())
+    handler = type("Handler", (_Redirect,), {"location": "http://keys.example/jwks"})
+    redirecting = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=redirecting.serve_forever, daemon=True).start()
+    try:
+        authenticator = JwksJwtAuthenticator(
+            "http://127.0.0.1:{}/jwks".format(redirecting.server_address[1]),
+            issuer=ISSUER, audience=AUDIENCE)
+        assert _refused(authenticator, "Bearer " + rsa_token(_claims(), ACTIVE, "active")) == (
+            "OIDC signing keys are unavailable")
+        # A redirect to another loopback server is followed.
+        handler.location = "http://127.0.0.1:{}/jwks".format(good.server_address[1])
+        authenticator = JwksJwtAuthenticator(
+            "http://127.0.0.1:{}/jwks".format(redirecting.server_address[1]),
+            issuer=ISSUER, audience=AUDIENCE)
+        assert authenticator.authenticate("Bearer " + rsa_token(_claims(), ACTIVE, "active")).subject
+    finally:
+        good.shutdown()
+        redirecting.shutdown()
+
+
+def test_stale_keys_are_used_only_up_to_the_maximum_stale_age() -> None:
+    fetch = CountingFetch(
+        {"keys": [jwk(ACTIVE, "active")]},
+        OSError("identity provider is down"),
+    )
+    clock = FakeClock()
+    authenticator = _authenticator(
+        fetch, clock, cache_seconds=300, min_refresh_seconds=60, max_stale_seconds=900)
+    token = "Bearer " + rsa_token(_claims(), ACTIVE, "active")
+    assert authenticator.authenticate(token).subject
+
+    # Expired cache, refresh fails: the last good keys carry on for now.
+    clock.offset = 400
+    assert authenticator.authenticate(token).subject
+    assert fetch.count == 2
+
+    # Past the maximum stale age every token is refused.
+    clock.offset = 901
+    assert _refused(authenticator, token) == "OIDC signing keys are unavailable"
+    clock.offset = 1000
+    assert _refused(authenticator, token) == "OIDC signing keys are unavailable"
+
+    # Once a refresh succeeds, tokens are accepted again.
+    fetch.documents.append({"keys": [jwk(ACTIVE, "active")]})
+    fetch.count = len(fetch.documents) - 1
+    clock.offset = 1100
+    assert authenticator.authenticate(token).subject
+
+
+def test_the_maximum_stale_age_defaults_to_a_day_and_covers_the_cache() -> None:
+    assert JwksJwtAuthenticator.DEFAULT_MAX_STALE_SECONDS == 24 * 60 * 60
+    with pytest.raises(ValueError, match="stale"):
+        _authenticator(CountingFetch({"keys": []}), cache_seconds=300, max_stale_seconds=299)
+
+
+def test_rsa_keys_under_2048_bits_are_refused() -> None:
+    # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- the weak key under test, which must be refused
+    weak = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    authenticator = _authenticator(CountingFetch({"keys": [jwk(weak, "weak"), jwk(ACTIVE, "active")]}))
+    assert _refused(authenticator, "Bearer " + rsa_token(_claims(), weak, "weak")) == (
+        "token signing key is unknown")
+    assert authenticator.authenticate("Bearer " + rsa_token(_claims(), ACTIVE, "active")).subject
+
+    only_weak = _authenticator(CountingFetch({"keys": [jwk(weak, "weak")]}))
+    assert _refused(only_weak, "Bearer " + rsa_token(_claims(), weak, "weak")) == (
+        "OIDC signing keys are unavailable")
+
+
+def test_a_jwks_with_duplicate_kids_is_refused() -> None:
+    duplicate = {"keys": [jwk(ACTIVE, "shared"), jwk(STRANGER, "shared")]}
+    for signer in (ACTIVE, STRANGER):
+        authenticator = _authenticator(CountingFetch(duplicate))
+        assert _refused(authenticator, "Bearer " + rsa_token(_claims(), signer, "shared")) == (
+            "OIDC signing keys are unavailable")
+
+    # A good set already held is kept, not overwritten by the refused one.
+    fetch = CountingFetch({"keys": [jwk(ACTIVE, "shared")]}, duplicate)
+    clock = FakeClock()
+    authenticator = _authenticator(fetch, clock, cache_seconds=60, min_refresh_seconds=30)
+    assert authenticator.authenticate("Bearer " + rsa_token(_claims(), ACTIVE, "shared")).subject
+    clock.offset = 61
+    assert authenticator.authenticate("Bearer " + rsa_token(_claims(), ACTIVE, "shared")).subject
+    assert fetch.count == 2
+    assert _refused(authenticator, "Bearer " + rsa_token(_claims(), STRANGER, "shared")) == (
+        "invalid bearer token signature")
 
 
 @pytest.mark.parametrize("option", [{"min_refresh_seconds": 0}, {"max_document_bytes": 0}])

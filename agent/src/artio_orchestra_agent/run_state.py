@@ -21,10 +21,20 @@ The report names the run's ``run-state.json``. When the Agent can read it,
 what is pending (checkpoint, evidence, archive), whether the rows must not be
 resent, and artio-run's own guidance go out with the outcome, so the console
 shows them without anyone opening the run directory.
+
+The file is taken only when it is this execution's: its ``run_id`` is the run
+the job's report names, it sits in that run's own directory (its ``run_dir``,
+reached without a symbolic link), and it was written after this execution
+started. For a governed dispatch the evidence bundle, which carries the
+dispatch's own context, must name the same run. A state file from an earlier
+run, another run's directory or another dispatch is ignored, with the reason,
+and the outcome says the state is unavailable rather than borrowing it.
 """
 
 import json
+import os
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
@@ -38,6 +48,9 @@ RUN_STATE_SCHEMA_VERSION = "1.0.0"
 
 #: run-state.json is a few hundred bytes; anything this large is not one.
 MAXIMUM_STATE_BYTES = 256 * 1024
+
+#: Filesystem timestamps can be coarser than the clock that stamped the start.
+_MODIFIED_TOLERANCE_SECONDS = 2.0
 
 # artio-run's report (cmd/artio-run/main.go, reportCommitted). The header is
 # the first line of the report, the state line its last.
@@ -78,9 +91,15 @@ def committed_report(stderr: Optional[str]) -> Optional[CommittedReport]:
     return CommittedReport(run_id, rows_committed, states[-1].strip() if states else None)
 
 
-def run_state(report: Optional[CommittedReport]) -> Dict[str, Any]:
+def run_state(
+    report: Optional[CommittedReport], started_at: Optional[datetime] = None
+) -> Dict[str, Any]:
     """The run state to report: run-state.json as artio-run left it, when it
-    can be read, and what the report itself said when it cannot.
+    can be read and belongs to this execution, and what the report itself
+    said when it cannot.
+
+    ``started_at`` is when this execution started; a state file last written
+    before it is an earlier run's.
 
     Never raises: the run state explains a committed run, and a run whose
     state file has gone is still a run whose rows committed.
@@ -94,7 +113,7 @@ def run_state(report: Optional[CommittedReport]) -> Dict[str, Any]:
         state["pending"] = []
         return state
     try:
-        recorded = _read_state(Path(report.state_path))
+        recorded = _read_state(Path(report.state_path), report.run_id, started_at)
     except (OSError, ValueError) as error:
         state["state_unavailable"] = "{}: {}".format(report.state_path, error)
         state["pending"] = []
@@ -125,16 +144,30 @@ def pending(state: Mapping[str, Any]) -> List[str]:
     return out
 
 
-def _read_state(path: Path) -> Mapping[str, Any]:
+def _read_state(
+    path: Path, run_id: str, started_at: Optional[datetime] = None
+) -> Mapping[str, Any]:
     if path.name != "run-state.json":
         raise ValueError("not a run-state.json")
+    absolute = os.path.abspath(path)
+    if os.path.realpath(absolute) != absolute:
+        raise ValueError("reached through a symbolic link; only the run's own directory is read")
     if not path.is_file():
         raise ValueError("not a file")
     with path.open("rb") as stream:
+        modified = os.fstat(stream.fileno()).st_mtime
         data = stream.read(MAXIMUM_STATE_BYTES + 1)
     if len(data) > MAXIMUM_STATE_BYTES:
         raise ValueError("larger than a run state")
     document = json.loads(data.decode("utf-8"))
     if not isinstance(document, dict):
         raise ValueError("not a JSON object")
+    recorded_run = document.get("run_id")
+    if recorded_run != run_id:
+        raise ValueError("records run {!r}, not this run's {!r}".format(recorded_run, run_id))
+    run_dir = document.get("run_dir")
+    if not isinstance(run_dir, str) or not run_dir or os.path.abspath(run_dir) != os.path.dirname(absolute):
+        raise ValueError("is not in its run's own directory ({!r})".format(run_dir))
+    if started_at is not None and modified < started_at.timestamp() - _MODIFIED_TOLERANCE_SECONDS:
+        raise ValueError("was last written before this execution started; it is an earlier run's")
     return document

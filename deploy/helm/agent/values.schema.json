@@ -40,9 +40,11 @@
               "type": "integer",
               "minimum": 5
             }
-          }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     },
     "postgresTls": {
       "type": "object",
@@ -55,7 +57,8 @@
           "type": "string",
           "minLength": 1
         }
-      }
+      },
+      "additionalProperties": false
     },
     "agent": {
       "type": "object",
@@ -116,7 +119,8 @@
               "type": "number",
               "exclusiveMinimum": 0
             }
-          }
+          },
+          "additionalProperties": false
         },
         "airflowVersion": {
           "type": "string",
@@ -135,8 +139,13 @@
             "workerMaxAgeSeconds": {
               "type": "number",
               "exclusiveMinimum": 0
+            },
+            "probeTimeoutSeconds": {
+              "type": "number",
+              "exclusiveMinimum": 0
             }
-          }
+          },
+          "additionalProperties": false
         },
         "networkPolicy": {
           "type": "object",
@@ -176,7 +185,8 @@
                 }
               }
             }
-          ]
+          ],
+          "additionalProperties": false
         },
         "replicas": {
           "type": "integer",
@@ -211,7 +221,8 @@
               "type": "string",
               "pattern": "^/"
             }
-          }
+          },
+          "additionalProperties": false
         },
         "journal": {
           "type": "object",
@@ -227,7 +238,8 @@
               "type": "string",
               "minLength": 1
             }
-          }
+          },
+          "additionalProperties": false
         },
         "state": {
           "type": "object",
@@ -246,7 +258,8 @@
               "type": "string",
               "pattern": "^[1-9][0-9]*(Mi|Gi|Ti)$"
             }
-          }
+          },
+          "additionalProperties": false
         },
         "serviceAccount": {
           "type": "object",
@@ -286,7 +299,8 @@
                 }
               }
             }
-          ]
+          ],
+          "additionalProperties": false
         },
         "podLabels": {
           "type": "object",
@@ -316,7 +330,8 @@
                 "Never"
               ]
             }
-          }
+          },
+          "additionalProperties": false
         },
         "targetEnvironments": {
           "type": "array",
@@ -362,11 +377,55 @@
                   "type": "integer",
                   "minimum": 600
                 }
-              }
+              },
+              "additionalProperties": false
             }
+          },
+          "additionalProperties": false
+        },
+        "extraEnvFrom": {
+          "type": "array",
+          "items": {
+            "type": "object"
           }
+        },
+        "resources": {
+          "type": "object",
+          "properties": {
+            "requests": {
+              "type": "object"
+            },
+            "limits": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
+        },
+        "scratch": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "size": {
+              "type": "string",
+              "minLength": 1
+            },
+            "storageClassName": {
+              "type": "string"
+            },
+            "fsGroup": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "size"
+          ],
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     },
     "kafka": {
       "type": "object",
@@ -383,9 +442,13 @@
           "type": "string",
           "minLength": 1
         }
-      }
+      },
+      "additionalProperties": false
     },
     "airflow": {
+      "type": "object"
+    },
+    "global": {
       "type": "object"
     }
   },
@@ -442,7 +505,9 @@
             "UDP"
           ]
         }
-      }
+      },
+      "additionalProperties": false
     }
-  }
+  },
+  "additionalProperties": false
 }

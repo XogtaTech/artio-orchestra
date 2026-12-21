@@ -101,6 +101,17 @@ notifications on that channel, and without a route they queue undelivered:
 {"sla": "https://hooks.example.test/artio-orchestra-sla", "ops": "https://hooks.example.test/artio-orchestra-ops"}
 ```
 
+A route is a URL (a plain webhook) or an object whose `type` is `webhook`,
+`slack`, `pagerduty` or `email`. Each type takes only its own keys (`type`
+and `url`; `routing_key` and `severity` for `pagerduty`; `to` and `from` for
+`email`), and a route with any other key is refused at startup, naming it.
+
+Every chart's `values.schema.json` declares `additionalProperties: false` on
+each object it describes, so a misspelt values key (`evidenceArchiv`,
+`networkPolicy.enable`) fails `helm install` and `helm template` instead of
+being ignored. Free-form Kubernetes maps (`resources.limits`, `nodeSelector`,
+annotations, labels) stay open.
+
 The Kafka Secret contract matches the Agent chart. The values schema requires
 the PostgreSQL Secret reference.
 

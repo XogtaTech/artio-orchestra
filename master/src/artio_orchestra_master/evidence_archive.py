@@ -66,6 +66,11 @@ class ArchiveVerification:
     records: int
     cursor: ArchiveKey
     error: Optional[str] = None
+    # Records in the database after the archive's last segment: what the
+    # archive does not hold yet. ``ok`` says the archive matches the database
+    # as far as it goes; ``current`` says it also goes all the way.
+    behind: int = 0
+    current: bool = False
 
 
 @dataclass(frozen=True)
@@ -385,6 +390,8 @@ class EvidenceSegmentExporter:
         Every written segment is fetched from the sink, checked against its
         digest, its place in the chain and its key range, and compared record
         for record with the database rows in that range. Memory is one segment.
+        The records after the last segment are counted: an archive that
+        matches but is behind is verified, not current.
         """
         verified_at = _aware(at, "verification")
         segments = records = 0
@@ -406,8 +413,10 @@ class EvidenceSegmentExporter:
                 segments += 1
                 records += len(segment_records)
                 cursor = segment.last
+            behind = self._evidence.archive_backlog(project_id, cursor)
         except Exception as failure:  # the verification result is the report
             error = "{}: {}".format(type(failure).__name__, failure)
+            behind = 0
         result = ArchiveVerification(
             project_id=project_id,
             ok=error is None,
@@ -415,7 +424,10 @@ class EvidenceSegmentExporter:
             records=records,
             cursor=cursor,
             error=error,
+            behind=behind,
+            current=error is None and behind == 0,
         )
+        self._gauge("artio_orchestra_evidence_archive_behind_records", project_id, behind, verified_at)
         self._gauge("artio_orchestra_evidence_archive_restore_verified", project_id, int(result.ok), verified_at)
         self._gauge(
             "artio_orchestra_evidence_archive_last_verification_timestamp_seconds",

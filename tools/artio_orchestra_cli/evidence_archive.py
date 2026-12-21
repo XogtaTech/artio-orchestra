@@ -1,7 +1,8 @@
 """artio-orchestra evidence-archive: the write-once evidence archive's entry point.
 
 export       append new governance records to each project's segment archive
-verify       restore each project from its index and segments, compare with the database
+verify       restore each project from its index and segments, compare with the database,
+             and count the records the archive does not hold yet ("behind by N")
 reconstruct  write one project's archived records as NDJSON, read back from its segments
 
 The master chart's evidence-archive CronJobs run export and verify on a
@@ -28,6 +29,8 @@ from artio_orchestra_master.retention import PostgresRetentionMetrics
 URI_VARIABLE = "ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_URI"
 RETENTION_VARIABLE = "ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_S3_RETENTION_DAYS"
 PAGE_SIZE_VARIABLE = "ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_PAGE_SIZE"
+MAX_BEHIND_VARIABLE = "ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_MAX_BEHIND"
+DEFAULT_MAX_BEHIND = 10000
 
 
 def add_parser(commands) -> None:
@@ -69,6 +72,19 @@ def add_parser(commands) -> None:
             help="limit to this project (repeatable; default: every project)",
         )
         command.add_argument("--json", action="store_true", dest="as_json")
+        if name == "verify":
+            command.add_argument(
+                "--max-behind",
+                type=_non_negative,
+                default=_non_negative(os.environ.get(MAX_BEHIND_VARIABLE, "") or str(DEFAULT_MAX_BEHIND)),
+                help="fail when a project's archive is more than this many records behind the "
+                "database (default ${} or {})".format(MAX_BEHIND_VARIABLE, DEFAULT_MAX_BEHIND),
+            )
+            command.add_argument(
+                "--require-complete",
+                action="store_true",
+                help="fail unless every project's archive holds every record (--max-behind 0)",
+            )
         if name == "export":
             command.add_argument(
                 "--page-size",
@@ -141,23 +157,42 @@ def _export(exporter: EvidenceSegmentExporter, parsed) -> int:
     return 1 if failures else 0
 
 
+def _non_negative(value: str) -> int:
+    number = int(value)
+    if number < 0:
+        raise ValueError("the most records an archive may be behind cannot be negative")
+    return number
+
+
 def _verify(exporter: EvidenceSegmentExporter, parsed) -> int:
     if parsed.project_ids:
         results = [exporter.verify(project_id) for project_id in parsed.project_ids]
     else:
         results = exporter.verify_all()
+    max_behind = 0 if parsed.require_complete else parsed.max_behind
     if parsed.as_json:
-        print(json.dumps([asdict(result) for result in results], indent=2, sort_keys=True))
+        print(json.dumps(
+            [dict(asdict(result), within_limit=result.behind <= max_behind) for result in results],
+            indent=2, sort_keys=True,
+        ))
     else:
         for result in results:
+            if not result.ok:
+                state = "FAILED"
+            elif result.current:
+                state = "verified, current"
+            else:
+                state = "verified, NOT CURRENT: behind by {} record(s){}".format(
+                    result.behind, "" if result.behind <= max_behind else
+                    " (more than {})".format(max_behind))
             print("{}\t{}\t{} segment(s), {} record(s){}".format(
                 result.project_id,
-                "verified" if result.ok else "FAILED",
+                state,
                 result.segments,
                 result.records,
                 "" if result.ok else "\t" + str(result.error),
             ))
-    return 0 if all(result.ok for result in results) else 1
+    return 0 if all(result.ok and result.behind <= max_behind for result in results) else 1
 
 
 def _reconstruct(ledger, sink, project_id: str, output: Optional[str]) -> int:

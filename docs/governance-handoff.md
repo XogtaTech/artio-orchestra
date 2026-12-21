@@ -49,9 +49,22 @@ artio-run's committed-run report (`run committed: <run id>` …
 `state: <run dir>/run-state.json`). Any other job that exits 3 has `FAILED`.
 The Agent keeps the last 64 KiB of a job's output when it truncates it, so the
 report survives a long log. When the report names a readable
-`run-state.json`, the outcome carries what it says under
-`artio_orchestra_run_state`: data, checkpoint and evidence states,
+`run-state.json` that belongs to this execution, the outcome carries what it
+says under `artio_orchestra_run_state`: data, checkpoint and evidence states,
 `rows_must_not_be_resent`, what is pending and artio-run's guidance.
+
+The state file is bound to the run before anything in it is reported. Its
+`run_id` must be the run the job's report names; it must be
+`<run_dir>/run-state.json` for the `run_dir` it records, reached without a
+symbolic link; it must have been written after this execution started; and,
+for a governed dispatch whose bundle arrived, the bundle (which carries the
+dispatch's own context) must name the same run. A file that fails any of
+these, such as one left by an earlier run, another run's, or one copied
+elsewhere, is ignored: the outcome is still `COMMITTED_PENDING` with
+`rows_must_not_be_resent`, and `state_unavailable` says why the file was not
+used. artio-run's `run-state.json` records no Orchestra dispatch id, so the
+binding to the dispatch is through the execution window and, when governed,
+the bundle.
 
 For a governed run, a missing bundle on exit 3 is evidence still to come, not
 a broken handoff: nothing is signed, the outcome says evidence is pending, and

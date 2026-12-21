@@ -65,6 +65,9 @@ master:
     # requests carry an unknown key id; within the interval such a token is
     # refused without a fetch. A rotated key is picked up after it.
     jwksMinRefreshSeconds: 60
+    # While refreshes fail the last good key set stays in use, but only until
+    # it is this old; then every token is refused until a refresh succeeds.
+    jwksMaxStaleSeconds: 86400
   # Native cloud credential exchange: jobs naming oidc-exchange:<profile>
   # get short-lived AWS, GCP or Azure credentials minted for each run. Off
   # by default; see docs/design/identity-exchange.md and
@@ -132,6 +135,10 @@ master:
     pageSize: 1000
     exportSchedule: "*/15 * * * *"
     verifySchedule: "30 3 * * *"
+    # verify fails when a project's archive is more than this many records
+    # behind the database (it reports "behind by N" either way); 0 requires
+    # the archive to hold every record.
+    verifyMaxBehind: 10000
     resources:
       requests:
         cpu: 100m

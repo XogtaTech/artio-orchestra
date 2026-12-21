@@ -42,7 +42,7 @@ from artio_orchestra_identity import (
 )
 from artio_orchestra_identity.cloud_exchange import HttpResponse
 from artio_orchestra_identity.exchange import decode_handle, encode_spec_handle
-from artio_orchestra_identity.oidc_issuer import discovery_document, jwks_document
+from artio_orchestra_identity.oidc_issuer import discovery_document, jwks_document, validate_issuer_url
 from tests.identity_fakes import (
     AwsRoleTrust,
     AzureFederatedCredential,
@@ -62,6 +62,13 @@ GCP_SA = "ledger@finance-prod.iam.gserviceaccount.com"
 TENANT = "0b3c8c1e-1111-4222-8333-944455556666"
 CLIENT = "6f1c2c1e-7a55-4b52-9d3a-1f6d6c1c0a11"
 RUN_ID = "2f9c3b1e-7d8a-5c11-9a62-0d0c7e1f4b21"
+
+
+@pytest.fixture(autouse=True)
+def _loopback_fakes(monkeypatch):
+    # The fake token services here listen on plain http on loopback, which
+    # Artio's links allow only with the development flag.
+    monkeypatch.setenv("ARTIO_ALLOW_LOOPBACK_HTTP", "1")
 
 
 def documents(url):
@@ -296,8 +303,22 @@ def test_default_policy_allows_the_public_cloud_endpoints():
 
 
 def test_endpoint_policy_refuses_plain_http_off_loopback():
-    with pytest.raises(ValueError, match="loopback"):
+    with pytest.raises(ValueError, match="https"):
         EndpointPolicy(["http://sts.internal.example"])
+
+
+def test_loopback_http_endpoints_need_the_development_flag(monkeypatch):
+    monkeypatch.delenv("ARTIO_ALLOW_LOOPBACK_HTTP")
+    for value in (None, "0", "true"):
+        if value is not None:
+            monkeypatch.setenv("ARTIO_ALLOW_LOOPBACK_HTTP", value)
+        with pytest.raises(ValueError, match="ARTIO_ALLOW_LOOPBACK_HTTP=1"):
+            EndpointPolicy([FAKE])
+        with pytest.raises(ValueError, match="ARTIO_ALLOW_LOOPBACK_HTTP=1"):
+            validate_issuer_url("http://127.0.0.1:8080")
+    monkeypatch.setenv("ARTIO_ALLOW_LOOPBACK_HTTP", "1")
+    EndpointPolicy([FAKE])
+    assert validate_issuer_url("http://127.0.0.1:8080") == "http://127.0.0.1:8080"
 
 
 def test_upstream_token_file_must_be_allowed(tmp_path):

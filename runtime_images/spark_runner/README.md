@@ -12,12 +12,32 @@ Spark that submits a job is the Spark that runs it. The runner:
    `app.kubernetes.io/component=spark-submit`) through the Kubernetes API, with
    its own service account token and TLS verified against the cluster CA;
 2. streams its log, which includes Spark's application status;
-3. exits with `spark-submit`'s status or, when that is 0, the driver's: a
-   failed application fails the run, although `spark-submit` exits 0 for it.
-   With `spark.kubernetes.submission.waitAppCompletion=false` the run ends at
-   submission and succeeds while the driver runs;
+3. exits with `spark-submit`'s status or, when that is 0, the driver's, once
+   the driver has finished: a failed application fails the run, although
+   `spark-submit` exits 0 for it, and a run is never reported a success while
+   its driver runs. With `spark.kubernetes.submission.waitAppCompletion=false`
+   `spark-submit` returns at submission and the runner then waits for the
+   driver pod to reach a terminal state;
 4. deletes the submit pod. A cancelled run (SIGTERM) also deletes the driver,
    and the executors go with it.
+
+The run's credentials reach the driver and the executors. When the Agent has
+given the run any of `ARTIO_REVEAL_TOKEN_FILE` (the vault workload token),
+`ARTIO_ORCHESTRA_VAULT_CREDENTIALS_FILE`,
+`ARTIO_ORCHESTRA_CLOUD_CREDENTIALS_FILE`,
+`ARTIO_ORCHESTRA_GCP_ACCESS_TOKEN_FILE`, `CLOUDSDK_AUTH_ACCESS_TOKEN_FILE`,
+`ARTIO_ORCHESTRA_AZURE_ACCESS_TOKEN_FILE`, `AWS_SHARED_CREDENTIALS_FILE` or
+`AWS_CONFIG_FILE`, the runner copies those files into a Secret for the run
+(`<name>-<id>-credentials`, labelled with the submission), mounts it in the
+driver and executor pods at `/var/run/secrets/artio-orchestra/run`, and sets
+the same variables there to the mounted copies. It rewrites the Secret when
+the Agent renews a file (checked every 30 s) and deletes it when the run ends,
+cancelled or not. `ARTIO_ORCHESTRA_WORKLOAD_TOKEN_EXPIRES_AT`,
+`ARTIO_ORCHESTRA_CLOUD_PROVIDER`, `ARTIO_ORCHESTRA_CLOUD_CREDENTIALS_EXPIRES_AT`,
+`AWS_PROFILE`, `AWS_REGION` and `AWS_DEFAULT_REGION` are passed as values.
+None of them can be set through `ARTIO_ORCHESTRA_SPARK_CONF_JSON`, and no
+credential appears on the `spark-submit` command line. A credential file that
+cannot be read fails the run (exit 64) before anything is created.
 
 A submit pod that cannot start (`ErrImagePull`, `ImagePullBackOff`,
 `InvalidImageName`, `CreateContainerConfigError`) fails the run at once.
@@ -50,7 +70,8 @@ Optional environment:
 Kubernetes permissions, in the Spark namespace:
 
 - the runner pod's service account: `create`, `get`, `list` and `delete` on
-  `pods`, and `get` on `pods/log`;
+  `pods`, and `get` on `pods/log`; when the run has credentials, also
+  `create`, `update` and `delete` on `secrets`;
 - `ARTIO_ORCHESTRA_SPARK_SERVICE_ACCOUNT`: what `spark-submit` and the driver
   need, as in Spark's Kubernetes guide (`pods`, `services`, `configmaps` and,
   if used, `persistentvolumeclaims`).

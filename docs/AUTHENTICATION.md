@@ -34,10 +34,28 @@ Details that follow from the code (`master/src/artio_orchestra_master/auth.py`,
   request. One fetch runs at a time; a request that would need a second one
   while it runs is refused the same way. Token checks run in a worker thread,
   so a slow identity provider never blocks other requests. A failed refresh
-  keeps the last good key set and is retried after the interval. The URL
-  must be `http` or `https`, and a JWKS document larger than 1 MiB is
+  keeps the last good key set and is retried after the interval, but only
+  until that set is `ARTIO_ORCHESTRA_OIDC_JWKS_MAX_STALE_SECONDS` old
+  (default 86400, a day; never less than the cache lifetime): past that
+  every token is refused (`OIDC signing keys are unavailable`) until a
+  refresh succeeds, so a key the identity provider has revoked is not trusted
+  for as long as its endpoint is down. A JWKS document larger than 1 MiB is
   refused. A newly rotated key is accepted at the latest one interval after
   the first token that uses it.
+- **The JWKS URL and the issuer are https.** `ARTIO_ORCHESTRA_OIDC_JWKS_URL`
+  and `ARTIO_ORCHESTRA_OIDC_ISSUER` must be `https://` URLs; the Master
+  refuses to start otherwise. Plain `http` is accepted only to a loopback
+  address (`127.0.0.0/8`, `::1`, `localhost`) and only with
+  `ARTIO_ALLOW_LOOPBACK_HTTP=1`, for development, which logs a warning. A
+  redirect is followed only to where the URL itself could point: never from
+  https to http. The same rule holds for Orchestra's own identity issuer URL
+  (`ARTIO_ORCHESTRA_IDENTITY_ISSUER_URL`) and the identity-exchange
+  endpoints.
+- **The key set is checked.** A JWKS that lists two signing keys under one
+  `kid` is refused whole (the last good set stays in use), rather than one
+  key silently replacing the other. RSA keys shorter than 2048 bits are
+  ignored, so a token signed with one is refused as `token signing key is
+  unknown`.
 - **Every token must expire.** A token without an `exp` claim is refused
   (`token exp claim is required`), as is one whose `exp` is not a number or
   has passed. There is no setting to accept tokens without one; a token that
@@ -64,8 +82,7 @@ Details that follow from the code (`master/src/artio_orchestra_master/auth.py`,
   port-forward-only deployment lists `127.0.0.1/32` (and `::1/128`); a
   single-user machine where the API binds loopback lists the same.
 - **The JWKS URL is fetched with a 5 s timeout.** The Helm chart refuses a
-  non-HTTPS URL; a deployment that sets the environment variable directly is
-  not checked.
+  non-HTTPS URL, and so does the Master itself (see above).
 - **Header mode gives every caller the write role.** The `operator` role is
   always present, so anyone who can send through a trusted proxy and sets an
   operator ID may define jobs, schedule them and request runs in the project
