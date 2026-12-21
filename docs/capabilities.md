@@ -62,7 +62,13 @@ runs, and what it does not, is in the README; the limits are in the README's
 	travels as `ARTIO_ORCHESTRA_MARKER_FILE` for the job to reconcile what it promises
 	(records, bytes, sha256/md5/sha1/crc32), and the Agent renames a released
 	marker `<name>.used` after its run succeeds — so a restarted Agent does not
-	release it again, and a failed run leaves it alone. A dispatch waiting on a
+	release it again, and a failed run leaves it alone. A marker is read only as
+	a regular file directly in the watch directory, never through a symlink
+	(the watch directory itself may be reached through one), and at most 1 MiB;
+	one whose keys collide (the same key twice, or `run-mode` and `run_mode`,
+	which both become `ARTIO_ORCHESTRA_PARAM_RUN_MODE`) is refused too. A refused
+	marker does not release the run: the dispatch is reported SKIPPED with the
+	reason. A dispatch waiting on a
 	local condition is re-checked every cycle, not once per bus lease.
 - The scheduler runs **dependency-only jobs once per completion of what they
 	wait for** (their slot is the moment their dependencies last finished, not
