@@ -39,6 +39,7 @@ from artio_orchestra_agent.runtime_credentials import (
     WorkloadTokenSessionFactory,
 )
 from artio_orchestra_identity import EndpointPolicy, IdentityExchanger
+from artio_orchestra_identity.own_link import EgressProxy, egress_proxy, warn_egress_proxy
 from artio_orchestra_core.observability import configure_json_logging
 
 
@@ -103,6 +104,9 @@ class AgentSettings:
     identity_exchange_directory: Optional[Path] = None
     identity_exchange_allowed_endpoints: tuple = ()
     identity_exchange_token_files: tuple = ()
+    # The site's egress proxy (HTTPS_PROXY), honoured, warned about at
+    # startup and recorded on each run; a malformed value stops startup.
+    egress_proxy: Optional[EgressProxy] = None
 
     @classmethod
     def from_environment(cls, environment: Optional[Mapping[str, str]] = None) -> "AgentSettings":
@@ -208,6 +212,7 @@ class AgentSettings:
             ),
             identity_exchange_allowed_endpoints=listed("ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_ALLOWED_ENDPOINTS"),
             identity_exchange_token_files=listed("ARTIO_ORCHESTRA_IDENTITY_EXCHANGE_TOKEN_FILES"),
+            egress_proxy=egress_proxy(values),
             log_directory=(
                 Path(values["ARTIO_ORCHESTRA_AGENT_LOG_DIRECTORY"])
                 if values.get("ARTIO_ORCHESTRA_AGENT_LOG_DIRECTORY", "").strip()
@@ -232,6 +237,8 @@ class AgentApplication:
         ready_file: Path = Path("/tmp/artio-orchestra-ready"),  # nosec B108 -- FP: readiness heartbeat in the container-private /tmp (an emptyDir in the chart); it holds a timestamp only and is written with mkstemp + os.replace
     ) -> None:
         self._settings = settings
+        if settings.egress_proxy is not None:
+            warn_egress_proxy(settings.egress_proxy, "the Agent (and the jobs that inherit its environment)")
         self._bus = bus or _bus_for(settings)
         self._owned_closeables = []
         if consumer is None:
@@ -297,6 +304,7 @@ class AgentApplication:
                     signer=governance_signer,
                 ),
                 tenant_id=settings.tenant_id,
+                egress_proxy=settings.egress_proxy.redacted if settings.egress_proxy else None,
             )
             consumer = WorkConsumer(
                 agent_id=settings.agent_id,

@@ -181,7 +181,12 @@ Orchestra, so the delivery role logs a loud warning at startup naming the proxy
 (`host:port`, credentials never logged), and each notification records
 `via_proxy` and `proxy` (`host:port`) on its delivery attempt, visible in
 `GET /projects/{project_id}/notifications`. A malformed proxy value stops
-startup with an error naming the variable.
+startup with an error naming the variable. The Agent honours the same
+variables, warns once at startup, and records the proxy on every run (`proxy`
+in `GET /projects/{project_id}/runs`); the Java runner maps them onto the JVM's
+`https.proxyHost`/`https.proxyPort`/`http.nonProxyHosts`. Loopback,
+link-local/metadata and the in-cluster Kubernetes API are always reached
+directly, so a service-account token never goes to a proxy.
 
 A PostgreSQL DSN with no password in it (the password in a `passfile=` or
 `PGPASSFILE` file, or certificate authentication) is configuration, not a secret,

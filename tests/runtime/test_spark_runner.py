@@ -597,3 +597,29 @@ def test_spark_image_is_distroless_without_jvm_spark_or_installer() -> None:
     # this image's own context admits the runner.
     assert "!runtime_images/spark_runner/runner.py" in ignore
     assert not (RUNNER_ROOT / "entrypoint.sh").exists()
+
+
+def test_kubernetes_api_calls_never_go_through_a_proxy(tmp_path, monkeypatch) -> None:
+    # The requests carry the pod's service-account token: HTTPS_PROXY must not
+    # see them, even when it is set for everything else.
+    import ssl
+
+    from tests.egress_proxy_support import PROXY_VARIABLES, connect_proxy, https_destination, make_pki, port, proxy_url
+
+    for variable in PROXY_VARIABLES:
+        monkeypatch.delenv(variable, raising=False)
+    pki = make_pki(tmp_path, ["localhost"])
+    api = https_destination(pki, body=json.dumps({"metadata": {"name": "driver"}, "status": {}}).encode())
+    proxy = connect_proxy()
+    try:
+        monkeypatch.setenv("HTTPS_PROXY", proxy_url(proxy))
+        monkeypatch.setenv("https_proxy", proxy_url(proxy))
+        runner = load_runner()
+        client = runner.Kubernetes(
+            "https://localhost:{}".format(port(api)), "sa-t0ken", ssl.create_default_context(cafile=pki["ca"]))
+        assert client.get_pod("jobs", "driver")["metadata"]["name"] == "driver"
+        assert proxy.tunnels == []
+        assert api.requests[0][1]["Authorization"] == "Bearer sa-t0ken"
+    finally:
+        proxy.shutdown()
+        api.shutdown()

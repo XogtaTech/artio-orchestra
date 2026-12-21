@@ -573,6 +573,8 @@ class RunView(BaseModel):
     updated_at: datetime
     attempts: List[RunAttemptView] = Field(default_factory=list)
     evidence: Optional["RunEvidenceView"] = None
+    # The egress proxy (redacted host:port) the Agent ran it with; None when direct.
+    proxy: Optional[str] = None
 
 
 class DeliveryView(BaseModel):

@@ -15,6 +15,7 @@ from artio_orchestra_core import (
 )
 from artio_orchestra_kafka import MessageBus, TopicNames
 
+from artio_orchestra_identity.own_link import with_egress_proxy_attribute
 from artio_orchestra_agent.drivers import DriverResult
 from artio_orchestra_agent.governance import GovernanceEvidenceCollector
 from artio_orchestra_agent.run_state import (
@@ -69,6 +70,7 @@ class OutcomeReporter:
         governance: Optional[GovernanceEvidenceCollector] = None,
         *,
         tenant_id: str,
+        egress_proxy: Optional[str] = None,
     ) -> None:
         if not tenant_id:
             raise ValueError("an outcome reporter must know its own tenant")
@@ -77,6 +79,9 @@ class OutcomeReporter:
         self._bus = bus
         self._codec = codec
         self._governance = governance or GovernanceEvidenceCollector()
+        # The egress proxy (redacted host:port) the Agent and its jobs are
+        # configured with; recorded on every final outcome.
+        self._egress_proxy = egress_proxy
 
     def progress(self, work: WorkDispatch, run_id: str, started_at: datetime) -> Outcome:
         return self._publish(
@@ -106,7 +111,7 @@ class OutcomeReporter:
         )
         result = replace(
             result,
-            extra_attributes=evidence_attributes,
+            extra_attributes=with_egress_proxy_attribute(evidence_attributes, self._egress_proxy),
             governance_handoff=None,
         )
         if result.exit_code == 0:

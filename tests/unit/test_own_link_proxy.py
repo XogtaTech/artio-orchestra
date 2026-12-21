@@ -7,23 +7,16 @@ own-link rule still holds (https, no credentials in the URL, redirects
 refused, a destination name resolving to a link-local or metadata address
 refused); the address the proxy dials cannot be checked, which is said loudly
 at startup and recorded on each delivery as via_proxy plus the redacted proxy.
+Loopback and metadata names are always direct.
 """
 
 import datetime as dt
-import http.server
 import json
 import logging
-import select
 import socket
-import socketserver
 import ssl
-import threading
 
 import pytest
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
 
 from artio_orchestra_agent import evidence as evidence_cli
 from artio_orchestra_identity import own_link
@@ -34,73 +27,27 @@ from artio_orchestra_master.notifications import (
     PostgresNotificationOutbox,
     WebhookNotificationTransport,
 )
+from tests.egress_proxy_support import (
+    PROXY_SECRET,
+    PROXY_USER,
+    PROXY_VARIABLES,
+    connect_proxy,
+    https_destination,
+    make_pki,
+    port,
+    proxy_url,
+)
 
 AT = dt.datetime(2026, 12, 21, 9, 0, tzinfo=dt.timezone.utc)
 NOTIFICATION = Notification("notification-1", "finance", "ops", "Run failed", "details", AT)
-PROXY_USER = "proxy-user"
-PROXY_SECRET = "pr0xy-s3cret"
-
-
-# -- certificates -----------------------------------------------------------------
-
-def _name(common_name):
-    return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
-
-
-def _certificate(subject, issuer, public_key, signing_key, alternative_names=None, ca=False):
-    now = dt.datetime.now(dt.timezone.utc)
-    builder = (
-        x509.CertificateBuilder()
-        .subject_name(_name(subject))
-        .issuer_name(_name(issuer))
-        .public_key(public_key)
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - dt.timedelta(minutes=5))
-        .not_valid_after(now + dt.timedelta(hours=1))
-        .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
-        # Python 3.13+ verifies strictly (VERIFY_X509_STRICT): key identifiers required.
-        .add_extension(x509.SubjectKeyIdentifier.from_public_key(public_key), critical=False)
-        .add_extension(
-            x509.AuthorityKeyIdentifier.from_issuer_public_key(signing_key.public_key()), critical=False)
-    )
-    if ca:
-        builder = builder.add_extension(
-            x509.KeyUsage(
-                digital_signature=True, key_cert_sign=True, crl_sign=True,
-                content_commitment=False, key_encipherment=False, data_encipherment=False,
-                key_agreement=False, encipher_only=False, decipher_only=False,
-            ),
-            critical=True,
-        )
-    if alternative_names:
-        builder = builder.add_extension(x509.SubjectAlternativeName(alternative_names), critical=False)
-    return builder.sign(signing_key, hashes.SHA256())
+# The certificate names HOOKS only; OTHER resolves to the same server.
+HOOKS = "hooks.artio.test"
+OTHER = "other.artio.test"
 
 
 @pytest.fixture(scope="module")
 def pki(tmp_path_factory):
-    """A test CA and one leaf for the name ``localhost`` only (no IP), so a
-    connection that names 127.0.0.1 fails verification."""
-    directory = tmp_path_factory.mktemp("pki")
-    ca_key = ec.generate_private_key(ec.SECP384R1())
-    ca = _certificate("artio test ca", "artio test ca", ca_key.public_key(), ca_key, ca=True)
-    leaf_key = ec.generate_private_key(ec.SECP384R1())
-    leaf = _certificate(
-        "localhost", "artio test ca", leaf_key.public_key(), ca_key, [x509.DNSName("localhost")])
-    ca_path = directory / "ca.pem"
-    ca_path.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
-    cert_path = directory / "leaf.pem"
-    cert_path.write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
-    key_path = directory / "leaf.key"
-    key_path.write_bytes(leaf_key.private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-    return {"ca": str(ca_path), "cert": str(cert_path), "key": str(key_path)}
-
-
-def _server_context(pki):
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(pki["cert"], pki["key"])
-    return context
+    return make_pki(tmp_path_factory.mktemp("pki"), [HOOKS])
 
 
 @pytest.fixture
@@ -111,117 +58,23 @@ def trust_test_ca(pki, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def no_proxy_environment(monkeypatch):
-    for variable in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
-                     "ALL_PROXY", "all_proxy"):
+def test_names(monkeypatch):
+    """No proxy variables from the machine running the tests, and the
+    *.artio.test names resolving to 127.0.0.1 here."""
+    for variable in PROXY_VARIABLES:
         monkeypatch.delenv(variable, raising=False)
+    real_getaddrinfo = socket.getaddrinfo
+
+    def getaddrinfo(host, port_number, *args, **kwargs):
+        if isinstance(host, str) and host.endswith(".artio.test"):
+            return real_getaddrinfo("127.0.0.1", port_number, *args, **kwargs)
+        return real_getaddrinfo(host, port_number, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
 
 
-# -- servers ----------------------------------------------------------------------
-
-class _Destination(http.server.BaseHTTPRequestHandler):
-    status = 200
-    location = ""
-
-    def do_POST(self):  # noqa: N802 - http.server API
-        length = int(self.headers.get("Content-Length", "0"))
-        self.server.requests.append((self.path, dict(self.headers), self.rfile.read(length)))
-        self.send_response(self.status)
-        if self.location:
-            self.send_header("Location", self.location)
-        body = json.dumps({"run_id": "r1", "dispatch_id": "d1"}).encode()
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *args):
-        pass
-
-
-def _https_destination(pki, status=200, location=""):
-    handler = type("Handler", (_Destination,), {"status": status, "location": location})
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    server.socket = _server_context(pki).wrap_socket(server.socket, server_side=True)
-    server.requests = []
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server
-
-
-class _ConnectProxy(socketserver.BaseRequestHandler):
-    """A CONNECT proxy: records each tunnel request, dials 127.0.0.1 at the
-    requested port whatever the name, and relays bytes both ways."""
-
-    def handle(self):
-        client = self.request
-        head = b""
-        while b"\r\n\r\n" not in head:
-            chunk = client.recv(1)
-            if not chunk:
-                return
-            head += chunk
-        lines = head.decode("latin-1").split("\r\n")
-        method, target, _ = lines[0].split(" ", 2)
-        headers = dict(line.split(": ", 1) for line in lines[1:] if ": " in line)
-        self.server.tunnels.append((method, target, headers))
-        if method != "CONNECT":
-            client.sendall(b"HTTP/1.1 405 Method Not Allowed\r\n\r\n")
-            return
-        port = int(target.rsplit(":", 1)[1])
-        upstream = socket.create_connection(("127.0.0.1", port))
-        client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-        try:
-            self._relay(client, upstream)
-        finally:
-            upstream.close()
-
-    @staticmethod
-    def _relay(client, upstream):
-        while True:
-            ready = [client] if isinstance(client, ssl.SSLSocket) and client.pending() else []
-            if not ready:
-                ready, _, _ = select.select([client, upstream], [], [], 5)
-                if not ready:
-                    return
-            for source in ready:
-                destination = upstream if source is client else client
-                try:
-                    data = source.recv(65536)
-                except (ssl.SSLError, OSError):
-                    return
-                if not data:
-                    return
-                destination.sendall(data)
-
-
-class _ProxyServer(socketserver.ThreadingTCPServer):
-    daemon_threads = True
-    allow_reuse_address = True
-    tls_context = None
-
-    def get_request(self):
-        sock, address = super().get_request()
-        if self.tls_context is not None:
-            sock = self.tls_context.wrap_socket(sock, server_side=True)
-        return sock, address
-
-
-def _proxy(pki=None):
-    server = _ProxyServer(("127.0.0.1", 0), _ConnectProxy)
-    if pki is not None:
-        server.tls_context = _server_context(pki)
-    server.tunnels = []
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server
-
-
-def _port(server):
-    return server.server_address[1]
-
-
-def _proxy_url(proxy, scheme="http", host="127.0.0.1", credentials=True):
-    auth = "{}:{}@".format(PROXY_USER, PROXY_SECRET) if credentials else ""
-    return "{}://{}{}:{}".format(scheme, auth, host, _port(proxy))
+def _hook(server, host=HOOKS, path="/hook"):
+    return "https://{}:{}{}".format(host, port(server), path)
 
 
 # -- delivery through the proxy ---------------------------------------------------------
@@ -229,15 +82,14 @@ def _proxy_url(proxy, scheme="http", host="127.0.0.1", credentials=True):
 def test_delivery_goes_through_the_connect_proxy_with_tls_to_the_destination(
     pki, trust_test_ca, monkeypatch
 ) -> None:
-    destination = _https_destination(pki)
-    proxy = _proxy()
+    destination = https_destination(pki)
+    proxy = connect_proxy()
     try:
-        monkeypatch.setenv("HTTPS_PROXY", _proxy_url(proxy))
-        route = "https://localhost:{}/hook".format(_port(destination))
-        WebhookNotificationTransport({"ops": route}).send(NOTIFICATION)
+        monkeypatch.setenv("HTTPS_PROXY", proxy_url(proxy))
+        WebhookNotificationTransport({"ops": _hook(destination)}).send(NOTIFICATION)
         assert len(proxy.tunnels) == 1
         method, target, headers = proxy.tunnels[0]
-        assert (method, target) == ("CONNECT", "localhost:{}".format(_port(destination)))
+        assert (method, target) == ("CONNECT", "{}:{}".format(HOOKS, port(destination)))
         assert headers["Proxy-Authorization"].startswith("Basic ")
         assert destination.requests[0][0] == "/hook"
         assert json.loads(destination.requests[0][2])["notification_id"] == "notification-1"
@@ -251,15 +103,14 @@ def test_delivery_goes_through_the_connect_proxy_with_tls_to_the_destination(
 def test_tls_through_the_proxy_is_verified_against_the_destination_not_the_proxy(
     pki, trust_test_ca, monkeypatch
 ) -> None:
-    # The certificate names localhost. Through the proxy (itself reached as
-    # localhost) a destination named 127.0.0.1 must fail verification.
-    destination = _https_destination(pki)
-    proxy = _proxy()
+    # The proxy is reached as HOOKS, which the certificate names; the
+    # destination is OTHER, which it does not: verification must fail.
+    destination = https_destination(pki)
+    proxy = connect_proxy()
     try:
-        monkeypatch.setenv("HTTPS_PROXY", _proxy_url(proxy, host="localhost"))
-        route = "https://127.0.0.1:{}/hook".format(_port(destination))
+        monkeypatch.setenv("HTTPS_PROXY", proxy_url(proxy, host=HOOKS))
         with pytest.raises(OSError) as raised:
-            WebhookNotificationTransport({"ops": route}).send(NOTIFICATION)
+            WebhookNotificationTransport({"ops": _hook(destination, OTHER)}).send(NOTIFICATION)
         assert "CERTIFICATE_VERIFY_FAILED" in str(raised.value) or isinstance(
             getattr(raised.value, "reason", None), ssl.SSLCertVerificationError)
         assert len(proxy.tunnels) == 1
@@ -272,13 +123,12 @@ def test_tls_through_the_proxy_is_verified_against_the_destination_not_the_proxy
 def test_an_https_proxy_carries_tls_inside_tls_verified_at_both_ends(
     pki, trust_test_ca, monkeypatch
 ) -> None:
-    destination = _https_destination(pki)
-    proxy = _proxy(pki)
+    destination = https_destination(pki)
+    proxy = connect_proxy(pki)
     try:
-        monkeypatch.setenv("https_proxy", _proxy_url(proxy, scheme="https", host="localhost"))
-        route = "https://localhost:{}/hook".format(_port(destination))
-        WebhookNotificationTransport({"ops": route}).send(NOTIFICATION)
-        assert proxy.tunnels[0][1] == "localhost:{}".format(_port(destination))
+        monkeypatch.setenv("https_proxy", proxy_url(proxy, scheme="https", host=HOOKS))
+        WebhookNotificationTransport({"ops": _hook(destination)}).send(NOTIFICATION)
+        assert proxy.tunnels[0][1] == "{}:{}".format(HOOKS, port(destination))
         assert destination.requests[0][0] == "/hook"
     finally:
         proxy.shutdown()
@@ -286,13 +136,12 @@ def test_an_https_proxy_carries_tls_inside_tls_verified_at_both_ends(
 
 
 def test_no_proxy_sends_the_named_destination_direct(pki, trust_test_ca, monkeypatch) -> None:
-    destination = _https_destination(pki)
-    proxy = _proxy()
+    destination = https_destination(pki)
+    proxy = connect_proxy()
     try:
-        monkeypatch.setenv("HTTPS_PROXY", _proxy_url(proxy))
-        monkeypatch.setenv("NO_PROXY", "internal.example.test, localhost")
-        route = "https://localhost:{}/hook".format(_port(destination))
-        transport = WebhookNotificationTransport({"ops": route})
+        monkeypatch.setenv("HTTPS_PROXY", proxy_url(proxy))
+        monkeypatch.setenv("NO_PROXY", "internal.example.test, artio.test")
+        transport = WebhookNotificationTransport({"ops": _hook(destination)})
         assert transport.egress_proxy_for(NOTIFICATION) is None
         transport.send(NOTIFICATION)
         assert proxy.tunnels == []
@@ -303,13 +152,12 @@ def test_no_proxy_sends_the_named_destination_direct(pki, trust_test_ca, monkeyp
 
 
 def test_http_proxy_is_ignored_for_https_own_links(pki, trust_test_ca, monkeypatch) -> None:
-    destination = _https_destination(pki)
-    proxy = _proxy()
+    destination = https_destination(pki)
+    proxy = connect_proxy()
     try:
-        monkeypatch.setenv("HTTP_PROXY", _proxy_url(proxy))
-        monkeypatch.setenv("http_proxy", _proxy_url(proxy))
-        route = "https://localhost:{}/hook".format(_port(destination))
-        WebhookNotificationTransport({"ops": route}).send(NOTIFICATION)
+        monkeypatch.setenv("HTTP_PROXY", proxy_url(proxy))
+        monkeypatch.setenv("http_proxy", proxy_url(proxy))
+        WebhookNotificationTransport({"ops": _hook(destination)}).send(NOTIFICATION)
         assert proxy.tunnels == []
         assert len(destination.requests) == 1
     finally:
@@ -317,7 +165,19 @@ def test_http_proxy_is_ignored_for_https_own_links(pki, trust_test_ca, monkeypat
         destination.shutdown()
 
 
-@pytest.mark.parametrize("entries, host, port, bypassed", [
+@pytest.mark.parametrize("url", [
+    "https://127.0.0.1:8443/hook",
+    "https://[::1]:8443/hook",
+    "https://localhost:8443/hook",
+    "https://metadata.google.internal/computeMetadata",
+])
+def test_loopback_and_metadata_names_are_never_proxied(url) -> None:
+    environment = {"HTTPS_PROXY": "http://proxy.example.test:3128"}
+    assert own_link.proxy_for_url(url, environment) is None
+    assert own_link.proxy_for_url("https://hooks.slack.com/x", environment).redacted == "proxy.example.test:3128"
+
+
+@pytest.mark.parametrize("entries, host, port_number, bypassed", [
     ("*", "hooks.slack.com", 443, True),
     ("slack.com", "hooks.slack.com", 443, True),
     (".slack.com", "hooks.slack.com", 443, True),
@@ -327,12 +187,12 @@ def test_http_proxy_is_ignored_for_https_own_links(pki, trust_test_ca, monkeypat
     ("hooks.slack.com:443", "hooks.slack.com", 443, True),
     ("10.0.0.0/8", "10.1.2.3", 443, True),
     ("10.0.0.0/8", "11.1.2.3", 443, False),
-    ("[::1]:443", "::1", 443, True),
+    ("[2001:db8::1]:443", "2001:db8::1", 443, True),
     ("", "hooks.slack.com", 443, False),
 ])
-def test_no_proxy_entries(entries, host, port, bypassed) -> None:
+def test_no_proxy_entries(entries, host, port_number, bypassed) -> None:
     proxy = own_link.egress_proxy({"HTTPS_PROXY": "http://proxy.example.test:3128", "NO_PROXY": entries})
-    assert proxy.bypassed(host, port) is bypassed
+    assert proxy.bypassed(host, port_number) is bypassed
 
 
 # -- configuration ----------------------------------------------------------------
@@ -376,13 +236,17 @@ def test_a_well_formed_proxy_is_accepted_at_startup() -> None:
     assert own_link.egress_proxy({"HTTPS_PROXY": "  "}) is None
 
 
-def test_the_startup_warning_names_the_redacted_proxy_and_says_it_cannot_be_checked(caplog, monkeypatch) -> None:
+def test_the_startup_warning_is_loud_once_and_redacted(caplog, monkeypatch) -> None:
     monkeypatch.setenv("HTTPS_PROXY", "http://{}:{}@proxy.example.test:3128".format(PROXY_USER, PROXY_SECRET))
+    monkeypatch.setenv("NO_PROXY", "internal.example.test")
+    monkeypatch.setattr(own_link, "_WARNED", set())
     with caplog.at_level(logging.WARNING, logger=own_link.LOGGER.name):
+        WebhookNotificationTransport({"ops": "https://hooks.example.test/artio"})
         WebhookNotificationTransport({"ops": "https://hooks.example.test/artio"})
     warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
     assert len(warnings) == 1
     assert "proxy.example.test:3128" in warnings[0]
+    assert "internal.example.test" in warnings[0]
     assert "cannot be checked by Orchestra" in warnings[0]
     assert PROXY_SECRET not in caplog.text
     assert PROXY_USER not in caplog.text
@@ -393,17 +257,17 @@ def test_the_startup_warning_names_the_redacted_proxy_and_says_it_cannot_be_chec
 
 @pytest.mark.parametrize("address", ["169.254.169.254", "fd00:ec2::254", "::ffff:169.254.169.254"])
 def test_a_destination_resolving_to_metadata_is_refused_with_a_proxy_set(address, monkeypatch) -> None:
-    proxy = _proxy()
+    proxy = connect_proxy()
     try:
-        monkeypatch.setenv("HTTPS_PROXY", _proxy_url(proxy))
+        monkeypatch.setenv("HTTPS_PROXY", proxy_url(proxy))
         family = socket.AF_INET6 if ":" in address else socket.AF_INET
         sockaddr = (address, 443, 0, 0) if family == socket.AF_INET6 else (address, 443)
         real_getaddrinfo = socket.getaddrinfo
 
-        def getaddrinfo(host, port, *args, **kwargs):
+        def getaddrinfo(host, port_number, *args, **kwargs):
             if host == "hooks.example.test":
                 return [(family, socket.SOCK_STREAM, 6, "", sockaddr)]
-            return real_getaddrinfo(host, port, *args, **kwargs)
+            return real_getaddrinfo(host, port_number, *args, **kwargs)
 
         monkeypatch.setattr(own_link.socket, "getaddrinfo", getaddrinfo)
         transport = WebhookNotificationTransport({"ops": "https://hooks.example.test/artio"})
@@ -421,9 +285,9 @@ def test_a_destination_resolving_to_metadata_is_refused_with_a_proxy_set(address
     "http://hooks.example.test/artio",
 ])
 def test_the_url_rules_still_hold_with_a_proxy_set(route, monkeypatch) -> None:
-    proxy = _proxy()
+    proxy = connect_proxy()
     try:
-        monkeypatch.setenv("HTTPS_PROXY", _proxy_url(proxy))
+        monkeypatch.setenv("HTTPS_PROXY", proxy_url(proxy))
         with pytest.raises(ValueError):
             WebhookNotificationTransport({"ops": route}).send(NOTIFICATION)
         assert proxy.tunnels == []
@@ -432,21 +296,17 @@ def test_the_url_rules_still_hold_with_a_proxy_set(route, monkeypatch) -> None:
 
 
 def test_a_redirect_is_refused_through_the_proxy(pki, trust_test_ca, monkeypatch) -> None:
-    target = _https_destination(pki)
-    source = _https_destination(pki, 302, "https://localhost:{}/elsewhere".format(_port(target)))
-    proxy = _proxy()
+    target = https_destination(pki)
+    source = https_destination(pki, 302, _hook(target, path="/elsewhere"))
+    proxy = connect_proxy()
     try:
-        monkeypatch.setenv("HTTPS_PROXY", _proxy_url(proxy))
-        route = {
-            "type": "pagerduty",
-            "url": "https://localhost:{}/v2/enqueue".format(_port(source)),
-            "routing_key": "route-key",
-        }
+        monkeypatch.setenv("HTTPS_PROXY", proxy_url(proxy))
+        route = {"type": "pagerduty", "url": _hook(source, path="/v2/enqueue"), "routing_key": "route-key"}
         with pytest.raises(OSError, match="redirect"):
             WebhookNotificationTransport({"ops": route}).send(NOTIFICATION)
         assert len(source.requests) == 1
         assert target.requests == []
-        assert [tunnel[1] for tunnel in proxy.tunnels] == ["localhost:{}".format(_port(source))]
+        assert [tunnel[1] for tunnel in proxy.tunnels] == ["{}:{}".format(HOOKS, port(source))]
     finally:
         proxy.shutdown()
         source.shutdown()
@@ -458,29 +318,30 @@ def test_a_redirect_is_refused_through_the_proxy(pki, trust_test_ca, monkeypatch
 def test_each_delivery_attempt_records_the_redacted_proxy(
     postgres_dsn, pki, trust_test_ca, monkeypatch
 ) -> None:
-    destination = _https_destination(pki)
-    direct_destination = _https_destination(pki)
-    proxy = _proxy()
+    destination = https_destination(pki)
+    direct_destination = https_destination(pki)
+    proxy = connect_proxy()
     try:
-        monkeypatch.setenv("HTTPS_PROXY", _proxy_url(proxy))
-        monkeypatch.setenv("NO_PROXY", "localhost:{}".format(_port(direct_destination)))
+        monkeypatch.setenv("HTTPS_PROXY", proxy_url(proxy))
+        monkeypatch.setenv("NO_PROXY", "{}:{}".format(HOOKS, port(direct_destination)))
         outbox = PostgresNotificationOutbox(postgres_dsn)
         outbox.enqueue(Notification("sent-1", "finance", "ops", "A", "A", AT))
         outbox.enqueue(Notification("failed-1", "finance", "down", "B", "B", AT + dt.timedelta(seconds=1)))
         outbox.enqueue(Notification("direct-1", "finance", "direct", "C", "C", AT + dt.timedelta(seconds=2)))
         transport = WebhookNotificationTransport({
-            "ops": "https://localhost:{}/hook".format(_port(destination)),
+            "ops": _hook(destination),
             # Nothing listens there: the proxy cannot open the tunnel.
-            "down": "https://localhost:1/hook",
-            "direct": "https://localhost:{}/hook".format(_port(direct_destination)),
+            "down": "https://{}:1/hook".format(HOOKS),
+            "direct": _hook(direct_destination),
         })
         result = NotificationDeliveryWorker(outbox, transport).run_once(AT + dt.timedelta(minutes=1))
         assert result.attempted == 3
-        redacted = "127.0.0.1:{}".format(_port(proxy))
+        redacted = "127.0.0.1:{}".format(port(proxy))
         sent = outbox.get("sent-1")
         assert (sent.status, sent.via_proxy, sent.proxy) == ("SENT", True, redacted)
         failed = outbox.get("failed-1")
         assert (failed.status, failed.via_proxy, failed.proxy) == ("PENDING", True, redacted)
+        assert "refused the tunnel" in failed.last_error
         direct = outbox.get("direct-1")
         assert (direct.status, direct.via_proxy, direct.proxy) == ("SENT", False, None)
         assert len(direct_destination.requests) == 1
@@ -503,7 +364,8 @@ def test_evidence_cli_warns_when_it_uses_a_proxy(tmp_path, capsys, monkeypatch) 
         "--master", "https://orchestra.example.test", "--project", "finance", "--run", "r1",
     ])
     err = capsys.readouterr().err
-    assert "egress proxy proxy.example.test:3128" in err
+    assert "EGRESS PROXY IN USE" in err
+    assert "proxy proxy.example.test:3128" in err
     assert "cannot be checked by Orchestra" in err
     assert PROXY_SECRET not in err
 
@@ -521,12 +383,12 @@ def test_evidence_cli_refuses_a_malformed_proxy(tmp_path, capsys, monkeypatch) -
 
 
 def test_evidence_submit_goes_through_the_proxy(pki, trust_test_ca, monkeypatch) -> None:
-    master = _https_destination(pki, 202)
-    proxy = _proxy()
+    master = https_destination(pki, 202)
+    proxy = connect_proxy()
     try:
-        monkeypatch.setenv("HTTPS_PROXY", _proxy_url(proxy))
+        monkeypatch.setenv("HTTPS_PROXY", proxy_url(proxy))
         result = evidence_cli.submit(
-            "https://localhost:{}".format(_port(master)), "finance", "r1", {"bundle": {}}, token="t0ken")
+            "https://{}:{}".format(HOOKS, port(master)), "finance", "r1", {"bundle": {}}, token="t0ken")
         assert result["dispatch_id"] == "d1"
         assert master.requests[0][1]["Authorization"] == "Bearer t0ken"
         # The bearer token travelled inside the tunnel; the proxy never saw it.

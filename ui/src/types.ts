@@ -211,6 +211,8 @@ export type Run = {
   downstream_signals: string[];
   updated_at: string;
   evidence?: RunEvidence | null;
+  /** The egress proxy (host:port) the Agent ran it with; null when direct. */
+  proxy?: string | null;
 };
 
 export type RunRequest = {

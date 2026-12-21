@@ -26,6 +26,25 @@
 - A malformed proxy value (no `http://`/`https://` scheme, no host, a bad
   port, a path, query or fragment) stops startup with an error naming the
   variable, never the value.
+- Loopback, link-local/metadata (`metadata.google.internal` included) and the
+  in-cluster Kubernetes API (`KUBERNETES_SERVICE_HOST`) are always reached
+  directly, whatever `HTTPS_PROXY` says. The Spark runner's Kubernetes API
+  calls, which carry the pod's service-account token, never go through a proxy
+  (before, `HTTPS_PROXY` without that host in `NO_PROXY` sent the token to the
+  proxy).
+- The Agent honours the same variables (a malformed value stops it at
+  startup), warns once at startup that the address its proxy connects to
+  cannot be checked, and records the proxy (`host:port`) on every final
+  outcome; the Master keeps it on the run record as `proxy`, in
+  `GET /projects/{project_id}/runs` and `.../runs/{run_id}` (`scheduler-state`
+  schema component version 6: `scheduler_runs.egress_proxy`).
+- The Java runner maps `HTTPS_PROXY`/`NO_PROXY` onto `https.proxyHost`,
+  `https.proxyPort` and `http.nonProxyHosts` for its own artifact download and
+  for the job's JVM, unless they are already set (an explicit `-D` wins and a
+  disagreement is warned about), with one warning naming the proxy. The
+  proxy's credentials are used for the runner's own download and never put on
+  the job's command line. The JVM cannot use an `https://` proxy URL, so the
+  Java runner refuses one at startup, naming the variable.
 
 ### Security: notification routes and the evidence CLI follow the own-link rule
 

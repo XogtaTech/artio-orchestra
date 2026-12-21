@@ -32,6 +32,7 @@ import base64
 import http.client
 import io
 import ipaddress
+import json
 import logging
 import os
 import socket
@@ -60,6 +61,13 @@ _REFUSED_NETWORKS = (
 
 # A CONNECT response header block larger than this is not a proxy's answer.
 _MAX_CONNECT_RESPONSE = 64 * 1024
+
+# Host-local by definition: a proxy cannot reach them, and what is sent there
+# (a metadata request, a service-account token) must not go to a proxy.
+_ALWAYS_DIRECT_NAMES = frozenset({"localhost", "metadata.google.internal"})
+
+# The proxy warnings already given in this process, by what uses the proxy.
+_WARNED: set = set()
 
 
 def refused_address(address: str) -> bool:
@@ -203,30 +211,88 @@ def egress_proxy(environment: Optional[Mapping[str, str]] = None) -> Optional[Eg
     )
 
 
+def always_direct(host: str, environment: Optional[Mapping[str, str]] = None) -> bool:
+    """Hosts never sent through a proxy, whatever HTTPS_PROXY says: loopback,
+    link-local and metadata addresses and names, and the in-cluster
+    Kubernetes API (KUBERNETES_SERVICE_HOST)."""
+    values = os.environ if environment is None else environment
+    host = host.strip("[]").lower().rstrip(".")
+    if host in _ALWAYS_DIRECT_NAMES or host.endswith(".localhost"):
+        return True
+    if is_loopback_host(host, literal=True) or refused_address(host):
+        return True
+    kubernetes = values.get("KUBERNETES_SERVICE_HOST", "").strip().strip("[]").lower()
+    return bool(kubernetes) and host == kubernetes
+
+
 def proxy_for_url(url: str, environment: Optional[Mapping[str, str]] = None) -> Optional[EgressProxy]:
     """The proxy an own link to ``url`` goes through, or None for a direct
-    connection (no proxy set, NO_PROXY names the host, or plain http)."""
+    connection (no proxy set, NO_PROXY names the host, a host that is always
+    direct, or plain http)."""
     proxy = egress_proxy(environment)
     if proxy is None:
         return None
     parts = urlsplit(url)
     if parts.scheme != "https" or not parts.hostname:
         return None
-    if proxy.bypassed(parts.hostname, parts.port or 443):
+    if always_direct(parts.hostname, environment) or proxy.bypassed(parts.hostname, parts.port or 443):
         return None
     return proxy
 
 
-def warn_egress_proxy(proxy: EgressProxy, user: str) -> None:
-    """The loud startup warning: Orchestra cannot check where a proxy goes."""
-    LOGGER.warning(
-        "EGRESS PROXY IN USE: %s connects through the proxy %s (from %s). The address "
-        "actually connected to is chosen by the proxy and cannot be checked by Orchestra. "
-        "TLS is still end to end and verified against the destination, redirects are "
-        "refused, and destination names are still resolved here and refused if they point "
-        "at a link-local or metadata address. Each delivery records via_proxy and the proxy.",
-        user, proxy.redacted, proxy.variable,
+def egress_proxy_warning(proxy: EgressProxy, user: str) -> str:
+    """The warning text: the proxy redacted (host:port), NO_PROXY, and what
+    cannot be checked."""
+    return (
+        "EGRESS PROXY IN USE: {} connects through the proxy {} (from {}; NO_PROXY: {}). The "
+        "address actually connected to is chosen by the proxy and cannot be checked by "
+        "Orchestra. TLS is still end to end and verified against the destination, redirects "
+        "are refused, and destination names are still resolved here and refused if they point "
+        "at a link-local or metadata address; loopback, metadata and the Kubernetes API are "
+        "always reached directly. The proxy is recorded on each record that used it.".format(
+            user, proxy.redacted, proxy.variable, ",".join(proxy.no_proxy) or "(none)")
     )
+
+
+def warn_egress_proxy(proxy: EgressProxy, user: str) -> None:
+    """The loud startup warning, once per process for each ``user``."""
+    if user in _WARNED:
+        return
+    _WARNED.add(user)
+    LOGGER.warning("%s", egress_proxy_warning(proxy, user))
+
+
+# The outcome attribute that records a run's egress proxy (redacted host:port).
+EGRESS_PROXY_ATTRIBUTE = "artio_orchestra_egress_proxy"
+_MAXIMUM_RECORDED_PROXY = 300
+
+
+def with_egress_proxy_attribute(payload: bytes, proxy: Optional[str]) -> bytes:
+    """Outcome extra attributes with the run's egress proxy recorded. A JSON
+    object gains the key; anything else is kept as the producer's own
+    attributes (base64), as the governance collector keeps them."""
+    if not proxy:
+        return payload
+    document = None
+    if payload:
+        try:
+            document = json.loads(payload)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            document = None
+    if not isinstance(document, dict):
+        document = {}
+        if payload:
+            document["producer_extra_attributes_base64"] = base64.b64encode(payload).decode("ascii")
+    document[EGRESS_PROXY_ATTRIBUTE] = proxy
+    return json.dumps(document, separators=(",", ":"), sort_keys=True).encode("utf-8")
+
+
+def egress_proxy_attribute(document: Mapping[str, object]) -> Optional[str]:
+    """The recorded egress proxy in parsed outcome attributes, or None."""
+    value = document.get(EGRESS_PROXY_ATTRIBUTE)
+    if isinstance(value, str) and value and len(value) <= _MAXIMUM_RECORDED_PROXY:
+        return value
+    return None
 
 
 # -- connections ------------------------------------------------------------------

@@ -10,7 +10,9 @@ Spark that submits a job is the Spark that runs it. The runner:
 
 1. creates that pod (`<name>-submit-xxxxx`, label
    `app.kubernetes.io/component=spark-submit`) through the Kubernetes API, with
-   its own service account token and TLS verified against the cluster CA;
+   its own service account token and TLS verified against the cluster CA,
+   always directly: `HTTPS_PROXY` is never used for the Kubernetes API, so the
+   token never reaches a proxy;
 2. streams its log, which includes Spark's application status;
 3. exits with `spark-submit`'s status or, when that is 0, the driver's, once
    the driver has finished: a failed application fails the run, although

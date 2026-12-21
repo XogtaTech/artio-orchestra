@@ -330,12 +330,21 @@ def submitter_pod(environment: Mapping[str, str], command: Sequence[str]) -> Dic
 
 
 class Kubernetes:
-    """The few Kubernetes API calls the runner makes, over verified TLS."""
+    """The few Kubernetes API calls the runner makes, over verified TLS.
+
+    Always direct, whatever HTTPS_PROXY says: the in-cluster API server is
+    reachable only from inside the cluster, and the requests carry the pod's
+    service-account token, which must never reach a proxy.
+    """
 
     def __init__(self, base_url: str, token: str, context: ssl.SSLContext) -> None:
         self._base_url = base_url.rstrip("/")
         self._token = token
         self._context = context
+        self._opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPSHandler(context=context),
+        )
 
     @classmethod
     def in_cluster(cls, environment: Mapping[str, str]) -> "Kubernetes":
@@ -362,8 +371,8 @@ class Kubernetes:
         )
         try:
             # The URL is the in-cluster API server (https, from KUBERNETES_SERVICE_HOST)
-            # plus fixed API paths; TLS is verified against the cluster CA.
-            return urllib.request.urlopen(request, timeout=timeout, context=self._context)  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- in-cluster API URL, CA-verified TLS
+            # plus fixed API paths; TLS is verified against the cluster CA; no proxy.
+            return self._opener.open(request, timeout=timeout)  # nosec B310 # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- in-cluster API URL, CA-verified TLS, direct
         except urllib.error.HTTPError as error:
             detail = error.read(2048).decode("utf-8", "replace")
             raise KubernetesError("{} {} failed: HTTP {} {}".format(method, path.split("?")[0], error.code, detail)) from error
