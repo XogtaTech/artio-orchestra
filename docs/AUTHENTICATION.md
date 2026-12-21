@@ -36,13 +36,25 @@ Details that follow from the code (`master/src/artio_orchestra_master/auth.py`,
   so a slow identity provider never blocks other requests. A failed refresh
   keeps the last good key set and is retried after the interval, but only
   until that set is `ARTIO_ORCHESTRA_OIDC_JWKS_MAX_STALE_SECONDS` old
-  (default 86400, a day; never less than the cache lifetime, at most 604800,
+  (default 3600, an hour; never less than the cache lifetime, at most 604800,
   seven days; `inf`, `nan`, 0 or a negative value is refused at startup): past that
   every token is refused (`OIDC signing keys are unavailable`) until a
   refresh succeeds, so a key the identity provider has revoked is not trusted
   for as long as its endpoint is down. A JWKS document larger than 1 MiB is
   refused. A newly rotated key is accepted at the latest one interval after
   the first token that uses it.
+- **The revocation window.** Only keys from the last successful fetch verify
+  tokens. A key the identity provider removes from its JWKS is therefore
+  still trusted for at most `ARTIO_ORCHESTRA_OIDC_JWKS_CACHE_SECONDS`
+  (default 300; chart `master.auth.jwksCacheSeconds`) while refreshes work,
+  and for at most `ARTIO_ORCHESTRA_OIDC_JWKS_MAX_STALE_SECONDS` (default
+  3600) while they fail. `/metrics` reports
+  `artio_orchestra_oidc_jwks_age_seconds` (the age of the key set in use),
+  `artio_orchestra_oidc_jwks_cache_seconds` and
+  `artio_orchestra_oidc_jwks_max_stale_seconds`; alert when the age passes
+  the cache lifetime, which means refreshes are failing. Shorten either
+  setting to shorten the window; a token already issued stays valid until
+  its own `exp` regardless.
 - **The JWKS URL and the issuer are https.** `ARTIO_ORCHESTRA_OIDC_JWKS_URL`
   and `ARTIO_ORCHESTRA_OIDC_ISSUER` must be `https://` URLs; the Master
   refuses to start otherwise. Plain `http` is accepted only to a loopback
@@ -57,17 +69,30 @@ Details that follow from the code (`master/src/artio_orchestra_master/auth.py`,
   key silently replacing the other. RSA keys shorter than 2048 bits are
   ignored, so a token signed with one is refused as `token signing key is
   unknown`.
-- **Every token must expire.** A token without an `exp` claim is refused
-  (`token exp claim is required`), as is one whose `exp` is not a number or
-  has passed. There is no setting to accept tokens without one; a token that
-  never expires is valid for ever once it leaks. How long a token lives is
-  still the issuer's choice.
+- **Every token must expire, within a day.** A token without an `exp`
+  claim is refused (`token exp claim is required`), as is one whose `exp` is
+  not a finite number, has passed, or is more than 24 hours away (the
+  pentest presented `exp` = Infinity and the year 33658). `nbf` and `iat`,
+  when present, are finite numbers too; an `iat` more than five minutes
+  ahead of the Master's clock is refused. There is no setting to accept
+  tokens without an expiry; a token that never expires is valid for ever
+  once it leaks.
+- **A token is three JSON objects' worth of segments.** The header and the
+  payload must each decode to a JSON object; an array, a string, a number,
+  `null`, or the non-JSON constants `NaN` and `Infinity` make it
+  `malformed bearer token`, answered 401 (such a token made the Master
+  answer 500 before).
 - **Header mode needs a list of trusted proxies.** With
   `ARTIO_ORCHESTRA_AUTH_MODE=header`, `ARTIO_ORCHESTRA_TRUSTED_PROXIES` must
   name the IP addresses or CIDR networks (comma- or space-separated, e.g.
   `10.42.0.0/16,127.0.0.1/32`) of the proxies that authenticate callers and set
   the identity headers. The Master refuses to start when it is unset or empty,
-  or when an entry is not an address or network. A request whose peer address
+  or when an entry is not an address or network. Entries are parsed
+  strictly: one with host bits set (`127.0.0.1/0`, `10.20.3.4/16`) is
+  refused, naming the network that was probably meant, rather than read
+  leniently as a wider network (`127.0.0.1/0` used to mean `0.0.0.0/0`,
+  trust everyone). A `/0` network (`0.0.0.0/0`, `::/0`) is refused unless
+  `ARTIO_ORCHESTRA_TRUSTED_PROXIES_ALLOW_ANY=1` says that is meant. A request whose peer address
   is outside the list gets 401 on every authenticated path, whatever headers it
   carries (IPv4-mapped IPv6 peers are matched as IPv4; a peer with no IP
   address, such as a Unix socket, is never trusted). In the Helm chart this is
