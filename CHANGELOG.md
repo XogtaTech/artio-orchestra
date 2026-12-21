@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Version strings name the release. `pyproject.toml`, the UI's
+  `package.json`/`package-lock.json`, all four Helm charts' `version`, the
+  overlays' Master and Agent image tags and the Master API's OpenAPI version
+  sat at 0.1.0 through v1.5.0; they are 1.5.0. `ci/check_versions.py` (run
+  by `ci/check.sh`) fails when any of them, or the Master and Agent charts'
+  `appVersion`, differs from CHANGELOG.md's latest `## vX.Y.Z` heading, or
+  when a tagged HEAD differs from it. The release workflow no longer
+  overwrites the Kafka and PostgreSQL charts' `appVersion` (the upstream
+  software's version) with Orchestra's.
+- `SECURITY.md` no longer says there are no tagged releases.
+
+### Documentation
+
+- The Spark runner README and `SECURITY.md` state that a Spark job's egress
+  proxy credential, handed to the driver and executors as `HTTPS_PROXY`
+  from the run's Secret, is readable by the job's code: it is the job's own
+  credential. Issue one proxy account per job.
+- `ci/check.sh` needs network access (PyPI for ruff, npm for the UI, the
+  Apache Airflow chart repository for `helm dependency build`).
+
 ## v1.5.0
 
 ### Changed: base images at their current builds

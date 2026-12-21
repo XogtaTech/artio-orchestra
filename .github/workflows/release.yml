@@ -94,7 +94,14 @@ jobs:
               helm dependency build "deploy/helm/${chart}"
             fi
             helm lint "deploy/helm/${chart}"
-            archive=$(helm package "deploy/helm/${chart}" --version "$version" --app-version "$version" --destination dist/charts | awk '{print $NF}')
+            # The Master and Agent charts' appVersion is their image; the
+            # Kafka and PostgreSQL charts' is the upstream software's, kept
+            # as Chart.yaml has it (ci/check_versions.py checks the rest).
+            case "$chart" in
+              master|agent) set -- --version "$version" --app-version "$version" ;;
+              *) set -- --version "$version" ;;
+            esac
+            archive=$(helm package "deploy/helm/${chart}" "$@" --destination dist/charts | awk '{print $NF}')
             output=$(helm push "$archive" oci://ghcr.io/xogtatech/charts)
             digest=$(printf '%s\n' "$output" | awk '/Digest:/ {print $2}')
             test -n "$digest"
