@@ -31,6 +31,9 @@ class AuthenticationError(ValueError):
 ADMIN_ROLE_ENV = "ARTIO_ORCHESTRA_ADMIN_ROLE"
 HEADER_TRUST_ENV = "ARTIO_ORCHESTRA_HEADER_TRUST"
 TRUSTED_PROXIES_ENV = "ARTIO_ORCHESTRA_TRUSTED_PROXIES"
+#: Set to 1 to let ARTIO_ORCHESTRA_TRUSTED_PROXIES name a /0 network, which
+#: trusts every caller's identity headers. Refused without it.
+TRUST_ANY_PROXY_ENV = "ARTIO_ORCHESTRA_TRUSTED_PROXIES_ALLOW_ANY"
 
 
 def trusted_proxy_networks(raw: str) -> tuple:
@@ -43,6 +46,11 @@ def trusted_proxy_networks(raw: str) -> tuple:
     start without one. Entries are IP addresses or CIDR networks, separated by
     commas or whitespace; a single bad entry refuses the whole setting rather
     than silently trusting less (or more) than was meant.
+
+    Parsing is strict: ``127.0.0.1/0`` has host bits set, and reading it
+    leniently as ``0.0.0.0/0`` turned a typo into "trust everyone". An entry
+    with host bits set is refused, and a /0 network is accepted only with
+    ARTIO_ORCHESTRA_TRUSTED_PROXIES_ALLOW_ANY=1.
     """
     entries = [part for part in raw.replace(",", " ").split() if part]
     if not entries:
@@ -55,13 +63,27 @@ def trusted_proxy_networks(raw: str) -> tuple:
             .format(TRUSTED_PROXIES_ENV)
         )
     networks = []
+    allow_any = os.environ.get(TRUST_ANY_PROXY_ENV, "").strip() == "1"
     for entry in entries:
         try:
-            networks.append(ipaddress.ip_network(entry, strict=False))
+            network = ipaddress.ip_network(entry, strict=True)
         except ValueError as error:
+            if "host bits set" in str(error):
+                raise ValueError(
+                    "{} entry {!r} has host bits set; name the network itself (for example "
+                    "{}): a lenient reading would trust more addresses than were written".format(
+                        TRUSTED_PROXIES_ENV, entry, ipaddress.ip_network(entry, strict=False))
+                ) from error
             raise ValueError(
                 "{} entry {!r} is not an IP address or CIDR network".format(TRUSTED_PROXIES_ENV, entry)
             ) from error
+        if network.prefixlen == 0 and not allow_any:
+            raise ValueError(
+                "{} entry {!r} trusts every address, so any caller who can reach the port "
+                "chooses its own identity; set {}=1 to mean that".format(
+                    TRUSTED_PROXIES_ENV, entry, TRUST_ANY_PROXY_ENV)
+            )
+        networks.append(network)
     return tuple(networks)
 
 
@@ -188,6 +210,16 @@ class Principal:
 
 
 class JwtClaims:
+    #: The longest a token may still be valid for when it is presented. An
+    #: operator token from an identity provider lives minutes to hours; an
+    #: ``exp`` further out than this (the pentest used the year 33658) is a
+    #: token nobody should hold, and is refused.
+    MAX_TOKEN_LIFETIME_SECONDS = 24 * 60 * 60
+    #: How far ahead of this clock a token's ``iat`` may be.
+    CLOCK_SKEW_SECONDS = 300
+    #: 9999-12-31T23:59:59Z: no timestamp claim is larger.
+    MAX_TIMESTAMP = 253402300799
+
     def __init__(self, issuer: Optional[str], audience: Optional[str], clock) -> None:
         self._issuer = issuer
         self._audience = audience
@@ -208,16 +240,27 @@ class JwtClaims:
         return Principal(subject.strip(), frozenset(projects), frozenset(roles), claims)
 
     def validate(self, claims: Mapping[str, Any]) -> None:
+        if not isinstance(claims, Mapping):
+            raise AuthenticationError("malformed bearer token")
         now = self._clock()
         # A token with no expiry is valid for ever once it leaks, so one is
         # required rather than checked only when present.
         if claims.get("exp") is None:
             raise AuthenticationError("token exp claim is required")
-        for name in ("exp", "nbf"):
+        for name in ("exp", "nbf", "iat"):
             value = claims.get(name)
-            if value is not None and (
-                isinstance(value, bool) or not isinstance(value, (int, float))
-                or (name == "exp" and now >= value) or (name == "nbf" and now < value)
+            if value is None:
+                continue
+            # A number, finite: NaN compares false with everything and so
+            # passed every check, and Infinity never expires.
+            # (The range check is false for NaN.)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                    or not 0 <= value <= self.MAX_TIMESTAMP:
+                raise AuthenticationError("token {} claim is invalid".format(name))
+            if (
+                (name == "exp" and (now >= value or value > now + self.MAX_TOKEN_LIFETIME_SECONDS))
+                or (name == "nbf" and now < value)
+                or (name == "iat" and value > now + self.CLOCK_SKEW_SECONDS)
             ):
                 raise AuthenticationError("token {} claim is invalid".format(name))
         if self._issuer is not None and claims.get("iss") != self._issuer:
@@ -239,6 +282,10 @@ class JwtClaims:
                 if values:
                     return values
         return set()
+
+
+def _refuse_constant(name: str):
+    raise ValueError("{} is not a JSON number".format(name))
 
 
 class HmacJwtAuthenticator:
@@ -286,8 +333,13 @@ class HmacJwtAuthenticator:
         return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
     @classmethod
-    def _decode_json(cls, value: str):
-        return json.loads(cls._decode(value).decode("utf-8"))
+    def _decode_json(cls, value: str) -> dict:
+        """One JWT segment: a JSON object, nothing else. NaN and Infinity are
+        not JSON (RFC 8259) and are refused, as is any other top-level type."""
+        document = json.loads(cls._decode(value).decode("utf-8"), parse_constant=_refuse_constant)
+        if not isinstance(document, dict):
+            raise ValueError("JWT segment is not a JSON object")
+        return document
 
 
 class JwksJwtAuthenticator:
@@ -316,7 +368,11 @@ class JwksJwtAuthenticator:
 
     DEFAULT_MIN_REFRESH_SECONDS = 60
     DEFAULT_MAX_DOCUMENT_BYTES = 1024 * 1024
-    DEFAULT_MAX_STALE_SECONDS = 24 * 60 * 60
+    # How long a key set outlives failed refreshes by default: a key the
+    # identity provider has revoked is trusted at most the cache lifetime
+    # (ARTIO_ORCHESTRA_OIDC_JWKS_CACHE_SECONDS, 300 s) while refreshes work,
+    # and at most this long while they fail. See docs/AUTHENTICATION.md.
+    DEFAULT_MAX_STALE_SECONDS = 60 * 60
     # The longest a key set may outlive failed refreshes: keys the identity
     # provider has revoked are trusted at most this long.
     MAXIMUM_MAX_STALE_SECONDS = 7 * 24 * 60 * 60
@@ -383,6 +439,33 @@ class JwksJwtAuthenticator:
             raise ValueError("{} must be at most {} (7 days)".format(
                 cls.MAX_STALE_VARIABLE, cls.MAXIMUM_MAX_STALE_SECONDS))
         return seconds
+
+    def key_set_age_seconds(self) -> Optional[float]:
+        """Seconds since the key set in use was fetched; None with no key set."""
+        if not self._keys:
+            return None
+        return max(0.0, self._clock() - self._fetched_at)
+
+    def prometheus(self) -> str:
+        """The key set's age and the stale limit, for /metrics: an age past
+        the cache lifetime means refreshes are failing, and revoked keys stay
+        trusted until it reaches the limit."""
+        lines = [
+            "# HELP artio_orchestra_oidc_jwks_max_stale_seconds Longest the OIDC key set is used while refreshes fail.",
+            "# TYPE artio_orchestra_oidc_jwks_max_stale_seconds gauge",
+            "artio_orchestra_oidc_jwks_max_stale_seconds {:g}".format(self._max_stale_seconds),
+            "# HELP artio_orchestra_oidc_jwks_cache_seconds How long a fetched OIDC key set is used before a refresh.",
+            "# TYPE artio_orchestra_oidc_jwks_cache_seconds gauge",
+            "artio_orchestra_oidc_jwks_cache_seconds {:g}".format(self._cache_seconds),
+        ]
+        age = self.key_set_age_seconds()
+        if age is not None:
+            lines += [
+                "# HELP artio_orchestra_oidc_jwks_age_seconds Seconds since the OIDC key set in use was fetched.",
+                "# TYPE artio_orchestra_oidc_jwks_age_seconds gauge",
+                "artio_orchestra_oidc_jwks_age_seconds {:.3f}".format(age),
+            ]
+        return "\n".join(lines) + "\n"
 
     def authenticate(self, authorization: str) -> Principal:
         scheme, _, token = authorization.partition(" ")

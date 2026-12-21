@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Security: bearer tokens and trusted proxies parsed strictly; a shorter JWKS revocation window
+
+Pentest 2026-12-21, findings E-9, E-10 and E-11.
+
+- A bearer token whose header or payload decodes to JSON that is not an
+  object (an array, a number, a string, `null`) is `malformed bearer token`,
+  401; it made the Master answer 500. `NaN` and `Infinity` are not JSON and
+  are refused.
+- `exp`, `nbf` and `iat` are finite numbers no later than the year 9999; an
+  `exp` more than 24 hours away is refused (an `exp` of Infinity or in the
+  year 33658 was accepted), as is an `iat` more than five minutes ahead.
+- `ARTIO_ORCHESTRA_TRUSTED_PROXIES` is parsed strictly: an entry with host
+  bits set is refused (`127.0.0.1/0` was read as `0.0.0.0/0`, trusting every
+  caller's identity headers), and a `/0` network needs
+  `ARTIO_ORCHESTRA_TRUSTED_PROXIES_ALLOW_ANY=1`.
+- `ARTIO_ORCHESTRA_OIDC_JWKS_MAX_STALE_SECONDS` defaults to 3600 (it was
+  86400; 604800 stays the maximum, and the chart's schema now says so), so a
+  revoked key outlives a blocked JWKS refresh by at most an hour by default.
+  `/metrics` reports `artio_orchestra_oidc_jwks_age_seconds`,
+  `artio_orchestra_oidc_jwks_cache_seconds` and
+  `artio_orchestra_oidc_jwks_max_stale_seconds`; docs/AUTHENTICATION.md
+  states the revocation window.
+
 ### Changed: one proxy rule, tested against the estate's shared vectors
 
 - Every part of Orchestra that reads the proxy variables now reads them by

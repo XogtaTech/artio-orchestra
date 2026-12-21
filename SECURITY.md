@@ -44,6 +44,15 @@ Orchestra decides what runs where, and with which identity. In scope:
 - **The Helm charts**: a default that exposes a service, runs privileged, or
   weakens TLS or authentication.
 
+Stated windows, not defects (report a key or token trusted beyond them):
+
+- **OIDC key revocation in `jwks` mode.** A key the identity provider
+  removes is trusted for at most `ARTIO_ORCHESTRA_OIDC_JWKS_CACHE_SECONDS`
+  (300 s) while JWKS refreshes work and `ARTIO_ORCHESTRA_OIDC_JWKS_MAX_STALE_SECONDS`
+  (3600 s by default, at most 7 days) while they fail; a token's own `exp`
+  (at most 24 hours ahead) bounds it after that. `/metrics` reports the key
+  set's age as `artio_orchestra_oidc_jwks_age_seconds`.
+
 Out of scope, because they are documented trust decisions rather than defects
 (`docs/AUTHENTICATION.md`):
 

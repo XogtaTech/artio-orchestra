@@ -363,8 +363,8 @@ def test_stale_keys_are_used_only_up_to_the_maximum_stale_age() -> None:
     assert authenticator.authenticate(token).subject
 
 
-def test_the_maximum_stale_age_defaults_to_a_day_and_covers_the_cache() -> None:
-    assert JwksJwtAuthenticator.DEFAULT_MAX_STALE_SECONDS == 24 * 60 * 60
+def test_the_maximum_stale_age_defaults_to_an_hour_and_covers_the_cache() -> None:
+    assert JwksJwtAuthenticator.DEFAULT_MAX_STALE_SECONDS == 60 * 60
     with pytest.raises(ValueError, match="stale"):
         _authenticator(CountingFetch({"keys": []}), cache_seconds=300, max_stale_seconds=299)
 

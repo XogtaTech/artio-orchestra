@@ -1273,6 +1273,12 @@ def create_api(
     @application.get("/metrics", include_in_schema=False)
     def metrics():
         body = retention_metrics.prometheus()
+        # The OIDC key set's age (jwks mode): how long a revoked key can still
+        # be trusted is visible, not only configured.
+        key_set_metrics = getattr(authenticator, "prometheus", None)
+        if callable(key_set_metrics):
+            extra = key_set_metrics()
+            body = "{}\n{}".format(body.rstrip("\n"), extra) if body else extra
         lag_source = bus_lag_source
         if lag_source is None and metrics_bus_database:
             from artio_orchestra_kafka.postgres_bus import bus_lag_prometheus
