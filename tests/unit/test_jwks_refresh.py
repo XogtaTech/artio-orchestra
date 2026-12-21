@@ -371,7 +371,7 @@ def test_the_maximum_stale_age_defaults_to_a_day_and_covers_the_cache() -> None:
 
 def test_rsa_keys_under_2048_bits_are_refused() -> None:
     # nosemgrep: python.cryptography.security.insufficient-rsa-key-size.insufficient-rsa-key-size -- the weak key under test, which must be refused
-    weak = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    weak = rsa.generate_private_key(public_exponent=65537, key_size=1024)  # nosec B505 -- deliberately under the RSA 2048-bit floor; the test proves such a key is refused
     authenticator = _authenticator(CountingFetch({"keys": [jwk(weak, "weak"), jwk(ACTIVE, "active")]}))
     assert _refused(authenticator, "Bearer " + rsa_token(_claims(), weak, "weak")) == (
         "token signing key is unknown")
