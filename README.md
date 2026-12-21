@@ -166,8 +166,27 @@ Notification routes carry those credentials, so each route URL must be
 link-local or cloud metadata address); plain `http` is accepted only to
 `127.0.0.1` or `[::1]` with `ARTIO_ALLOW_LOOPBACK_HTTP=1`, for development.
 Delivery checks the routes at startup and on every send, refuses redirects,
-connects directly (environment proxies are not used), and checks the address
-it connects to after DNS resolution.
+and, connecting directly, checks the address it connects to after DNS
+resolution.
+
+A site whose egress goes through a proxy sets `HTTPS_PROXY` (or `https_proxy`;
+`http://` or `https://`, credentials allowed) and, for destinations reached
+directly, `NO_PROXY`; `HTTP_PROXY` is not used. The proxy is the site's
+infrastructure, so it is honoured: delivery opens a CONNECT tunnel and TLS
+stays end to end, verified against the destination, never the proxy. Every
+other rule still holds, and destination names are still resolved locally and
+refused if they point at a link-local or metadata address. The address the
+proxy actually connects to is the proxy's choice and cannot be checked by
+Orchestra, so the delivery role logs a loud warning at startup naming the proxy
+(`host:port`, credentials never logged), and each notification records
+`via_proxy` and `proxy` (`host:port`) on its delivery attempt, visible in
+`GET /projects/{project_id}/notifications`. A malformed proxy value stops
+startup with an error naming the variable. The Agent honours the same
+variables, warns once at startup, and records the proxy on every run (`proxy`
+in `GET /projects/{project_id}/runs`); the Java runner maps them onto the JVM's
+`https.proxyHost`/`https.proxyPort`/`http.nonProxyHosts`. Loopback,
+link-local/metadata and the in-cluster Kubernetes API are always reached
+directly, so a service-account token never goes to a proxy.
 
 A PostgreSQL DSN with no password in it (the password in a `passfile=` or
 `PGPASSFILE` file, or certificate authentication) is configuration, not a secret,

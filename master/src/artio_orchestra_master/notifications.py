@@ -5,7 +5,13 @@ from threading import RLock
 from typing import Any, Callable, List, Mapping, Optional
 from urllib.request import Request
 
-from artio_orchestra_identity.own_link import open_own_link, require_own_link_url
+from artio_orchestra_identity.own_link import (
+    egress_proxy,
+    open_own_link,
+    proxy_for_url,
+    require_own_link_url,
+    warn_egress_proxy,
+)
 
 from artio_orchestra_master.postgres import PostgresConnection
 from artio_orchestra_master.postgres_migrations import migrate_postgres_component
@@ -24,6 +30,10 @@ class Notification:
     available_at: Optional[datetime] = None
     claimed_at: Optional[datetime] = None
     last_error: Optional[str] = None
+    # The last delivery attempt went through the customer's egress proxy
+    # (redacted host:port); the address it reached is the proxy's choice.
+    via_proxy: bool = False
+    proxy: Optional[str] = None
 
 
 class PostgresNotificationOutbox:
@@ -43,6 +53,8 @@ class PostgresNotificationOutbox:
             or notification.available_at is not None
             or notification.claimed_at is not None
             or notification.last_error is not None
+            or notification.via_proxy
+            or notification.proxy is not None
         ):
             raise ValueError("new notification must have pending delivery state")
         with self._lock, self._connection:
@@ -82,7 +94,7 @@ class PostgresNotificationOutbox:
                 """
                 SELECT notification_id, project_id, channel, subject, message,
                        created_at, status, attempt_count, available_at,
-                       claimed_at, last_error
+                       claimed_at, last_error, via_proxy, proxy
                 FROM notification_outbox WHERE notification_id = %s
                 """,
                 (notification_id,),
@@ -97,7 +109,7 @@ class PostgresNotificationOutbox:
                 """
                 SELECT notification_id, project_id, channel, subject, message,
                        created_at, status, attempt_count, available_at,
-                       claimed_at, last_error
+                       claimed_at, last_error, via_proxy, proxy
                 FROM notification_outbox WHERE project_id = %s
                 ORDER BY created_at DESC, notification_id DESC LIMIT %s
                 """,
@@ -144,20 +156,29 @@ class PostgresNotificationOutbox:
                 self._connection.rollback()
                 raise
 
-    def mark_sent(self, notification_id: str, claimed_at: datetime) -> None:
+    def mark_sent(self, notification_id: str, claimed_at: datetime, proxy: Optional[str] = None) -> None:
         with self._lock, self._connection:
             cursor = self._connection.execute(
                 """
                 UPDATE notification_outbox SET
-                    status = 'SENT', available_at = NULL, claimed_at = NULL
+                    status = 'SENT', available_at = NULL, claimed_at = NULL,
+                    via_proxy = %s, proxy = %s
                 WHERE notification_id = %s AND status = 'CLAIMED' AND claimed_at = %s
                 """,
-                (notification_id, claimed_at.astimezone(timezone.utc).isoformat()),
+                (proxy is not None, proxy, notification_id, claimed_at.astimezone(timezone.utc).isoformat()),
             )
             if cursor.rowcount != 1:
                 raise ValueError("notification claim is not active")
 
-    def release(self, notification_id: str, claimed_at: datetime, at: datetime, error: str, retry_after_seconds: int) -> None:
+    def release(
+        self,
+        notification_id: str,
+        claimed_at: datetime,
+        at: datetime,
+        error: str,
+        retry_after_seconds: int,
+        proxy: Optional[str] = None,
+    ) -> None:
         if at.tzinfo is None:
             raise ValueError("release timestamp must be timezone-aware")
         available_at = at.astimezone(timezone.utc) + timedelta(seconds=retry_after_seconds)
@@ -166,10 +187,13 @@ class PostgresNotificationOutbox:
                 """
                 UPDATE notification_outbox SET
                     status = 'PENDING', available_at = %s, claimed_at = NULL,
-                    last_error = %s
+                    last_error = %s, via_proxy = %s, proxy = %s
                 WHERE notification_id = %s AND status = 'CLAIMED' AND claimed_at = %s
                 """,
-                (available_at.isoformat(), error, notification_id, claimed_at.astimezone(timezone.utc).isoformat()),
+                (
+                    available_at.isoformat(), error, proxy is not None, proxy,
+                    notification_id, claimed_at.astimezone(timezone.utc).isoformat(),
+                ),
             )
             if cursor.rowcount != 1:
                 raise ValueError("notification claim is not active")
@@ -204,6 +228,8 @@ class PostgresNotificationOutbox:
             datetime.fromisoformat(row[8]) if row[8] else None,
             datetime.fromisoformat(row[9]) if row[9] else None,
             row[10],
+            bool(row[11]),
+            row[12],
         )
 
     def _select(self, notification_id: str) -> Notification:
@@ -211,7 +237,7 @@ class PostgresNotificationOutbox:
             """
             SELECT notification_id, project_id, channel, subject, message,
                    created_at, status, attempt_count, available_at,
-                   claimed_at, last_error
+                   claimed_at, last_error, via_proxy, proxy
             FROM notification_outbox WHERE notification_id = %s
             """,
             (notification_id,),
@@ -253,9 +279,15 @@ class NotificationDeliveryWorker:
             if notification is None:
                 break
             attempted += 1
+            proxy: Optional[str] = None
             try:
+                # Recorded on the attempt: did it go through the customer's
+                # egress proxy (redacted host:port), whose dialled address
+                # Orchestra cannot check?
+                egress = getattr(self._transport, "egress_proxy_for", None)
+                proxy = egress(notification) if egress is not None else None
                 self._transport.send(notification)
-                self._outbox.mark_sent(notification.notification_id, notification.claimed_at)
+                self._outbox.mark_sent(notification.notification_id, notification.claimed_at, proxy)
                 sent += 1
             except Exception as error:
                 self._outbox.release(
@@ -264,6 +296,7 @@ class NotificationDeliveryWorker:
                     at,
                     str(error),
                     self._retry_after_seconds,
+                    proxy,
                 )
                 failed += 1
         return NotificationDeliveryRun(attempted, sent, failed)
@@ -288,6 +321,11 @@ class WebhookNotificationTransport:
     URL, never a link-local or metadata address. The rule is checked when the
     routes are loaded and again on every send; the default opener also checks
     the address it connects to after DNS resolution and refuses redirects.
+
+    The customer's HTTPS_PROXY is honoured (NO_PROXY respected): a malformed
+    value is refused here, a configured proxy is warned about loudly once, and
+    ``egress_proxy_for`` names the proxy (redacted) each attempt goes through,
+    which the delivery worker records on the notification.
     """
 
     def __init__(
@@ -295,10 +333,25 @@ class WebhookNotificationTransport:
         endpoints: Mapping[str, Any],
         timeout_seconds: float = 10.0,
         opener: Callable[..., Any] = open_own_link,
+        environment: Optional[Mapping[str, str]] = None,
     ) -> None:
         self._endpoints = dict(endpoints)
         self._timeout_seconds = timeout_seconds
         self._opener = opener
+        self._environment = environment
+        proxy = egress_proxy(environment)
+        if proxy is not None:
+            warn_egress_proxy(proxy, "notification delivery")
+
+    def egress_proxy_for(self, notification: Notification) -> Optional[str]:
+        """The redacted proxy (host:port) this notification's route goes
+        through, or None for a direct connection."""
+        configured = self._endpoints.get(notification.channel)
+        if configured is None:
+            return None
+        route = self._route(configured, notification.channel)
+        proxy = proxy_for_url(route["url"], self._environment)
+        return proxy.redacted if proxy is not None else None
 
     def send(self, notification: Notification) -> None:
         configured = self._endpoints.get(notification.channel)

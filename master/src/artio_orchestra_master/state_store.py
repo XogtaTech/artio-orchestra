@@ -6,6 +6,7 @@ from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tupl
 from uuid import uuid4
 
 from artio_orchestra_core import Outcome, OutcomeStatus
+from artio_orchestra_identity.own_link import egress_proxy_attribute
 from artio_orchestra_master.scheduler import SchedulerState
 from artio_orchestra_master.postgres import PostgresConnection, PostgresRow
 from artio_orchestra_master.postgres_migrations import migrate_postgres_component
@@ -46,6 +47,20 @@ class RunRecord:
     attempts: List[RunAttemptRecord] = field(default_factory=list)
     # The run's evidence: artio_orchestra_master.run_evidence.summary.
     evidence: Optional[Dict[str, Any]] = None
+    # The egress proxy (redacted host:port) the Agent ran it with; None when direct.
+    proxy: Optional[str] = None
+
+
+def _egress_proxy(outcome: Outcome) -> Optional[str]:
+    """The egress proxy (redacted host:port) an outcome's Agent recorded."""
+    payload = outcome.envelope.extra_attributes
+    if not payload:
+        return None
+    try:
+        document = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return egress_proxy_attribute(document) if isinstance(document, dict) else None
 
 
 class PostgresSchedulerStateStore:
@@ -323,8 +338,8 @@ class PostgresSchedulerStateStore:
                 started_at, ended_at, duration_ms, exit_code, error,
                 metrics_json, outputs_json, artifact_refs_json,
                 produced_datasets_json, downstream_signals_json, updated_at,
-                evidence_json
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                evidence_json, egress_proxy
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT(project_id, run_id) DO UPDATE SET
                 job_id = excluded.job_id,
                 correlation_id = excluded.correlation_id,
@@ -340,7 +355,10 @@ class PostgresSchedulerStateStore:
                 produced_datasets_json = excluded.produced_datasets_json,
                 downstream_signals_json = excluded.downstream_signals_json,
                 updated_at = excluded.updated_at,
-                evidence_json = COALESCE(excluded.evidence_json, scheduler_runs.evidence_json)
+                evidence_json = COALESCE(excluded.evidence_json, scheduler_runs.evidence_json),
+                -- Progress outcomes carry no record of the proxy; a final one does.
+                egress_proxy = CASE WHEN excluded.status = 'RUNNING'
+                    THEN scheduler_runs.egress_proxy ELSE excluded.egress_proxy END
             WHERE excluded.updated_at >= scheduler_runs.updated_at
             """,
             (
@@ -363,6 +381,7 @@ class PostgresSchedulerStateStore:
                 json.dumps(outcome.downstream_signals),
                 normalized,
                 json.dumps(dict(evidence), sort_keys=True) if evidence is not None else None,
+                _egress_proxy(outcome),
             ),
         )
         if outcome.envelope.message_type.value == "OUTCOME_FINAL":
@@ -446,6 +465,7 @@ class PostgresSchedulerStateStore:
             updated_at=datetime.fromisoformat(row["updated_at"]),
             attempts=self._attempts_for(row["project_id"], row["run_id"]),
             evidence=json.loads(row["evidence_json"]) if row["evidence_json"] else None,
+            proxy=row["egress_proxy"],
         )
 
     def _attempts_for(self, project_id: str, schedule_instance_id: str) -> List[RunAttemptRecord]:

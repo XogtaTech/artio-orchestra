@@ -334,6 +334,8 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
         # bundle, the run state artio-run reported, the bundle's delivery and
         # DQ sections (artio_orchestra_master.run_evidence).
         "ALTER TABLE scheduler_runs ADD COLUMN IF NOT EXISTS evidence_json TEXT",
+        # The egress proxy (redacted host:port) the Agent reported for the run.
+        "ALTER TABLE scheduler_runs ADD COLUMN IF NOT EXISTS egress_proxy TEXT",
         "CREATE INDEX IF NOT EXISTS idx_scheduler_runs_project_updated ON scheduler_runs (project_id, updated_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_scheduler_runs_job_updated ON scheduler_runs (project_id, job_id, updated_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_scheduler_runs_ended_at ON scheduler_runs (ended_at) WHERE ended_at IS NOT NULL",
@@ -464,6 +466,9 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
         )
         """,
         "CREATE INDEX IF NOT EXISTS idx_notification_outbox_sent_created_at ON notification_outbox (created_at) WHERE status = 'SENT'",
+        # The last attempt went through the customer's egress proxy (redacted host:port).
+        "ALTER TABLE notification_outbox ADD COLUMN IF NOT EXISTS via_proxy BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE notification_outbox ADD COLUMN IF NOT EXISTS proxy TEXT",
     ),
     "child_heartbeats": (
         """
@@ -659,12 +664,13 @@ COMPONENT_VERSIONS["registry"] = 2
 # A component's statements are applied only when its recorded version is
 # behind; every statement is idempotent, so a bump re-applies the list and
 # a database created before a table or column existed gains it.
-COMPONENT_VERSIONS["scheduler-state"] = 5   # scheduler_inflight; scheduler_job_outcomes.outputs_json; scheduler_event_consumptions; scheduler_runs.evidence_json
+COMPONENT_VERSIONS["scheduler-state"] = 6   # scheduler_inflight; scheduler_job_outcomes.outputs_json; scheduler_event_consumptions; scheduler_runs.evidence_json; scheduler_runs.egress_proxy
 COMPONENT_VERSIONS["scheduler-leader"] = 2  # scheduler_replicas
 COMPONENT_VERSIONS["run-requests"] = 3      # run_requests.parameters; run_requests.claimed_at
 COMPONENT_VERSIONS["dispatch-ledger"] = 2   # scheduler_skipped_slots
 COMPONENT_VERSIONS["governance-evidence"] = 2  # archive_xid, archive_seq and their indexes
 COMPONENT_VERSIONS["evidence-archive"] = 2     # evidence_archive_segments replaces evidence_archives
+COMPONENT_VERSIONS["notifications"] = 2         # notification_outbox.via_proxy, notification_outbox.proxy
 
 
 def migrate_postgres(

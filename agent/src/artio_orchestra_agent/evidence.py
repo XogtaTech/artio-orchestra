@@ -32,7 +32,12 @@ from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
 from artio_orchestra_core import Ed25519BundleSigner
-from artio_orchestra_identity.own_link import open_own_link, require_own_link_url
+from artio_orchestra_identity.own_link import (
+    egress_proxy_warning,
+    open_own_link,
+    proxy_for_url,
+    require_own_link_url,
+)
 
 from artio_orchestra_agent.governance import validate_bundle
 
@@ -145,6 +150,10 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         if options.command == "submit":
             # Checked before the bundle is signed or the token read.
             require_own_link_url(options.master, "--master")
+            proxy = proxy_for_url(options.master)
+            if proxy is not None:
+                print("evidence submit: " + egress_proxy_warning(proxy, "evidence submit to --master"),
+                      file=sys.stderr)
         signer = signer_from_environment(os.environ, options.signing_key, options.key_id)
         submission = signed_submission(options.bundle, signer)
         if options.command == "sign":

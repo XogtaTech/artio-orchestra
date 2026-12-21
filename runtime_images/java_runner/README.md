@@ -21,6 +21,24 @@ remains the standard JVM option mechanism and reaches the job's JVM unchanged. T
 are inherited unchanged by the job's JVM. The runner exits with the job's exit status,
 and passes a SIGTERM on to the job before it exits.
 
+Behind an egress proxy, `HTTPS_PROXY` (or `https_proxy`, an `http://` CONNECT
+proxy, credentials allowed) and `NO_PROXY` are mapped onto `https.proxyHost`,
+`https.proxyPort` and `http.nonProxyHosts` for the runner's JVM and passed to
+the job's JVM as `-D` options, unless those properties are already set (an
+explicit `-D` or `JAVA_TOOL_OPTIONS` wins, and a disagreement is warned
+about). Loopback, link-local/metadata (`169.254.*`, `metadata.google.internal`)
+and the Kubernetes API (`KUBERNETES_SERVICE_HOST`) are always direct. The
+runner prints one warning naming the proxy as `host:port`: the address the
+proxy connects to cannot be checked, while TLS is still verified against the
+destination. The proxy's credentials authenticate the runner's own download
+only; they are never printed or put on the job's command line. The JVM has no
+CIDR or port matching in `http.nonProxyHosts`: a `NO_PROXY` port is dropped
+(that host is direct on every port), an IPv4 network on an octet boundary
+becomes a wildcard (`10.0.0.0/8` is `10.*`), and other networks are named in
+the warning. An `https://` proxy URL (TLS to the proxy) is not something the
+JVM can use, so it is refused with the other malformed values (exit status 64,
+naming the variable).
+
 The image runs as UID/GID 10001 with a writable `/work` directory. Build with:
 
 ```bash
