@@ -226,6 +226,11 @@ python3 -m venv .venv
 sh ci/check.sh
 ```
 
+`ci/check.sh` needs network access: it installs ruff from PyPI, runs
+`npm ci` against the npm registry and adds the Apache Airflow chart
+repository for `helm dependency build`. For an air-gapped run, point pip
+and npm at internal mirrors and the chart repository at an internal copy.
+
 The governance bundle is parsed by
 `artio_orchestra_master.governance_bundle`, in this repository; there is no
 external parser package. The `aws`, `gcp` and `azure` extras add the SDKs the managed

@@ -5,9 +5,7 @@
 | Version | Status |
 |---|---|
 | `main` | Security fixes land here first |
-| Tagged releases | None yet; once there are, the latest minor is supported |
-
-Artio Orchestra is pre-1.0. Pin a commit and read the diff before moving.
+| Tagged releases | The latest release (see `CHANGELOG.md`) |
 
 ## Reporting a vulnerability
 
@@ -55,6 +53,11 @@ Out of scope, because they are documented trust decisions rather than defects
   `gke-wi:`, `azure-wi:` and `spiffe:` references are passed through.
 - A principal with write access to a project's Kafka work topic dispatching
   work to that project's Agent.
+- A Spark job's code reading the egress proxy credential the run hands it.
+  The credential reaches the driver and executors as `HTTPS_PROXY` from the
+  run's Secret, so the job can read it; it is the job's own credential, kept
+  out of Spark configuration, the submit pod's spec, logs and evidence
+  (`runtime_images/spark_runner/README.md`). Issue one proxy account per job.
 
 Also out of scope: vulnerabilities in Airflow, Kafka, PostgreSQL, FastAPI or
 other dependencies themselves. Report those upstream and we will take the

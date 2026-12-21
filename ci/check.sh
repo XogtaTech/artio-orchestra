@@ -15,6 +15,9 @@ if [ -x .venv/bin/python ]; then
 fi
 
 python ci/check_schema_compatibility.py
+# Every version string (pyproject, UI, charts, overlays, the Master API)
+# names CHANGELOG.md's latest release; a tagged HEAD must agree.
+python ci/check_versions.py
 python deploy/external_secrets/validate.py
 
 # Lint: correctness rules only (configured in pyproject [tool.ruff.lint]).

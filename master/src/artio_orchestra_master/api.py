@@ -1237,7 +1237,7 @@ def create_api(
         os.environ.get("ARTIO_ORCHESTRA_TRANSPORT", "kafka").strip().lower() == "postgres"
     ):
         metrics_bus_database = secretenv.load("ARTIO_ORCHESTRA_BUS_DATABASE", dsn=True)
-    application = FastAPI(title="Artio Orchestra Master API", version="0.1.0")
+    application = FastAPI(title="Artio Orchestra Master API", version="1.5.0")
     checks = readiness_checks or {
         "registry": lambda: registry.list_for_project("__artio_orchestra_health__"),
         "schedules": lambda: tuple(schedules.scheduled_jobs()),

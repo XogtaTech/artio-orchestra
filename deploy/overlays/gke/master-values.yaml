@@ -12,7 +12,7 @@ master:
     secretKey: dsn
   image:
     repository: REPLACE_GCP_REGION-docker.pkg.dev/REPLACE_GCP_PROJECT_ID/REPLACE_ARTIFACT_REPOSITORY/artio-orchestra-master
-    tag: "0.1.0"
+    tag: "1.5.0"
     pullPolicy: IfNotPresent
   notifications:
     secretName: artio-orchestra-notification-webhooks

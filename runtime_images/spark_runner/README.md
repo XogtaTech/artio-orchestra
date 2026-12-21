@@ -73,6 +73,17 @@ use an `https://` proxy and has no CIDR or port matching in
 others are named in a warning). A malformed or `https://` proxy value fails
 the run with exit status 64, naming the variable.
 
+The proxy credential is the job's own egress credential, and job code can
+read it: the driver and executor containers get `HTTPS_PROXY` from the run's
+Secret as environment, so anything the job runs (a UDF, a library, a
+`spark.sql` call to an external function) can read the variable and use the
+proxy as the job does. What keeps it out of reach of other things is where
+it is not: it is never in Spark configuration, on the `spark-submit` command
+line, in the submit pod's spec, in a log or in run evidence (which records
+the proxy as `host:port`). Give each job the narrowest proxy account the
+site's proxy can issue (scoped to the destinations that job needs) rather
+than a shared one, since every job that holds it can use it.
+
 A submit pod that cannot start (`ErrImagePull`, `ImagePullBackOff`,
 `InvalidImageName`, `CreateContainerConfigError`) fails the run at once.
 

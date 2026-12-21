@@ -2,7 +2,7 @@ apiVersion: v2
 name: artio-orchestra-master
 description: Artio Orchestra on-premises control plane and Master Airflow
 type: application
-version: 0.1.0
+version: 1.5.0
 appVersion: "1.5.0"
 dependencies:
   - name: airflow
