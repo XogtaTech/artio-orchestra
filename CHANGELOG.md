@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Security: notification routes and the evidence CLI follow the own-link rule
+
+- Notification routes (`ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS`: generic
+  webhook, Slack, PagerDuty, email provider) carry Artio-held credentials, so
+  their URLs must be `https://`, certificate and hostname verified. Plain
+  `http` is allowed only to a literal loopback address (`127.0.0.1`, `[::1]`;
+  not `localhost`) with `ARTIO_ALLOW_LOOPBACK_HTTP=1`. Credentials in the URL
+  (`user:password@`) and link-local or cloud metadata addresses
+  (169.254.0.0/16, fe80::/10, fd00:ec2::254) are refused. Delivery checks the
+  routes at startup, naming the channel, and again on every send; it refuses
+  redirects, ignores environment proxies, and checks the address it actually
+  connects to after DNS resolution, so a name that resolves to a metadata
+  address is refused at connect time. Before, any `http` URL was accepted, so
+  a PagerDuty routing key could travel in clear.
+- `python -m artio_orchestra_agent.evidence submit --master` follows the same
+  rule before the key or the token is read, and refuses redirects, so the
+  bearer token is never sent in clear or replayed to another host.
+- `ARTIO_ORCHESTRA_OIDC_JWKS_MAX_STALE_SECONDS` must be a finite number of
+  seconds greater than 0 and at most 604800 (7 days); the Master refuses to
+  start otherwise, naming the variable. `inf` used to be accepted, which
+  trusted a revoked key for as long as the identity provider was down.
+
 ### Security: OIDC keys are fetched over https, checked, and not trusted forever
 
 - `ARTIO_ORCHESTRA_OIDC_JWKS_URL` and `ARTIO_ORCHESTRA_OIDC_ISSUER` must be

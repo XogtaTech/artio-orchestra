@@ -106,6 +106,11 @@ through the Master's API:
      --token-file /path/to/token
    ```
 
+   `--master` carries the bearer token, so it must be `https://` (certificate
+   and hostname verified, no `user:password@`); plain `http` only to
+   `127.0.0.1` or `[::1]` with `ARTIO_ALLOW_LOOPBACK_HTTP=1`, for development.
+   Redirects are refused, so the token goes nowhere but `--master`.
+
    `sign` instead of `submit` prints the `{bundle, attestation}` body for
    `POST /projects/{project_id}/runs/{run_id}/evidence`. The key and its id are
    read as the Agent reads them (`ARTIO_ORCHESTRA_GOVERNANCE_SIGNING_KEY`,

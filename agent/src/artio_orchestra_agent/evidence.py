@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
 from artio_orchestra_core import Ed25519BundleSigner
+from artio_orchestra_identity.own_link import open_own_link, require_own_link_url
 
 from artio_orchestra_agent.governance import validate_bundle
 
@@ -81,8 +82,14 @@ def submit(
     run_id: str,
     submission: dict,
     token: Optional[str] = None,
-    opener=urllib.request.urlopen,
+    opener=open_own_link,
 ) -> dict:
+    # The request carries the bearer token: the Master URL is an own link
+    # (https verified; http only to a literal loopback address with
+    # ARTIO_ALLOW_LOOPBACK_HTTP=1; no credentials in it; redirects refused).
+    require_own_link_url(master, "--master")
+    if urllib.parse.urlsplit(master).query or urllib.parse.urlsplit(master).fragment:
+        raise ValueError("--master is the Master's API base URL: no query or fragment")
     url = "{}/projects/{}/runs/{}/evidence".format(
         master.rstrip("/"),
         urllib.parse.quote(project_id, safe=""),
@@ -122,7 +129,10 @@ def _parser() -> argparse.ArgumentParser:
         if name == "sign":
             command.add_argument("--out", type=Path, help="write the submission here, not stdout")
         else:
-            command.add_argument("--master", required=True, help="the Master's API base URL")
+            command.add_argument(
+                "--master", required=True,
+                help="the Master's API base URL (https; http only to 127.0.0.1/[::1] "
+                     "with ARTIO_ALLOW_LOOPBACK_HTTP=1)")
             command.add_argument("--project", required=True, help="the run's project")
             command.add_argument("--run", required=True, help="the Orchestra run id")
             command.add_argument("--token-file", type=Path, help="a bearer token for the Master's API")
@@ -132,6 +142,9 @@ def _parser() -> argparse.ArgumentParser:
 def main(arguments: Optional[Sequence[str]] = None) -> int:
     options = _parser().parse_args(arguments)
     try:
+        if options.command == "submit":
+            # Checked before the bundle is signed or the token read.
+            require_own_link_url(options.master, "--master")
         signer = signer_from_environment(os.environ, options.signing_key, options.key_id)
         submission = signed_submission(options.bundle, signer)
         if options.command == "sign":

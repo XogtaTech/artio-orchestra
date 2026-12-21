@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import math
 import time
 import logging
 import os
@@ -315,6 +316,10 @@ class JwksJwtAuthenticator:
     DEFAULT_MIN_REFRESH_SECONDS = 60
     DEFAULT_MAX_DOCUMENT_BYTES = 1024 * 1024
     DEFAULT_MAX_STALE_SECONDS = 24 * 60 * 60
+    # The longest a key set may outlive failed refreshes: keys the identity
+    # provider has revoked are trusted at most this long.
+    MAXIMUM_MAX_STALE_SECONDS = 7 * 24 * 60 * 60
+    MAX_STALE_VARIABLE = "ARTIO_ORCHESTRA_OIDC_JWKS_MAX_STALE_SECONDS"
     MINIMUM_RSA_BITS = 2048
     FETCH_TIMEOUT_SECONDS = 5
 
@@ -340,6 +345,7 @@ class JwksJwtAuthenticator:
             raise ValueError("JWKS minimum refresh interval must be positive")
         if max_document_bytes <= 0:
             raise ValueError("JWKS maximum document size must be positive")
+        max_stale_seconds = self.max_stale_seconds(max_stale_seconds)
         if max_stale_seconds < cache_seconds:
             raise ValueError(
                 "JWKS maximum stale age must be at least the cache lifetime ({} s)".format(cache_seconds)
@@ -359,6 +365,23 @@ class JwksJwtAuthenticator:
         # Start of the last fetch, successful or not; None before the first.
         self._last_attempt: Optional[float] = None
         self._refresh_lock = threading.Lock()
+
+    @classmethod
+    def max_stale_seconds(cls, value: Any) -> float:
+        """The maximum stale age, as a number of seconds: finite, positive and
+        at most seven days. ``inf`` or ``nan`` would trust a key set (and so a
+        revoked key) forever; refused, naming the variable."""
+        try:
+            seconds = float(value)
+        except (TypeError, ValueError) as error:
+            raise ValueError("{} must be a number of seconds".format(cls.MAX_STALE_VARIABLE)) from error
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError("{} must be a finite number of seconds greater than 0".format(
+                cls.MAX_STALE_VARIABLE))
+        if seconds > cls.MAXIMUM_MAX_STALE_SECONDS:
+            raise ValueError("{} must be at most {} (7 days)".format(
+                cls.MAX_STALE_VARIABLE, cls.MAXIMUM_MAX_STALE_SECONDS))
+        return seconds
 
     def authenticate(self, authorization: str) -> Principal:
         scheme, _, token = authorization.partition(" ")

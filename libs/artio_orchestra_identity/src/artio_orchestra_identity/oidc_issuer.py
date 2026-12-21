@@ -63,11 +63,13 @@ def _int_bytes(value: int) -> bytes:
     return value.to_bytes((value.bit_length() + 7) // 8 or 1, "big")
 
 
-def is_loopback_host(host: Optional[str]) -> bool:
+def is_loopback_host(host: Optional[str], literal: bool = False) -> bool:
+    """A loopback address. ``literal`` accepts only an IP literal (127.0.0.0/8,
+    ::1), not the name ``localhost``, whose resolution is the host's to change."""
     if not host:
         return False
     if host == "localhost":
-        return True
+        return not literal
     try:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
@@ -79,14 +81,20 @@ def loopback_http_allowed(environment: Optional[Mapping[str, str]] = None) -> bo
     return values.get(LOOPBACK_HTTP_VARIABLE, "").strip() == "1"
 
 
-def require_https_url(url: str, name: str, environment: Optional[Mapping[str, str]] = None) -> str:
+def require_https_url(
+    url: str,
+    name: str,
+    environment: Optional[Mapping[str, str]] = None,
+    literal_loopback: bool = False,
+) -> str:
     """https with a host. Plain http only to a loopback address, and only when
     ARTIO_ALLOW_LOOPBACK_HTTP=1 says this is a development setup (logged
-    loudly). Anything else is refused."""
+    loudly). Anything else is refused. ``literal_loopback`` narrows the http
+    exception to an IP literal (127.0.0.1, [::1]): ``localhost`` is refused."""
     parts = urlsplit(url)
     if parts.scheme == "https" and parts.hostname:
         return url
-    if parts.scheme == "http" and is_loopback_host(parts.hostname):
+    if parts.scheme == "http" and is_loopback_host(parts.hostname, literal=literal_loopback):
         if loopback_http_allowed(environment):
             LOGGER.warning(
                 "%s is plain http to a loopback address, allowed only because %s=1: "
@@ -96,6 +104,12 @@ def require_https_url(url: str, name: str, environment: Optional[Mapping[str, st
         raise ValueError(
             "{} is plain http: https is required (http to a loopback address only "
             "with {}=1, for development)".format(name, LOOPBACK_HTTP_VARIABLE)
+        )
+    if parts.scheme == "http":
+        raise ValueError(
+            "{} must be an https:// URL (plain http only to a {}loopback address, with "
+            "{}=1, for development)".format(
+                name, "literal " if literal_loopback else "", LOOPBACK_HTTP_VARIABLE)
         )
     raise ValueError("{} must be an https:// URL".format(name))
 

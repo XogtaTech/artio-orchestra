@@ -36,7 +36,8 @@ Details that follow from the code (`master/src/artio_orchestra_master/auth.py`,
   so a slow identity provider never blocks other requests. A failed refresh
   keeps the last good key set and is retried after the interval, but only
   until that set is `ARTIO_ORCHESTRA_OIDC_JWKS_MAX_STALE_SECONDS` old
-  (default 86400, a day; never less than the cache lifetime): past that
+  (default 86400, a day; never less than the cache lifetime, at most 604800,
+  seven days; `inf`, `nan`, 0 or a negative value is refused at startup): past that
   every token is refused (`OIDC signing keys are unavailable`) until a
   refresh succeeds, so a key the identity provider has revoked is not trusted
   for as long as its endpoint is down. A JWKS document larger than 1 MiB is

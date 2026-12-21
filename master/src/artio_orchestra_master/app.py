@@ -248,8 +248,8 @@ class NotificationDeliverySettings:
         ):
             raise ValueError("ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS must be a non-empty channel object")
         try:
-            for configured in endpoints.values():
-                WebhookNotificationTransport._route(configured)
+            for channel, configured in endpoints.items():
+                WebhookNotificationTransport._route(configured, channel)
         except ValueError as error:
             raise ValueError("ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS: {}".format(error)) from error
         storage = MasterStorageConfiguration.from_environment(values)
