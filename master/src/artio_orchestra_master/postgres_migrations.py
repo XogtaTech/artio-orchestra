@@ -464,6 +464,9 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
         )
         """,
         "CREATE INDEX IF NOT EXISTS idx_notification_outbox_sent_created_at ON notification_outbox (created_at) WHERE status = 'SENT'",
+        # The last attempt went through the customer's egress proxy (redacted host:port).
+        "ALTER TABLE notification_outbox ADD COLUMN IF NOT EXISTS via_proxy BOOLEAN NOT NULL DEFAULT FALSE",
+        "ALTER TABLE notification_outbox ADD COLUMN IF NOT EXISTS proxy TEXT",
     ),
     "child_heartbeats": (
         """
@@ -665,6 +668,7 @@ COMPONENT_VERSIONS["run-requests"] = 3      # run_requests.parameters; run_reque
 COMPONENT_VERSIONS["dispatch-ledger"] = 2   # scheduler_skipped_slots
 COMPONENT_VERSIONS["governance-evidence"] = 2  # archive_xid, archive_seq and their indexes
 COMPONENT_VERSIONS["evidence-archive"] = 2     # evidence_archive_segments replaces evidence_archives
+COMPONENT_VERSIONS["notifications"] = 2         # notification_outbox.via_proxy, notification_outbox.proxy
 
 
 def migrate_postgres(

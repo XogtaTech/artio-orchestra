@@ -258,6 +258,8 @@ class NotificationView(BaseModel):
     available_at: Optional[datetime] = None
     claimed_at: Optional[datetime] = None
     last_error: Optional[str] = None
+    via_proxy: bool = False
+    proxy: Optional[str] = None
 
 
 class IdentityGrantInput(BaseModel):

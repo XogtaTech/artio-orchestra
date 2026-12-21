@@ -298,7 +298,7 @@ function AirflowPage({ jobs, schedules, environments, childHealth }: { jobs: Job
 function NotificationsPage({ notifications }: { notifications: Notification[] }) {
   return <Panel title="Notification outbox" subtitle="Durable messages awaiting or recording transport delivery">
     {notifications.length ? <div className="table-scroll"><table><thead><tr><th>Subject</th><th>Channel</th><th>Message</th><th>Attempts</th><th>Created</th><th>Status</th></tr></thead><tbody>
-      {notifications.map((notification) => <tr key={notification.notification_id}><td><strong>{notification.subject}</strong><small>{notification.notification_id}</small></td><td>{notification.channel}</td><td>{notification.message}{notification.last_error && <small>{notification.last_error}</small>}</td><td>{notification.attempt_count}</td><td>{new Date(notification.created_at).toLocaleString()}</td><td><span className={`status-text ${notification.status === "SENT" ? "success" : "muted"}`}>{pretty(notification.status)}</span></td></tr>)}
+      {notifications.map((notification) => <tr key={notification.notification_id}><td><strong>{notification.subject}</strong><small>{notification.notification_id}</small></td><td>{notification.channel}</td><td>{notification.message}{notification.last_error && <small>{notification.last_error}</small>}{notification.via_proxy && <small>via egress proxy {notification.proxy}</small>}</td><td>{notification.attempt_count}</td><td>{new Date(notification.created_at).toLocaleString()}</td><td><span className={`status-text ${notification.status === "SENT" ? "success" : "muted"}`}>{pretty(notification.status)}</span></td></tr>)}
     </tbody></table></div> : <Empty message="No post-run notifications have been queued." />}
   </Panel>;
 }

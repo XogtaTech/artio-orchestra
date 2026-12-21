@@ -17,6 +17,7 @@ from artio_orchestra_identity import (
     exchange_provider_from_environment,
     workload_identity_broker,
 )
+from artio_orchestra_identity.own_link import egress_proxy
 from artio_orchestra_kafka import (
     ConsumerRetryCoordinator,
     ConsumerRetrySettings,
@@ -252,6 +253,9 @@ class NotificationDeliverySettings:
                 WebhookNotificationTransport._route(configured, channel)
         except ValueError as error:
             raise ValueError("ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS: {}".format(error)) from error
+        # The customer's egress proxy is honoured; a malformed one is refused
+        # here, naming the variable.
+        egress_proxy(values)
         storage = MasterStorageConfiguration.from_environment(values)
         settings = cls(
             postgres_dsn=storage.postgres_dsn,

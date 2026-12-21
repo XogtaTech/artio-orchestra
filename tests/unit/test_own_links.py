@@ -169,8 +169,9 @@ def test_a_name_resolving_to_a_metadata_address_is_refused_at_connect(address, m
     assert resolved == ["hooks.example.test"]
 
 
-def test_environment_proxies_are_not_used(monkeypatch) -> None:
-    # A proxy would make the dialled address the proxy's, not the route's.
+def test_http_proxy_is_not_used_for_loopback_http(monkeypatch) -> None:
+    # Own links honour only HTTPS_PROXY (tests/unit/test_own_link_proxy.py);
+    # plain http to loopback is always direct.
     monkeypatch.setenv("ARTIO_ALLOW_LOOPBACK_HTTP", "1")
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")

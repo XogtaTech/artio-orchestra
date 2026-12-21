@@ -109,7 +109,11 @@ through the Master's API:
    `--master` carries the bearer token, so it must be `https://` (certificate
    and hostname verified, no `user:password@`); plain `http` only to
    `127.0.0.1` or `[::1]` with `ARTIO_ALLOW_LOOPBACK_HTTP=1`, for development.
-   Redirects are refused, so the token goes nowhere but `--master`.
+   Redirects are refused, so the token goes nowhere but `--master`. Behind an
+   egress proxy, `HTTPS_PROXY` (with `NO_PROXY`) is honoured: the request
+   goes through a CONNECT tunnel with TLS verified against `--master`, and
+   the CLI prints a warning naming the proxy (`host:port`, never its
+   credentials), since the address the proxy connects to cannot be checked.
 
    `sign` instead of `submit` prints the `{bundle, attestation}` body for
    `POST /projects/{project_id}/runs/{run_id}/evidence`. The key and its id are

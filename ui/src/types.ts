@@ -237,6 +237,8 @@ export type Notification = {
   available_at: string | null;
   claimed_at: string | null;
   last_error: string | null;
+  via_proxy?: boolean;
+  proxy?: string | null;
 };
 
 export type ChildAirflowHealth = {

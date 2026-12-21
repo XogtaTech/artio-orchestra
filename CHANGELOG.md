@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Notification delivery and the evidence CLI honour the site's egress proxy
+
+- Own links (notification routes, `evidence submit --master`) now go through
+  the proxy in `HTTPS_PROXY`/`https_proxy` (`http://` or `https://`;
+  credentials in the proxy URL allowed, never logged or recorded), except for
+  destinations named in `NO_PROXY`/`no_proxy`. `HTTP_PROXY` is not used. The
+  link is a CONNECT tunnel; TLS stays end to end, certificate and hostname
+  verified against the destination, never the proxy. Before, environment
+  proxies were ignored, so a site that reaches Slack or PagerDuty only through
+  a proxy could not deliver notifications.
+- Every other own-link rule still holds through a proxy: https only, no
+  credentials in the destination URL, redirects refused, and the destination
+  name is still resolved locally and refused if any address is link-local or
+  metadata. The check of the address actually connected to applies to direct
+  connections only; through a proxy that address is the proxy's choice, so the
+  delivery role logs a loud warning at startup naming the proxy (`host:port`),
+  and the evidence CLI prints one when it uses a proxy.
+- Each notification records whether its last delivery attempt went via the
+  proxy: `via_proxy` and `proxy` (`host:port`) on the notification record and
+  in `GET /projects/{project_id}/notifications` (the console shows it). The
+  `notifications` schema component moves to version 2 (two added columns).
+- A malformed proxy value (no `http://`/`https://` scheme, no host, a bad
+  port, a path, query or fragment) stops startup with an error naming the
+  variable, never the value.
+
 ### Security: notification routes and the evidence CLI follow the own-link rule
 
 - Notification routes (`ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS`: generic
@@ -12,9 +37,9 @@
   (`user:password@`) and link-local or cloud metadata addresses
   (169.254.0.0/16, fe80::/10, fd00:ec2::254) are refused. Delivery checks the
   routes at startup, naming the channel, and again on every send; it refuses
-  redirects, ignores environment proxies, and checks the address it actually
+  redirects and, on a direct connection, checks the address it actually
   connects to after DNS resolution, so a name that resolves to a metadata
-  address is refused at connect time. Before, any `http` URL was accepted, so
+  address is refused at connect time (an egress proxy: see above). Before, any `http` URL was accepted, so
   a PagerDuty routing key could travel in clear.
 - `python -m artio_orchestra_agent.evidence submit --master` follows the same
   rule before the key or the token is read, and refuses redirects, so the
