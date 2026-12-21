@@ -50,6 +50,11 @@
 
 ### Fixed
 
+- The UI's test-only `jsdom` is 31.3 (was 25.0), which takes `parse5` to
+  8.1.1, past GHSA-wp8c-jm64-5g84 (a denial of service in parse5 7.x that
+  osv-scanner now reports). Nothing shipped uses either; the operations
+  tests match button names without depending on the space jsdom 25 put
+  between inline elements.
 - Version strings name the release. `pyproject.toml`, the UI's
   `package.json`/`package-lock.json`, all four Helm charts' `version`, the
   overlays' Master and Agent image tags and the Master API's OpenAPI version

@@ -76,7 +76,9 @@ public class ProxyConformanceDriver {
             }
         }
         // Java's WebSocket client asks for the https (or http) proxy.
-        String u = url.replaceFirst("^wss://", "https://").replaceFirst("^ws://", "http://");
+        String scheme = url.substring(0, url.indexOf(':'));
+        String u = scheme.equals("wss") ? "https" + url.substring(3)
+                : scheme.equals("ws") ? "http" + url.substring(2) : url;
         Proxy proxy = ProxySelector.getDefault().select(new URI(u)).get(0);
         if (proxy.type() == Proxy.Type.DIRECT) {
             return "direct";

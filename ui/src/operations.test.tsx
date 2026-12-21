@@ -285,19 +285,19 @@ describe("system theme only", () => {
 describe("attention and filters", () => {
   it("uses real counts and navigates to failed runs, pending requests and child reports", async () => {
     await ready();
-    expect(screen.getByRole("button", { name: /Failed runs 1/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Failed runs\s*1/ })).toBeInTheDocument();
     expect(screen.getByText(/Counts are not an SLA/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Failed runs 1/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Failed runs\s*1/ }));
     expect(screen.getByLabelText("Filter by status")).toHaveValue("FAILED");
     expect(screen.getByText("failed-1")).toBeInTheDocument();
     expect(screen.queryByText("success-1")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Overview" }));
-    fireEvent.click(screen.getByRole("button", { name: /Pending requests 1/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Pending requests\s*1/ }));
     expect(screen.getByText("pending-1")).toBeInTheDocument();
     expect(screen.queryByText("sent-1")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Filter by status")).toHaveValue("PENDING");
     fireEvent.click(screen.getByRole("button", { name: "Overview" }));
-    fireEvent.click(screen.getByRole("button", { name: /Unreported children 1/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Unreported children\s*1/ }));
     expect(screen.getByRole("heading", { name: "Child Airflow topology" })).toBeInTheDocument();
   });
 
@@ -305,8 +305,8 @@ describe("attention and filters", () => {
     const data = fixture(); data.runs = []; data.runRequests = []; data.childHealth.unreported = 0;
     vi.mocked(api.loadDashboard).mockResolvedValue(data);
     await ready();
-    expect(screen.getByRole("button", { name: /Failed runs 0/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Pending requests 0/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Failed runs\s*0/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Pending requests\s*0/ })).toBeInTheDocument();
     expect(screen.queryByText("Registry available")).not.toBeInTheDocument();
   });
 
