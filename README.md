@@ -161,6 +161,14 @@ the Agent's.
 | `ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS` | notification delivery (Slack URLs and PagerDuty routing keys) |
 | `ARTIO_ORCHESTRA_LIVECHECK_VAULT_TOKEN` | `ci/livecheck_credentials.py` |
 
+Notification routes carry those credentials, so each route URL must be
+`https://` (certificate and hostname verified, no `user:password@`, never a
+link-local or cloud metadata address); plain `http` is accepted only to
+`127.0.0.1` or `[::1]` with `ARTIO_ALLOW_LOOPBACK_HTTP=1`, for development.
+Delivery checks the routes at startup and on every send, refuses redirects,
+connects directly (environment proxies are not used), and checks the address
+it connects to after DNS resolution.
+
 A PostgreSQL DSN with no password in it (the password in a `passfile=` or
 `PGPASSFILE` file, or certificate authentication) is configuration, not a secret,
 and may still be set in the plain variable.

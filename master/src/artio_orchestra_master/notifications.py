@@ -3,7 +3,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from threading import RLock
 from typing import Any, Callable, List, Mapping, Optional
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+from artio_orchestra_identity.own_link import open_own_link, require_own_link_url
 
 from artio_orchestra_master.postgres import PostgresConnection
 from artio_orchestra_master.postgres_migrations import migrate_postgres_component
@@ -277,11 +279,22 @@ _ROUTE_KEYS = {
 
 
 class WebhookNotificationTransport:
+    """Posts notifications to the configured routes.
+
+    A route carries an Artio-held credential (a Slack webhook path, a PagerDuty
+    routing key, a provider token), so its URL follows the own-link rule
+    (``require_own_link_url``): https verified, plain http only to a literal
+    loopback address with ARTIO_ALLOW_LOOPBACK_HTTP=1, no credentials in the
+    URL, never a link-local or metadata address. The rule is checked when the
+    routes are loaded and again on every send; the default opener also checks
+    the address it connects to after DNS resolution and refuses redirects.
+    """
+
     def __init__(
         self,
         endpoints: Mapping[str, Any],
         timeout_seconds: float = 10.0,
-        opener: Callable[..., Any] = urlopen,
+        opener: Callable[..., Any] = open_own_link,
     ) -> None:
         self._endpoints = dict(endpoints)
         self._timeout_seconds = timeout_seconds
@@ -291,7 +304,7 @@ class WebhookNotificationTransport:
         configured = self._endpoints.get(notification.channel)
         if configured is None:
             raise ValueError("unknown notification channel: {}".format(notification.channel))
-        route = self._route(configured)
+        route = self._route(configured, notification.channel)
         payload = json.dumps(self._payload(route, notification)).encode("utf-8")
         request = Request(
             route["url"],
@@ -303,9 +316,9 @@ class WebhookNotificationTransport:
         response.close()
 
     @staticmethod
-    def _route(configured: Any) -> Mapping[str, str]:
+    def _route(configured: Any, channel: str = "") -> Mapping[str, str]:
         if isinstance(configured, str) and configured.strip():
-            return {"type": "webhook", "url": configured}
+            configured = {"type": "webhook", "url": configured}
         if not isinstance(configured, dict):
             raise ValueError("notification route must be a URL or object")
         route = {
@@ -323,6 +336,10 @@ class WebhookNotificationTransport:
                 route_type, ", ".join(sorted(unknown))))
         if not route.get("url", "").strip():
             raise ValueError("notification route URL is required")
+        require_own_link_url(
+            route["url"],
+            "notification route URL for channel {}".format(channel) if channel else "notification route URL",
+        )
         if route_type == "pagerduty" and not route.get("routing_key", "").strip():
             raise ValueError("PagerDuty route requires routing_key")
         if route_type == "email" and not route.get("to", "").strip():

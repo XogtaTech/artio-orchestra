@@ -1216,8 +1216,8 @@ def create_api(
             min_refresh_seconds=float(os.environ.get(
                 "ARTIO_ORCHESTRA_OIDC_JWKS_MIN_REFRESH_SECONDS",
                 str(JwksJwtAuthenticator.DEFAULT_MIN_REFRESH_SECONDS))),
-            max_stale_seconds=float(os.environ.get(
-                "ARTIO_ORCHESTRA_OIDC_JWKS_MAX_STALE_SECONDS",
+            max_stale_seconds=JwksJwtAuthenticator.max_stale_seconds(os.environ.get(
+                JwksJwtAuthenticator.MAX_STALE_VARIABLE,
                 str(JwksJwtAuthenticator.DEFAULT_MAX_STALE_SECONDS))),
         )
     if os.environ.get("ARTIO_ORCHESTRA_JSON_LOGGING", "true").lower() == "true":
