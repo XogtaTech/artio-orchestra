@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Security: a file-watch marker is read only from the watch directory, and its keys cannot collide
+
+Pentest 2026-12-21, finding E-8. A control file (`marker: json`) that is a
+symlink was followed, so `feed.ctl -> /etc/...` put an outside file's values
+into the job's environment; and two keys naming one parameter (a key given
+twice, or `run-mode` beside `run_mode`) kept one of the values silently. The
+Agent now opens a marker with `O_NOFOLLOW`, reads it only if it is a regular
+file of at most 1 MiB directly in the watch directory, and refuses duplicate
+and colliding keys. The marker is read when the run is released; a refused
+one does not release it, and the dispatch is reported SKIPPED with the reason.
+
 ### Security: always direct however the address is written (B-07)
 
 - The always-direct check read the destination only as the URL parser does,

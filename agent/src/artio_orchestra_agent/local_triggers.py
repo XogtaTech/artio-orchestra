@@ -1,3 +1,7 @@
+import json
+import logging
+import os
+import stat
 from dataclasses import dataclass
 from datetime import datetime
 from fnmatch import fnmatch
@@ -8,6 +12,12 @@ from typing import Dict, Optional, Tuple
 from artio_orchestra_core import CapacityClass, TriggerType
 
 from artio_orchestra_agent.generic_dag import ExecutionPlan
+
+LOGGER = logging.getLogger(__name__)
+
+#: The largest control file read for parameters. A marker is a handful of
+#: names and values; anything bigger is not one.
+MAX_MARKER_BYTES = 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -24,6 +34,16 @@ class WatchExpired(TimeoutError):
     Not a failure: nothing was attempted. The consumer reports it as SKIPPED
     with this message, so a feed that did not arrive is visible as exactly
     that, and the next dispatch watches again."""
+
+
+class MarkerRefused(WatchExpired):
+    """The control file that would release the run cannot be trusted for its
+    parameters: it is a symlink, it is not a regular file directly in the
+    watch directory, or two of its keys name the same parameter.
+
+    Reported like an expired watch (SKIPPED, with this message): the job does
+    not start with parameters read from somewhere else, or with one of two
+    conflicting values picked silently."""
 
 
 class LocalConditionEvaluator:
@@ -44,6 +64,8 @@ class LocalConditionEvaluator:
         self._baseline: Dict[Tuple[str, str], Tuple[Tuple[str, int, int], ...]] = {}
         # message_id -> the files that released it, as absolute paths
         self._released: Dict[str, Tuple[str, ...]] = {}
+        # message_id -> the parameters its control file gave, read at release
+        self._marker_parameters: Dict[str, Dict[str, str]] = {}
 
     def ready(self, plan: ExecutionPlan, at: datetime) -> bool:
         if plan.trigger_context.trigger_type is not TriggerType.FILE_WATCH:
@@ -88,8 +110,21 @@ class LocalConditionEvaluator:
             released = new
         else:
             released = signature
+        released_paths = tuple(str(watch_path / name) for name, _, _ in released)
+        if _is_marker_watch(details):
+            # Read now, before the run is released: a marker that cannot be
+            # trusted stops the release rather than the run starting without
+            # (or with the wrong) parameters.
+            try:
+                parameters = marker_parameters(released_paths[0], str(watch_path))
+            except ValueError as error:
+                self._watches.pop(plan.message_id, None)
+                raise MarkerRefused(
+                    "control file {} refused: {}".format(released_paths[0], error)
+                ) from None
+            self._marker_parameters[plan.message_id] = parameters
         self._baseline[key] = signature
-        self._released[plan.message_id] = tuple(str(watch_path / name) for name, _, _ in released)
+        self._released[plan.message_id] = released_paths
         return True
 
     def released_files(self, plan: ExecutionPlan) -> Tuple[str, ...]:
@@ -118,10 +153,13 @@ class LocalConditionEvaluator:
             "ARTIO_ORCHESTRA_WATCH_PATTERN": details.get("file_pattern", ""),
             "ARTIO_ORCHESTRA_WATCH_FILES": ",".join(released),
         }
-        if released and details.get("marker", "").lower() in ("json", "true", "1", "yes"):
+        if released and _is_marker_watch(details):
             marker = released[0]
             env["ARTIO_ORCHESTRA_MARKER_FILE"] = marker
-            env.update(marker_parameters(marker))
+            parameters = self._marker_parameters.get(plan.message_id)
+            if parameters is None:
+                parameters = marker_parameters(marker, details.get("watch_path", ""))
+            env.update(parameters)
         return env
 
     def consumed(self, plan: ExecutionPlan) -> Tuple[str, ...]:
@@ -144,6 +182,7 @@ class LocalConditionEvaluator:
         if not str(details.get("marker", "")).strip():
             return ()
         renamed = []
+        self._marker_parameters.pop(plan.message_id, None)
         for released in self._released.pop(plan.message_id, ()):
             path = Path(released)
             if not path.exists():
@@ -212,26 +251,77 @@ class LocalResourceManager:
             self._in_use[lease.pool] = remaining
 
 
-def marker_parameters(path: str) -> Dict[str, str]:
+def _is_marker_watch(details) -> bool:
+    return str(details.get("marker", "")).lower() in ("json", "true", "1", "yes")
+
+
+def _refuse_duplicate_keys(pairs):
+    seen = {}
+    for key, value in pairs:
+        if key in seen:
+            raise ValueError("key {!r} appears more than once".format(key))
+        seen[key] = value
+    return seen
+
+
+def marker_parameters(path: str, watch_directory: str = "") -> Dict[str, str]:
     """Run parameters from a JSON control file: its top-level scalars.
 
     Nested objects and lists are left out — a parameter is a name and a
     value. A file that is not JSON contributes nothing rather than failing
-    the release: the job still runs, with the marker's path."""
-    import json
+    the release: the job still runs, with the marker's path.
 
+    What is refused (ValueError, naming why): a marker that is a symlink, or
+    not a regular file, or not directly inside ``watch_directory`` (when
+    given) — the marker's values go into the job's environment, so they are
+    read only from the folder the job watches, never through a link to a
+    file somewhere else; and a marker in which two keys name the same
+    parameter, either the same key twice or two spellings that normalise to
+    one name (``run-mode`` and ``run_mode``), since keeping one of them
+    silently is choosing the run's input for it."""
+    if watch_directory:
+        parent = os.path.realpath(os.path.dirname(os.path.abspath(path)))
+        if parent != os.path.realpath(watch_directory):
+            raise ValueError("{} is outside the watch directory {}".format(path, watch_directory))
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        with open(path, "r", encoding="utf-8") as handle:
-            document = json.load(handle)
-    except (OSError, ValueError):
+        descriptor = os.open(path, flags)
+    except OSError as error:
+        if os.path.islink(path):
+            raise ValueError("{} is a symlink; a control file is read only as a regular file".format(path)) \
+                from None
+        if not os.path.exists(path):
+            return {}
+        raise ValueError("{} cannot be read: {}".format(path, error.strerror)) from None
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("{} is not a regular file".format(path))
+        if info.st_size > MAX_MARKER_BYTES:
+            raise ValueError("{} is larger than {} bytes".format(path, MAX_MARKER_BYTES))
+        with os.fdopen(descriptor, "rb") as handle:
+            descriptor = -1
+            raw = handle.read(MAX_MARKER_BYTES + 1)
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+    try:
+        document = json.loads(raw.decode("utf-8"), object_pairs_hook=_refuse_duplicate_keys)
+    except ValueError as error:
+        if "appears more than once" in str(error):
+            raise
         return {}
     if not isinstance(document, dict):
         return {}
     out: Dict[str, str] = {}
+    sources: Dict[str, str] = {}
     for key, value in document.items():
         if isinstance(value, bool):
             value = "true" if value else "false"
         if isinstance(value, (str, int, float)):
-            name = "".join(ch if ch.isalnum() else "_" for ch in str(key)).upper()
-            out["ARTIO_ORCHESTRA_PARAM_" + name] = str(value)
+            name = "ARTIO_ORCHESTRA_PARAM_" + "".join(ch if ch.isalnum() else "_" for ch in str(key)).upper()
+            if name in out:
+                raise ValueError("keys {!r} and {!r} both become {}".format(sources[name], key, name))
+            sources[name] = key
+            out[name] = str(value)
     return out
