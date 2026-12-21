@@ -222,10 +222,38 @@ public final class JavaRunner {
 
         /** The proxy a request to uri goes through, or null for direct. */
         ProxyUrl proxyFor(URI uri) {
-            if (uri == null || uri.getScheme() == null || uri.getHost() == null) {
+            if (uri == null || uri.getScheme() == null) {
                 return null;
             }
-            return proxyFor(uri.getScheme(), uri.getHost(), uri.getPort());
+            if (uri.getHost() != null) {
+                return proxyFor(uri.getScheme(), uri.getHost(), uri.getPort());
+            }
+            // A host java.net.URI does not take for a server name (1.2.3,
+            // 0251.0376.0251.0376: a label that starts with a digit last) has
+            // only a registry authority; the JDK's own selector and its
+            // connection take the host from it, and so does the rule.
+            String authority = uri.getRawAuthority();
+            if (authority == null) {
+                return null;
+            }
+            authority = authority.substring(authority.lastIndexOf('@') + 1);
+            String host = authority;
+            int port = -1;
+            int colon = authority.lastIndexOf(':');
+            int close = authority.lastIndexOf(']');
+            if (colon > close) {
+                host = authority.substring(0, colon);
+                String digits = authority.substring(colon + 1);
+                if (!digits.isEmpty() && DIGITS.matcher(digits).matches() && digits.length() <= 5) {
+                    port = Integer.parseInt(digits);
+                } else if (!digits.isEmpty()) {
+                    return null;
+                }
+            }
+            if (host.startsWith("[") && host.endsWith("]")) {
+                host = host.substring(1, host.length() - 1);
+            }
+            return proxyFor(uri.getScheme(), host, port);
         }
 
         ProxyUrl proxyFor(String scheme, String host, int port) {
@@ -268,8 +296,15 @@ public final class JavaRunner {
                 }
             }
             if (ip == null) {
+                // 2852039166, 0xa9fea9fe, 0251.0376.0251.0376, 169.254.43518:
+                // not an address to the URL parser, but one to a resolver that
+                // reads the host as inet_aton does.
+                ip = inetAton(h);
+            }
+            if (ip == null) {
                 return false;
             }
+            ip = nat64(ip);
             if (ip.length == 4) {
                 return (ip[0] & 0xff) == 127 || ((ip[0] & 0xff) == 169 && (ip[1] & 0xff) == 254);
             }
@@ -581,6 +616,55 @@ public final class JavaRunner {
 
     /** The address a literal names (4 bytes for IPv4 and IPv4-mapped IPv6,
      * 16 for IPv6; any zone dropped), or null for a name. Never resolves. */
+    private static final byte[] NAT64_PREFIX = ipBytes("64:ff9b::");
+    private static final Pattern ATON_PART = Pattern.compile("0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*");
+
+    /** The IPv4 address an address in the NAT64 prefix 64:ff9b::/96 embeds;
+     * any other address as it is. */
+    static byte[] nat64(byte[] ip) {
+        if (ip.length == 16 && inNetwork(ip, NAT64_PREFIX, 96)) {
+            return Arrays.copyOfRange(ip, 12, 16);
+        }
+        return ip;
+    }
+
+    /** host as inet_aton reads it: one to four parts, each decimal, 0x hex or
+     * 0-led octal, the last filling the remaining bytes; null for a name. */
+    static byte[] inetAton(String host) {
+        String[] parts = host.split("\\.", -1);
+        if (parts.length > 4) {
+            return null;
+        }
+        java.math.BigInteger[] values = new java.math.BigInteger[parts.length];
+        for (int i = 0; i < parts.length; i++) {
+            String p = parts[i];
+            if (!ATON_PART.matcher(p).matches()) {
+                return null;
+            }
+            if (p.length() > 2 && (p.charAt(1) == 'x' || p.charAt(1) == 'X')) {
+                values[i] = new java.math.BigInteger(p.substring(2), 16);
+            } else if (p.length() > 1 && p.charAt(0) == '0') {
+                values[i] = new java.math.BigInteger(p.substring(1), 8);
+            } else {
+                values[i] = new java.math.BigInteger(p);
+            }
+        }
+        java.math.BigInteger octet = java.math.BigInteger.valueOf(0xff);
+        long n = 0;
+        for (int i = 0; i < values.length - 1; i++) {
+            if (values[i].compareTo(octet) > 0) {
+                return null;
+            }
+            n |= values[i].longValue() << (8 * (3 - i));
+        }
+        java.math.BigInteger last = values[values.length - 1];
+        if (last.compareTo(java.math.BigInteger.ONE.shiftLeft(8 * (5 - values.length))) >= 0) {
+            return null;
+        }
+        n |= last.longValue();
+        return new byte[] {(byte) (n >> 24), (byte) (n >> 16), (byte) (n >> 8), (byte) n};
+    }
+
     static byte[] ipBytes(String text) {
         String s = text;
         int zone = s.indexOf('%');
@@ -663,10 +747,17 @@ public final class JavaRunner {
     /** http.nonProxyHosts patterns for what is always direct. The JVM matches
      * the URL's host text against * wildcards (leading or trailing), without
      * case, IPv6 in brackets, and does not drop a trailing dot: a name is
-     * listed with and without one, an IPv4 address also IPv4-mapped. */
+     * listed with and without one, an IPv4 address also IPv4-mapped. The
+     * metadata and loopback addresses are also listed as the JDK reads other
+     * spellings of them (one decimal number, two parts, NAT64, IPv6 in full);
+     * inet_aton's hex and octal forms, which the JDK does not read as
+     * addresses, cannot be named without matching ordinary names. */
     static final List<String> JVM_ALWAYS_DIRECT = List.of(
             "localhost", "localhost.", "*.localhost", "*.localhost.", "127.*", "[::ffff:127.*", "[::1]",
             "169.254.*", "[::ffff:169.254.*", "[fe8*", "[fe9*", "[fea*", "[feb*", "[fd00:ec2::254]", "[fd00:ec2::23]",
+            "[64:ff9b::127.*", "[64:ff9b::7f00:1]", "[64:ff9b::169.254.*", "[64:ff9b::a9fe:*", "[64:ff9b:0:0:0:0:a9fe:*",
+            "[fd00:ec2:0:0:0:0:0:254]", "[fd00:ec2:0:0:0:0:0:23]", "2130706433", "2852039166", "169.16689662",
+            "2852039170", "169.16689666", "2852039191", "169.16689687",
             "metadata.google.internal", "metadata.google.internal.", "kubernetes.default", "kubernetes.default.",
             "kubernetes.default.svc", "kubernetes.default.svc.", "kubernetes.default.svc.*");
 

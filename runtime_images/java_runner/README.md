@@ -47,7 +47,14 @@ which also matches a host name whose first label is `10`), and an address is
 listed in its IPv4-mapped form too. An entry the JVM cannot express (one with
 a port, an IPv6 network, an IPv4 network off an octet boundary) is left out,
 so the job's JVM proxies it rather than sending other ports or addresses
-direct, and the warning names it. A proxy scheme other than `http` (an
+direct, and the warning names it. The always-direct patterns also name the metadata and loopback
+addresses as the JDK itself reads other spellings of them (`2852039166`,
+`169.16689662`, `2130706433`, the NAT64 forms `[64:ff9b::a9fe:*` and
+`[64:ff9b::169.254.*`, the full IPv6 form of `fd00:ec2::254`). Patterns
+cannot name inet_aton's hex and octal spellings (`0xa9fea9fe`,
+`0251.0376.0251.0376`) without also matching ordinary names; the JDK does not
+read those as addresses, so the job's JVM proxies them where the rule would
+go direct. A proxy scheme other than `http` (an
 `https://` or `socks5://` proxy) is refused at startup with the other unusable
 values (exit status 64, naming the variable), even when no destination would
 use it.

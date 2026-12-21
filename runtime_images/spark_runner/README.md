@@ -77,7 +77,14 @@ reaches a proxy over `http://` only and `http.nonProxyHosts` has no CIDR or
 port matching: an IPv4 network on an octet boundary becomes a wildcard, and an
 entry it cannot express (a port, an IPv6 network, another IPv4 network) is
 left out, so the JVM proxies it rather than sending other ports or addresses
-direct, and named in a warning. A proxy variable that is not usable (malformed,
+direct, and named in a warning. The always-direct patterns also name the metadata and loopback
+addresses as the JDK itself reads other spellings of them (`2852039166`,
+`169.16689662`, `2130706433`, the NAT64 forms `[64:ff9b::a9fe:*` and
+`[64:ff9b::169.254.*`, the full IPv6 form of `fd00:ec2::254`). Patterns
+cannot name inet_aton's hex and octal spellings (`0xa9fea9fe`,
+`0251.0376.0251.0376`) without also matching ordinary names; the JDK does not
+read those as addresses, so the job's JVM proxies them where the rule would
+go direct. A proxy variable that is not usable (malformed,
 a scheme other than `http`, both spellings set and different, a malformed
 `NO_PROXY` entry) fails the run with exit status 64, naming the variable.
 

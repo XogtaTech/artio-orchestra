@@ -140,6 +140,35 @@ JVM_NARROWER = (
     "[IPv6]:port matches that port",
     "a leading-zero port is the same port",
     "always direct: KUBERNETES_SERVICE_HOST as IPv6",  # fd12::1 written as [fd12:0::1]
+    # An IPv6 address in a spelling the patterns do not list (the full form,
+    # the canonical form and the NAT64 forms of the metadata and loopback
+    # addresses are listed).
+    "always direct, however written: http://[FD00:0EC2::0254]/latest/meta-data/ "
+    "(fd00:ec2::254 with leading zeros and upper case)",
+    "always direct, however written: http://[fd00:ec2:0::23]/ (fd00:ec2::23 written another way)",
+    # inet_aton's hex and octal forms. The patterns match host text and have
+    # no "a host made of these digits"; a pattern such as 0* would also send
+    # every name that starts with 0 direct. The JDK does not read these forms
+    # as addresses (InetAddress refuses them), so only a proxy's resolver
+    # could; the decimal forms the JDK does read are listed exactly for the
+    # metadata and loopback addresses.
+    "always direct, however written: http://0251.0376.0251.0376/latest/meta-data/ (169.254.169.254 in octal parts)",
+    "always direct, however written: http://0251.254.0xa9.254/latest/meta-data/ (169.254.169.254 in mixed bases)",
+    "always direct, however written: http://0XA9FEA9FE/latest/meta-data/ "
+    "(169.254.169.254 as one hex number, upper case)",
+    "always direct, however written: http://0xa9.0xfe.0xa9.0xfe/latest/meta-data/ (169.254.169.254 in hex parts)",
+    "always direct, however written: http://0xa9fea9fe/latest/meta-data/ (169.254.169.254 as one hex number)",
+    "always direct, however written: https://0x7f.1:8200/ (127.0.0.1 in two hex and decimal parts)",
+)
+
+
+# The one case where the job's JVM goes direct and the rule proxies: the
+# pattern 169.254.* (which 169.254.0.0/16 needs) also matches the text
+# 169.254.65536, which is not an address (its last part overflows) and so, to
+# the rule, a name. A name whose last label is all digits is not one DNS can
+# hold, so the JVM's direct attempt reaches nothing and nothing is sent.
+JVM_WIDER = (
+    "not always direct: https://169.254.65536/ (a three-part form whose last part overflows (a name))",
 )
 
 
@@ -198,17 +227,37 @@ def _noncanonical_ipv6(url: str) -> bool:
         return False
 
 
+def _inexpressible_address(url: str) -> bool:
+    """An address http.nonProxyHosts cannot name: an IPv4 address in one of
+    inet_aton's other forms (2852039166, 0xa9fea9fe, 169.16689662; the
+    pattern matches host text only, and has no "digits only"), or one inside
+    the NAT64 prefix in a form the runners' patterns do not list."""
+    host = urlsplit(url).netloc.rpartition("@")[2]
+    if host.startswith("["):
+        try:
+            return ipaddress.IPv6Address(host[1:host.index("]")]) in ipaddress.ip_network("64:ff9b::/96")
+        except ValueError:
+            return False
+    host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    host = host.rstrip(".").lower()
+    egress = SPARK.egressproxy
+    return egress._ip(host) is None and egress._inet_aton(host) is not None
+
+
 def _check_jdk(case, jdk_decision, unmapped, narrowed):
     """The JDK's decision for a runner's options: the case's, or proxied
     where the case is direct for a reason the JVM cannot express."""
     want = _want(case)
     if jdk_decision == want:
         return
+    if case["name"] in JVM_WIDER and jdk_decision == "direct":
+        return
     assert want == "direct" and jdk_decision.startswith("proxy "), (
         "the JVM would decide {} where the rule decides {}".format(jdk_decision, want))
     # Narrower, never wider: an entry left out and named, or an IPv6 address
     # written other than as the JVM's text pattern names it.
-    assert unmapped or _noncanonical_ipv6(case["url"]), "the JVM proxies a destination the rule sends direct"
+    assert unmapped or _noncanonical_ipv6(case["url"]) or _inexpressible_address(case["url"]), (
+        "the JVM proxies a destination the rule sends direct")
     narrowed.append(case["name"])
 
 
@@ -285,4 +334,4 @@ def test_the_jobs_jvm_decides_as_the_rule_does_or_narrower(jvm_results) -> None:
     # Only what http.nonProxyHosts cannot express: an entry with a port, an
     # IPv6 network, an IPv6 address written differently from the pattern.
     assert narrowed_java == narrowed_spark
-    assert sorted(narrowed_java) == sorted(JVM_NARROWER), "\n".join(narrowed_java)
+    assert sorted(narrowed_java) == sorted(JVM_NARROWER), "\n".join(sorted(narrowed_java))
