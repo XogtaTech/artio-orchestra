@@ -430,7 +430,7 @@ def test_credential_variables_cannot_be_overridden_by_spark_configuration(tmp_pa
     runner = load_runner()
     environment = credential_environment(tmp_path)
     for key in ("spark.kubernetes.driverEnv.ARTIO_REVEAL_TOKEN_FILE", "spark.executorEnv.AWS_PROFILE"):
-        environment["ARTIO_ORCHESTRA_SPARK_CONF_JSON"] = json.dumps({key: "/tmp/elsewhere"})
+        environment["ARTIO_ORCHESTRA_SPARK_CONF_JSON"] = json.dumps({key: str(tmp_path / "elsewhere")})
         with pytest.raises(runner.ConfigurationError, match="override"):
             runner.build_command(environment, [])
 
