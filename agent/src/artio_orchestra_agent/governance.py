@@ -83,6 +83,7 @@ class GovernanceHandoffManager:
             plan,
             args=(*plan.args, context_argument, str(context_path), evidence_argument, str(evidence_path)),
             environment=MappingProxyType(environment),
+            private_paths=(*plan.private_paths, str(directory)),
         )
         evidence_uri = None
         if specification.get("evidence_uri") is not None:

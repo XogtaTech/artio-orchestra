@@ -413,6 +413,23 @@
             "type": "object"
           }
         },
+        "jobEnvAllowlist": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\*?$",
+            "not": {
+              "pattern": "^ARTIO"
+            }
+          }
+        },
+        "localIsolation": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "required"
+          ]
+        },
         "resources": {
           "type": "object",
           "properties": {

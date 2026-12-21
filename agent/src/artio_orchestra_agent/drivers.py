@@ -1,3 +1,4 @@
+import logging
 import subprocess
 import threading
 from base64 import b64encode
@@ -24,6 +25,10 @@ from artio_orchestra_core import ExecutionMode, RuntimeType
 
 from artio_orchestra_agent.generic_dag import ExecutionPlan
 from artio_orchestra_agent.governance import GovernanceHandoff, GovernanceHandoffManager
+from artio_orchestra_agent.isolation import Isolation, job_environment
+from artio_orchestra_agent.isolation import unavailable as isolation_unavailable
+
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -195,12 +200,38 @@ class LocalCommandDriver:
         runner: Optional[CommandRunner] = None,
         governance: Optional[GovernanceHandoffManager] = None,
         log_directory: Optional[Path] = None,
+        isolation: Optional[Isolation] = None,
     ) -> None:
         if log_directory is not None and not str(log_directory).strip():
             raise ValueError("log directory must not be empty")
-        self._runner = runner or self._subprocess_runner
+        self._runner = runner
         self._governance = governance or GovernanceHandoffManager()
         self._log_directory = Path(log_directory) if log_directory else None
+        # What a job may see of the Agent (artio_orchestra_agent.isolation).
+        # Not given: no sandbox, and jobs one at a time.
+        self._isolation = isolation or isolation_unavailable()
+        # Held for the whole run of a job when jobs cannot be isolated, so
+        # no two runs' credentials exist at once.
+        self._serial = threading.Lock()
+
+    @property
+    def isolation(self) -> Isolation:
+        return self._isolation
+
+    def _job_environment(self, environment: Mapping[str, str], extra_attributes: bytes) -> Dict[str, str]:
+        """The allowed part of the Agent's environment, then the job's own."""
+        job = job_environment(environ, environment, self._isolation.allowlist)
+        job["ARTIO_ORCHESTRA_EXTRA_ATTRIBUTES_BASE64"] = b64encode(extra_attributes).decode("ascii")
+        return job
+
+    def _visible_paths(self, plan: ExecutionPlan, environment: Mapping[str, str]) -> List[str]:
+        """This run's own entries under the private roots: what the Agent
+        made for it, and its log file."""
+        paths = list(plan.private_paths)
+        log_file = environment.get("ARTIO_ORCHESTRA_JOB_LOG_FILE")
+        if log_file:
+            paths.append(log_file)
+        return paths
 
     def _with_job_log(
         self, plan: ExecutionPlan, environment: Mapping[str, str]
@@ -225,13 +256,17 @@ class LocalCommandDriver:
             raise ValueError("unsupported local runtime: {}".format(plan.runtime_type.value))
         prepared, handoff = self._governance.prepare_local(plan)
         command = self._command(prepared)
+        environment = self._with_job_log(prepared, prepared.environment)
         try:
-            result = self._runner(
-                command,
-                self._with_job_log(prepared, prepared.environment),
-                prepared.timeout_seconds,
-                prepared.extra_attributes,
-            )
+            if self._runner is not None:
+                result = self._runner(
+                    command, environment, prepared.timeout_seconds, prepared.extra_attributes,
+                )
+            elif self._isolation.available:
+                result = self._run(prepared, command, environment)
+            else:
+                with self._serial:
+                    result = self._run(prepared, command, environment)
         except Exception:
             if handoff is not None:
                 handoff.cleanup()
@@ -255,15 +290,21 @@ class LocalCommandDriver:
             raise ValueError("local runtime requires command or entrypoint")
         return [plan.entrypoint, *plan.args]
 
+    def _run(self, plan: ExecutionPlan, command: Sequence[str], environment: Mapping[str, str]) -> DriverResult:
+        return self._subprocess_runner(
+            self._isolation.wrap(command, self._visible_paths(plan, environment)),
+            self._job_environment(environment, plan.extra_attributes),
+            plan.timeout_seconds,
+        )
+
     @staticmethod
     def _subprocess_runner(
         command: Sequence[str],
-        environment: Mapping[str, str],
+        job_environment: Mapping[str, str],
         timeout_seconds: Optional[int],
-        extra_attributes: bytes,
     ) -> DriverResult:
-        job_environment = {**environ, **environment}
-        job_environment["ARTIO_ORCHESTRA_EXTRA_ATTRIBUTES_BASE64"] = b64encode(extra_attributes).decode("ascii")
+        """Run ``command`` with exactly ``job_environment``: nothing of the
+        Agent's is added here."""
         log_file = None
         raw_log_file = str(job_environment.get("ARTIO_ORCHESTRA_JOB_LOG_FILE", "")).strip()
         if raw_log_file:
@@ -324,10 +365,12 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
         self,
         governance: Optional[GovernanceHandoffManager] = None,
         log_directory: Optional[Path] = None,
+        isolation: Optional[Isolation] = None,
     ) -> None:
-        super().__init__(governance=governance, log_directory=log_directory)
+        super().__init__(governance=governance, log_directory=log_directory, isolation=isolation)
         self._processes: Dict[str, _LocalProcess] = {}
         self._cancelled = set()
+        self._held = set()
 
     def advance(self, plan: ExecutionPlan) -> Optional[DriverResult]:
         if plan.execution_mode is not ExecutionMode.LOCAL_POD:
@@ -338,6 +381,18 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
             return DriverResult(exit_code=1, error="local execution cancelled")
         execution = self._processes.get(plan.message_id)
         if execution is None:
+            if not self._isolation.available and self._running_other_than(plan.message_id):
+                # Without isolation one job could read another's credentials:
+                # this one waits, unlaunched, until the running one ends.
+                if plan.message_id not in self._held:
+                    self._held.add(plan.message_id)
+                    LOGGER.info(
+                        "holding LOCAL_POD run %s until the running job ends: jobs run one at a "
+                        "time on an Agent that cannot isolate them (%s)",
+                        plan.message_id, self._isolation.reason,
+                    )
+                return None
+            self._held.discard(plan.message_id)
             execution = self._launch(plan)
             self._processes[plan.message_id] = execution
         if execution.process.poll() is None:
@@ -350,19 +405,23 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
             return None
         return self._finish(plan.message_id, execution)
 
+    def _running_other_than(self, message_id: str) -> bool:
+        return any(
+            other != message_id and execution.process.poll() is None
+            for other, execution in self._processes.items()
+        )
+
     def _launch(self, plan: ExecutionPlan) -> _LocalProcess:
         prepared, handoff = self._governance.prepare_local(plan)
-        environment = {**environ, **prepared.environment}
-        environment["ARTIO_ORCHESTRA_EXTRA_ATTRIBUTES_BASE64"] = b64encode(
-            prepared.extra_attributes
-        ).decode("ascii")
+        environment = self._with_job_log(plan, prepared.environment)
         log_file = None
         if self._log_directory is not None:
-            environment = self._with_job_log(plan, environment)
             log_file = open(environment["ARTIO_ORCHESTRA_JOB_LOG_FILE"], "ab")
+        command = self._isolation.wrap(self._command(prepared), self._visible_paths(prepared, environment))
+        environment = self._job_environment(environment, prepared.extra_attributes)
         try:
             process = subprocess.Popen(
-                self._command(prepared),
+                command,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=environment,
@@ -387,6 +446,7 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
 
     def cancel(self, message_id: str) -> None:
         self._cancelled.add(message_id)
+        self._held.discard(message_id)
         execution = self._processes.pop(message_id, None)
         if execution is None:
             return

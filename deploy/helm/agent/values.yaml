@@ -84,8 +84,20 @@ agent:
       audience: sts.amazonaws.com
       expirationSeconds: 3600
   # Further Secrets or ConfigMaps whose keys become the agent's environment:
-  # a cloud's identity for the work it runs, kept out of the image.
+  # a cloud's identity for the work it runs, kept out of the image. A
+  # LOCAL_POD job inherits none of the Agent's environment beyond a short
+  # host allowlist: name here the variables (or PREFIX* patterns) jobs are
+  # meant to have, e.g. [AWS_REGION, VENDOR_*]. The Agent's own
+  # ARTIO_ORCHESTRA_* settings are refused.
   extraEnvFrom: []
+  jobEnvAllowlist: []
+  # auto: isolate each LOCAL_POD job in its own namespaces where the node
+  # allows it (bubblewrap and unprivileged user namespaces), otherwise run
+  # them one at a time with a warning. required: refuse to start without
+  # isolation. The default container seccomp profile refuses user
+  # namespaces, so in a pod this is normally "one at a time"; run each job
+  # as its own pod (REMOTE execution) instead.
+  localIsolation: auto
   resources:
     requests:
       cpu: 250m

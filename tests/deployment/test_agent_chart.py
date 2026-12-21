@@ -221,3 +221,20 @@ def test_postgres_ca_is_optional_and_mounted_beside_every_dsn() -> None:
     assert deployment.count('include "artio-orchestra-agent.postgresCaMount"') == 1
     assert deployment.count('include "artio-orchestra-agent.postgresCaVolume"') == 1
     assert deployment.count("{{- if .Values.postgresTls.caSecretName }}") == 2
+
+
+def test_local_pod_isolation_and_the_job_environment_allowlist_are_settings():
+    import re
+
+    values = read("values.yaml")
+    deployment = read("templates/agent-deployment.yaml")
+    agent = json.loads(read("values.schema.json"))["properties"]["agent"]["properties"]
+
+    assert "localIsolation: auto" in values and "jobEnvAllowlist: []" in values
+    assert "ARTIO_ORCHESTRA_LOCAL_ISOLATION" in deployment
+    assert "ARTIO_ORCHESTRA_JOB_ENV_ALLOWLIST" in deployment
+    assert agent["localIsolation"]["enum"] == ["auto", "required"]
+    name = re.compile(agent["jobEnvAllowlist"]["items"]["pattern"])
+    artio = re.compile(agent["jobEnvAllowlist"]["items"]["not"]["pattern"])
+    assert name.match("AWS_REGION") and name.match("VENDOR_*")
+    assert not name.match("BAD-NAME") and artio.match("ARTIO_ORCHESTRA_BUS_DATABASE")

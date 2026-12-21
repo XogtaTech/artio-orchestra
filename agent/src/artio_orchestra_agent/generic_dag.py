@@ -53,6 +53,11 @@ class ExecutionPlan:
     attempt_id: str = ""
     attempt_number: int = 0
     parent_attempt_id: Optional[str] = None
+    # Directories and files the Agent made for this run alone (its token,
+    # credential and governance directories): the only entries under the
+    # Agent's private roots an isolated LOCAL_POD job can see. Set by the
+    # Agent, never from the dispatch.
+    private_paths: Tuple[str, ...] = ()
 
 
 class GenericDagInterpreter:

@@ -30,7 +30,8 @@ from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStor
 from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
 from artio_orchestra_agent.heartbeat import ChildHeartbeatReporter
 from artio_orchestra_agent.reporter import OutcomeReporter
-from artio_orchestra_agent.governance import GovernanceEvidenceCollector
+from artio_orchestra_agent.governance import GovernanceEvidenceCollector, GovernanceHandoffManager
+from artio_orchestra_agent import isolation as local_isolation
 from artio_orchestra_agent.runtime_credentials import (
     CloudCredentialSessionFactory,
     CompositeCredentialSessionFactory,
@@ -47,6 +48,34 @@ from artio_orchestra_core.observability import configure_json_logging
 
 
 LOGGER = logging.getLogger("artio_orchestra_agent.app")
+
+
+def local_driver_for(
+    log_directory: Optional[Path],
+    private_directory: Optional[Path],
+    credential_directory: Optional[Path],
+    environment: Optional[Mapping[str, str]] = None,
+) -> InterruptibleLocalCommandDriver:
+    """The LOCAL_POD driver, with what its jobs may see of this Agent decided
+    once, here (artio_orchestra_agent.isolation): the per-run sandbox where
+    the host allows one, otherwise jobs one at a time, warned about loudly.
+
+    Every directory the Agent makes for a run (credentials, workload tokens,
+    governance hand-off) is made under a private root, and the job log
+    directory is one too: an isolated job sees only its own entries there."""
+    private = local_isolation.ensure_private_directory(
+        Path(private_directory) if private_directory else local_isolation.default_private_directory()
+    )
+    isolation = local_isolation.detect(
+        private_roots=(private, credential_directory, log_directory), environment=environment,
+    )
+    local_isolation.warn(isolation)
+    governance_spool = local_isolation.ensure_private_directory(private / "governance")
+    return InterruptibleLocalCommandDriver(
+        governance=GovernanceHandoffManager(governance_spool),
+        log_directory=log_directory,
+        isolation=isolation,
+    )
 
 
 def _bus_for(settings: AgentSettings):
@@ -105,6 +134,9 @@ class AgentSettings:
     governance_signing_key_id: Optional[str] = None
     managed_runtimes: tuple = ()
     log_directory: Optional[Path] = None
+    # Where the Agent makes each run's private directories (credentials,
+    # workload tokens, governance hand-off) when no other is configured.
+    local_private_directory: Optional[Path] = None
     # Native cloud credential exchange (docs/design/identity-exchange.md).
     identity_exchange: bool = False
     identity_exchange_directory: Optional[Path] = None
@@ -233,6 +265,11 @@ class AgentSettings:
             identity_issuer_url=issuer_url or None,
             identity_issuer_public_keys=Path(issuer_keys) if issuer_keys else None,
             egress_proxy=egress_proxy(values),
+            local_private_directory=(
+                Path(values[local_isolation.PRIVATE_DIRECTORY_VARIABLE])
+                if values.get(local_isolation.PRIVATE_DIRECTORY_VARIABLE, "").strip()
+                else None
+            ),
             log_directory=(
                 Path(values["ARTIO_ORCHESTRA_AGENT_LOG_DIRECTORY"])
                 if values.get("ARTIO_ORCHESTRA_AGENT_LOG_DIRECTORY", "").strip()
@@ -262,6 +299,18 @@ class AgentApplication:
         self._bus = bus or _bus_for(settings)
         self._owned_closeables = []
         if consumer is None:
+            # First, so the isolation verdict (and a refusal under
+            # ARTIO_ORCHESTRA_LOCAL_ISOLATION=required) comes before anything
+            # connects anywhere.
+            local_driver = local_driver_for(
+                settings.log_directory, settings.local_private_directory,
+                settings.identity_exchange_directory,
+            )
+            private_directory = (
+                settings.local_private_directory or local_isolation.default_private_directory()
+            )
+            credential_directory = settings.identity_exchange_directory or local_isolation.ensure_private_directory(
+                Path(private_directory) / "credentials")
             if settings.identity_exchange:
                 # Built before anything else so a bad endpoint list or key
                 # file stops the Agent at startup, not at a run.
@@ -269,13 +318,13 @@ class AgentApplication:
                 credential_sessions = CompositeCredentialSessionFactory(
                     # First: it claims only artio-vault tokens, which are
                     # delivered to the run rather than exchanged with a cloud.
-                    WorkloadTokenSessionFactory(root=settings.identity_exchange_directory, verifier=verifier),
+                    WorkloadTokenSessionFactory(root=credential_directory, verifier=verifier),
                     CloudCredentialSessionFactory(
                         IdentityExchanger(
                             endpoint_policy=EndpointPolicy(settings.identity_exchange_allowed_endpoints),
                             token_files=settings.identity_exchange_token_files,
                         ),
-                        root=settings.identity_exchange_directory,
+                        root=credential_directory,
                         verifier=verifier,
                     ),
                     credential_sessions,
@@ -297,9 +346,6 @@ class AgentApplication:
                 self._owned_closeables.append(execution_store)
             codec = ContractCodec(settings.repository_root)
 
-            local_driver = InterruptibleLocalCommandDriver(
-                log_directory=settings.log_directory
-            )
             driver = local_driver
             if settings.managed_runtimes:
                 from artio_orchestra_agent.managed_wiring import build_managed_clients
