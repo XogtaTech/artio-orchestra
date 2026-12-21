@@ -31,7 +31,7 @@ class Notification:
     claimed_at: Optional[datetime] = None
     last_error: Optional[str] = None
     # The last delivery attempt went through the customer's egress proxy
-    # (redacted host:port); the address it reached is the proxy's choice.
+    # (redacted scheme://host:port); the address it reached is the proxy's choice.
     via_proxy: bool = False
     proxy: Optional[str] = None
 
@@ -282,7 +282,7 @@ class NotificationDeliveryWorker:
             proxy: Optional[str] = None
             try:
                 # Recorded on the attempt: did it go through the customer's
-                # egress proxy (redacted host:port), whose dialled address
+                # egress proxy (redacted scheme://host:port), whose dialled address
                 # Orchestra cannot check?
                 egress = getattr(self._transport, "egress_proxy_for", None)
                 proxy = egress(notification) if egress is not None else None
@@ -344,7 +344,7 @@ class WebhookNotificationTransport:
             warn_egress_proxy(proxy, "notification delivery")
 
     def egress_proxy_for(self, notification: Notification) -> Optional[str]:
-        """The redacted proxy (host:port) this notification's route goes
+        """The redacted proxy (scheme://host:port) this notification's route goes
         through, or None for a direct connection."""
         configured = self._endpoints.get(notification.channel)
         if configured is None:

@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+### Changed: one proxy rule, tested against the estate's shared vectors
+
+- Every part of Orchestra that reads the proxy variables now reads them by
+  the estate's one rule, artio-ingest's `docs/PROXY.md`, and passes its test
+  vectors. `docs/proxy-conformance.json` is a copy of artio-ingest's;
+  `ci/check.sh` fails when the copy differs from artio-ingest's `main` (or
+  from `ARTIO_INGEST_PROXY_VECTORS_REF`) or cannot be read. The rule is
+  `artio_orchestra_identity.egressproxy`, used by own links (notification
+  delivery, the Agent, the evidence CLI), the OIDC JWKS fetch and cloud token
+  exchange (which read urllib's own rule before) and the Spark runner (the
+  image carries the module beside the runner); the Java runner's `ProxyRule`
+  is its JVM port. `tests/unit/test_proxy_conformance.py` and
+  `tests/runtime/test_proxy_conformance_jvm.py` run all 129 vectors through
+  each: egressproxy and own links as the Python runtime, the Spark runner's
+  decision and the Java runner's `ProxyRule` as the JVM runtime, and the -D
+  options both runners hand a job's JVM through the JDK's own
+  `DefaultProxySelector`.
+- What changed against the rule: the upper-case spelling wins (own links and
+  both runners read the lower-case one first), and both spellings set and
+  different is refused; `HTTP_PROXY` is read for http destinations (it was
+  ignored) and never carries an https one; a bare `host:port` proxy is
+  `http://host:port` (it was refused); an `https://` proxy is refused for own
+  links, as for the runners (Python's clients and the JVM reach a proxy in
+  clear); a malformed `NO_PROXY` entry is refused at startup, naming the
+  variable and the entry's position, even without a proxy (entries were
+  skipped or guessed at); `.name` and `*.name` match only the names under it,
+  not the name itself; a name entry never matches an IP-literal destination;
+  `NO_PROXY` ports are honoured for `IP:port` and `[IPv6]:port`, with leading
+  zeros ignored. Always direct now includes `fe80::/10` with a zone,
+  `fd00:ec2::23`, IPv4-mapped loopback and link-local addresses,
+  `kubernetes.default`, `kubernetes.default.svc` and the names under it (the
+  Spark runner's bare `kubernetes` is gone), and `KUBERNETES_SERVICE_HOST`
+  compared as an address when it is one.
+- The recorded and logged proxy is `http://host:port`, credentials shown as
+  `REDACTED` (it was `host:port`), and both proxies
+  (`https:<a> http:<b>`) when `HTTPS_PROXY` and `HTTP_PROXY` differ.
+- The runners hand a job's JVM `-Dhttp.proxyHost`/`-Dhttp.proxyPort` from
+  `HTTP_PROXY` beside the https pair, with the port always written. Their
+  `http.nonProxyHosts` no longer widens `NO_PROXY`: an entry with a port was
+  listed without it (that host went direct on every port) and `.name` was
+  listed as the bare name too; now `.name` is `*.name` only, and an entry the
+  JVM cannot express (a port, an IPv6 network, an IPv4 network off an octet
+  boundary) is left out, so the job's JVM proxies it, and named in the
+  warning. The Java runner's own download follows the rule exactly through a
+  `ProxySelector` instead of those properties.
+
 ### Fixed
 
 - Version strings name the release. `pyproject.toml`, the UI's

@@ -30,6 +30,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
+from artio_orchestra_identity import egressproxy
 from artio_orchestra_identity.exchange import SPEC_VERSION, decode_handle
 from artio_orchestra_identity.oidc_issuer import require_https_url
 
@@ -105,7 +106,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class UrllibTransport:
     def __init__(self, timeout: float = HTTP_TIMEOUT_SECONDS) -> None:
         self._timeout = timeout
-        self._opener = urllib.request.build_opener(_NoRedirect())
+        # The proxy variables are read by the estate's proxy rule, not
+        # urllib's: a token-service host under NO_PROXY or always direct is
+        # reached directly, and a malformed variable is refused here.
+        self._opener = urllib.request.build_opener(egressproxy.ProxyHandler(), _NoRedirect())
 
     def post(self, url: str, headers: Mapping[str, str], body: bytes) -> HttpResponse:
         request = urllib.request.Request(url, data=body, headers=dict(headers), method="POST")

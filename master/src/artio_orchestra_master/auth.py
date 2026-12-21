@@ -17,6 +17,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from artio_orchestra_identity import egressproxy
 from artio_orchestra_identity.oidc_issuer import require_https_url
 
 
@@ -525,8 +526,9 @@ class JwksJwtAuthenticator:
     def _fetch_json(self, url: str) -> Mapping[str, Any]:
         # The scheme was checked in __init__ (https, or loopback http in
         # development); the URL is the operator's ARTIO_ORCHESTRA_OIDC_JWKS_URL,
-        # never request input. Redirects are held to the same rule.
-        opener = urllib.request.build_opener(_HttpsOnlyRedirect())
+        # never request input. Redirects are held to the same rule. The proxy
+        # variables are read by the estate's proxy rule, not urllib's.
+        opener = urllib.request.build_opener(egressproxy.ProxyHandler(), _HttpsOnlyRedirect())
         with opener.open(url, timeout=self.FETCH_TIMEOUT_SECONDS) as response:  # nosec B310 -- operator-configured https JWKS URL, scheme validated in __init__ and on every redirect  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
             body = response.read(self._max_document_bytes + 1)
         if len(body) > self._max_document_bytes:

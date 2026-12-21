@@ -54,7 +54,8 @@ Out of scope, because they are documented trust decisions rather than defects
 - A principal with write access to a project's Kafka work topic dispatching
   work to that project's Agent.
 - A Spark job's code reading the egress proxy credential the run hands it.
-  The credential reaches the driver and executors as `HTTPS_PROXY` from the
+  The credential reaches the driver and executors as `HTTPS_PROXY` (and
+  `HTTP_PROXY`, when that one carries credentials) from the
   run's Secret, so the job can read it; it is the job's own credential, kept
   out of Spark configuration, the submit pod's spec, logs and evidence
   (`runtime_images/spark_runner/README.md`). Issue one proxy account per job.

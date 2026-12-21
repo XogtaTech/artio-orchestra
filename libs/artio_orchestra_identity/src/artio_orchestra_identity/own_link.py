@@ -16,10 +16,12 @@ a link-local or cloud metadata address is refused at connect time, not only
 when the URL is read.
 
 An egress proxy is the customer's infrastructure, so it is honoured, not
-refused: ``https_proxy``/``HTTPS_PROXY`` (an ``http://`` or ``https://`` proxy
-URL; credentials in it are allowed and never logged or recorded), with
-``no_proxy``/``NO_PROXY`` naming destinations reached directly. ``HTTP_PROXY``
-is ignored: an own link is https, and plain http to loopback is never proxied.
+refused: ``HTTPS_PROXY``, ``HTTP_PROXY`` and ``NO_PROXY`` (or their lower-case
+forms), read by the estate's one proxy rule (``egressproxy``, artio-ingest's
+docs/PROXY.md, tested against its shared vectors). An own link is https, so
+it uses ``HTTPS_PROXY``; plain http to loopback is always direct. The proxy is
+an ``http://`` URL (credentials in it are allowed and never logged or
+recorded); another scheme is refused at startup, naming the variable.
 Through a proxy the link is a CONNECT tunnel and TLS stays end to end, the
 certificate and hostname verified against the destination, never the proxy.
 The destination name is still resolved here and refused if any address is
@@ -30,7 +32,6 @@ notification delivery records that it went via the proxy.
 
 import base64
 import http.client
-import io
 import ipaddress
 import json
 import logging
@@ -43,13 +44,10 @@ from functools import partial
 from typing import Mapping, Optional, Tuple
 from urllib.parse import unquote, urlsplit
 
+from artio_orchestra_identity import egressproxy
 from artio_orchestra_identity.oidc_issuer import is_loopback_host, require_https_url
 
 LOGGER = logging.getLogger(__name__)
-
-# Lower case first, as urllib and curl read them.
-PROXY_VARIABLES = ("https_proxy", "HTTPS_PROXY")
-NO_PROXY_VARIABLES = ("no_proxy", "NO_PROXY")
 
 # Link-local (IPv4 and IPv6) holds every cloud's instance metadata service
 # (169.254.169.254, fd00:ec2::254 on AWS's IPv6 endpoint, fe80::a9fe:a9fe).
@@ -61,10 +59,6 @@ _REFUSED_NETWORKS = (
 
 # A CONNECT response header block larger than this is not a proxy's answer.
 _MAX_CONNECT_RESPONSE = 64 * 1024
-
-# Host-local by definition: a proxy cannot reach them, and what is sent there
-# (a metadata request, a service-account token) must not go to a proxy.
-_ALWAYS_DIRECT_NAMES = frozenset({"localhost", "metadata.google.internal"})
 
 # The proxy warnings already given in this process, by what uses the proxy.
 _WARNED: set = set()
@@ -109,139 +103,101 @@ def _host_port(host: str, port: int) -> str:
 
 @dataclass(frozen=True)
 class EgressProxy:
-    """The customer's egress proxy for own links. ``redacted`` (host:port) is
-    the only form that is logged or recorded; the credentials never are."""
+    """The customer's egress proxy settings (egressproxy.ProxyConfig), or
+    one proxy chosen from them for a destination (``proxy_for_url``).
+    ``redacted`` (scheme://host:port, credentials as REDACTED) is the only
+    form that is logged or recorded."""
 
-    scheme: str
-    host: str
-    port: int
-    variable: str
-    username: Optional[str] = field(default=None, repr=False)
-    password: Optional[str] = field(default=None, repr=False)
-    no_proxy: Tuple[str, ...] = ()
+    config: egressproxy.ProxyConfig = field(repr=False)
+    # The proxy URL chosen for a destination; None for the settings as a whole.
+    url: Optional[str] = field(default=None, repr=False)
+
+    @property
+    def _chosen(self) -> str:
+        return self.url or self.config.https or self.config.http or ""
 
     @property
     def redacted(self) -> str:
-        return _host_port(self.host, self.port)
+        if self.url is not None:
+            return egressproxy._redact(self.url)
+        return self.config.redacted() or ""
+
+    @property
+    def variable(self) -> str:
+        names = []
+        if self.config.https and (self.url is None or self.url == self.config.https):
+            names.append(self.config.https_variable)
+        if self.config.http and (self.url is None or self.url == self.config.http):
+            names.append(self.config.http_variable)
+        return ", ".join(names)
+
+    @property
+    def no_proxy(self) -> Tuple[str, ...]:
+        return tuple(e.strip() for e in self.config.no_proxy_raw.split(",") if e.strip())
+
+    @property
+    def scheme(self) -> str:
+        return urlsplit(self._chosen).scheme
+
+    @property
+    def host(self) -> str:
+        return urlsplit(self._chosen).hostname or ""
+
+    @property
+    def port(self) -> int:
+        return int(egressproxy.canonical(self._chosen).rsplit(":", 1)[1])
 
     def proxy_authorization(self) -> Optional[str]:
-        if self.username is None:
+        parts = urlsplit(self._chosen)
+        if parts.username is None:
             return None
-        pair = "{}:{}".format(self.username, self.password or "").encode("utf-8")
+        pair = "{}:{}".format(unquote(parts.username), unquote(parts.password or "")).encode("utf-8")
         return "Basic " + base64.b64encode(pair).decode("ascii")
 
     def bypassed(self, host: str, port: Optional[int] = None) -> bool:
-        """True when NO_PROXY names ``host`` (exactly, as a parent domain, or
-        an IP address or network holding it), optionally with its port."""
-        host = host.strip("[]").lower().rstrip(".")
-        try:
-            address = ipaddress.ip_address(host)
-        except ValueError:
-            address = None
-        for entry in self.no_proxy:
-            if entry == "*":
-                return True
-            name, entry_port = entry, None
-            if entry.startswith("["):
-                name, _, rest = entry[1:].partition("]")
-                if rest.startswith(":") and rest[1:].isdigit():
-                    entry_port = int(rest[1:])
-            elif entry.count(":") == 1:
-                name, _, raw_port = entry.partition(":")
-                if raw_port.isdigit():
-                    entry_port = int(raw_port)
-                else:
-                    name = entry
-            if entry_port is not None and port is not None and entry_port != port:
-                continue
-            if address is not None:
-                try:
-                    if address in ipaddress.ip_network(name, strict=False):
-                        return True
-                except ValueError:
-                    pass
-                continue
-            name = name.lstrip("*").lstrip(".").rstrip(".")
-            if name and (host == name or host.endswith("." + name)):
-                return True
-        return False
-
-
-def _first_set(values: Mapping[str, str], names: Tuple[str, ...]) -> Tuple[str, str]:
-    for name in names:
-        value = values.get(name, "").strip()
-        if value:
-            return name, value
-    return "", ""
+        """True when NO_PROXY names ``host`` on ``port`` (443 when None)."""
+        return self.config.bypassed(host, str(port or 443))
 
 
 def egress_proxy(environment: Optional[Mapping[str, str]] = None) -> Optional[EgressProxy]:
-    """The egress proxy from HTTPS_PROXY/https_proxy, or None. A malformed
-    value is a configuration error naming the variable, never the value (it
-    may carry the proxy's password)."""
-    values = os.environ if environment is None else environment
-    variable, raw = _first_set(values, PROXY_VARIABLES)
-    if not raw:
-        return None
-    problem = "{} must be an http:// or https:// proxy URL: scheme://[user:password@]host[:port]".format(variable)
-    parts = urlsplit(raw)
-    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
-        raise ValueError(problem)
+    """The egress proxy settings from HTTPS_PROXY, HTTP_PROXY and NO_PROXY
+    (each upper case first), or None when no proxy is set. A variable that is
+    not usable (artio-ingest docs/PROXY.md: a malformed value, a scheme other
+    than http, both spellings set and different, a malformed NO_PROXY even
+    without a proxy) is a configuration error naming the variable, never the
+    value (it may carry the proxy's password)."""
     try:
-        port = parts.port
-    except ValueError:
-        raise ValueError("{} has an invalid port".format(variable)) from None
-    if parts.path not in ("", "/") or parts.query or parts.fragment:
-        raise ValueError("{}: a proxy URL has no path, query or fragment".format(variable))
-    scheme = parts.scheme.lower()
-    _, no_proxy = _first_set(values, NO_PROXY_VARIABLES)
-    entries = tuple(
-        entry.strip().lower()
-        for entry in no_proxy.replace(" ", ",").split(",")
-        if entry.strip()
-    )
-    return EgressProxy(
-        scheme=scheme,
-        host=parts.hostname,
-        port=port or (443 if scheme == "https" else 80),
-        variable=variable,
-        username=unquote(parts.username) if parts.username is not None else None,
-        password=unquote(parts.password) if parts.password is not None else None,
-        no_proxy=entries,
-    )
+        config = egressproxy.load(os.environ if environment is None else environment)
+    except egressproxy.ProxyConfigError as error:
+        raise ValueError(str(error)) from None
+    if config.redacted() is None:
+        return None
+    return EgressProxy(config)
 
 
 def always_direct(host: str, environment: Optional[Mapping[str, str]] = None) -> bool:
-    """Hosts never sent through a proxy, whatever HTTPS_PROXY says: loopback,
+    """Hosts never sent through a proxy, whatever the variables say: loopback,
     link-local and metadata addresses and names, and the in-cluster
-    Kubernetes API (KUBERNETES_SERVICE_HOST)."""
+    Kubernetes API (KUBERNETES_SERVICE_HOST, kubernetes.default and
+    kubernetes.default.svc with the names under it)."""
     values = os.environ if environment is None else environment
-    host = host.strip("[]").lower().rstrip(".")
-    if host in _ALWAYS_DIRECT_NAMES or host.endswith(".localhost"):
-        return True
-    if is_loopback_host(host, literal=True) or refused_address(host):
-        return True
-    kubernetes = values.get("KUBERNETES_SERVICE_HOST", "").strip().strip("[]").lower()
-    return bool(kubernetes) and host == kubernetes
+    return egressproxy.ProxyConfig(
+        k8s_host=egressproxy._norm_host(values.get("KUBERNETES_SERVICE_HOST") or "")).always_direct(host)
 
 
 def proxy_for_url(url: str, environment: Optional[Mapping[str, str]] = None) -> Optional[EgressProxy]:
     """The proxy an own link to ``url`` goes through, or None for a direct
-    connection (no proxy set, NO_PROXY names the host, a host that is always
-    direct, or plain http)."""
-    proxy = egress_proxy(environment)
-    if proxy is None:
+    connection (no proxy for its scheme, NO_PROXY names it, or a host that is
+    always direct)."""
+    settings = egress_proxy(environment)
+    if settings is None:
         return None
-    parts = urlsplit(url)
-    if parts.scheme != "https" or not parts.hostname:
-        return None
-    if always_direct(parts.hostname, environment) or proxy.bypassed(parts.hostname, parts.port or 443):
-        return None
-    return proxy
+    chosen = settings.config.proxy_for(url)
+    return None if chosen is None else EgressProxy(settings.config, chosen)
 
 
 def egress_proxy_warning(proxy: EgressProxy, user: str) -> str:
-    """The warning text: the proxy redacted (host:port), NO_PROXY, and what
+    """The warning text: the proxy redacted (scheme://host:port), NO_PROXY, and what
     cannot be checked."""
     return (
         "EGRESS PROXY IN USE: {} connects through the proxy {} (from {}; NO_PROXY: {}). The "
@@ -262,7 +218,7 @@ def warn_egress_proxy(proxy: EgressProxy, user: str) -> None:
     LOGGER.warning("%s", egress_proxy_warning(proxy, user))
 
 
-# The outcome attribute that records a run's egress proxy (redacted host:port).
+# The outcome attribute that records a run's egress proxy (redacted scheme://host:port).
 EGRESS_PROXY_ATTRIBUTE = "artio_orchestra_egress_proxy"
 _MAXIMUM_RECORDED_PROXY = 300
 
@@ -360,82 +316,6 @@ def _guarded_create_connection(scheme: str):
     return create_connection
 
 
-class _TunnelledTLS:
-    """TLS to the destination inside TLS to an https proxy: the inner session
-    runs over memory BIOs, its bytes carried by the outer socket. Offers what
-    http.client uses of a socket."""
-
-    def __init__(self, outer: ssl.SSLSocket, context: ssl.SSLContext, server_hostname: str) -> None:
-        self._outer = outer
-        self._incoming = ssl.MemoryBIO()
-        self._outgoing = ssl.MemoryBIO()
-        self._tls = context.wrap_bio(self._incoming, self._outgoing, server_hostname=server_hostname)
-        self._io(self._tls.do_handshake)
-
-    def _flush(self) -> None:
-        data = self._outgoing.read()
-        if data:
-            self._outer.sendall(data)
-
-    def _io(self, operation, *args):
-        while True:
-            try:
-                result = operation(*args)
-            except ssl.SSLWantReadError:
-                self._flush()
-                data = self._outer.recv(65536)
-                if data:
-                    self._incoming.write(data)
-                else:
-                    self._incoming.write_eof()
-                continue
-            self._flush()
-            return result
-
-    def recv_into(self, buffer, nbytes: int = 0) -> int:
-        try:
-            data = self._io(self._tls.read, nbytes or len(buffer))
-        except (ssl.SSLZeroReturnError, ssl.SSLEOFError):
-            return 0
-        buffer[:len(data)] = data
-        return len(data)
-
-    def recv(self, size: int) -> bytes:
-        buffer = bytearray(size)
-        return bytes(buffer[:self.recv_into(buffer)])
-
-    def send(self, data) -> int:
-        return self._io(self._tls.write, data)
-
-    def sendall(self, data) -> None:
-        view = memoryview(data)
-        while view:
-            view = view[self.send(view):]
-
-    def makefile(self, mode: str = "rb", *args, **kwargs):
-        return io.BufferedReader(_TunnelReader(self))
-
-    def getpeercert(self, binary_form: bool = False):
-        return self._tls.getpeercert(binary_form)
-
-    def settimeout(self, value) -> None:
-        self._outer.settimeout(value)
-
-    def close(self) -> None:
-        self._outer.close()
-
-
-class _TunnelReader(io.RawIOBase):
-    def __init__(self, tunnel: _TunnelledTLS) -> None:
-        self._tunnel = tunnel
-
-    def readable(self) -> bool:
-        return True
-
-    def readinto(self, buffer) -> int:
-        return self._tunnel.recv_into(buffer)
-
-
 def _read_connect_status(sock) -> int:
     response = b""
     while b"\r\n\r\n" not in response:
@@ -459,9 +339,6 @@ def open_tunnel(proxy: EgressProxy, host: str, port: int, timeout, context: ssl.
     _refuse_metadata_resolution(host, port)
     sock = socket.create_connection((proxy.host, proxy.port), timeout)
     try:
-        if proxy.scheme == "https":
-            # TLS to the proxy, verified against the proxy's own name.
-            sock = _tls_context().wrap_socket(sock, server_hostname=proxy.host)
         target = _host_port(host.encode("idna").decode("ascii") if not host.isascii() else host, port)
         lines = ["CONNECT {} HTTP/1.1".format(target), "Host: {}".format(target)]
         authorization = proxy.proxy_authorization()
@@ -471,8 +348,6 @@ def open_tunnel(proxy: EgressProxy, host: str, port: int, timeout, context: ssl.
         status = _read_connect_status(sock)
         if status != 200:
             raise OSError("the egress proxy {} refused the tunnel (HTTP {})".format(proxy.redacted, status))
-        if isinstance(sock, ssl.SSLSocket):
-            return _TunnelledTLS(sock, context, host)
         return context.wrap_socket(sock, server_hostname=host)
     except BaseException:
         sock.close()

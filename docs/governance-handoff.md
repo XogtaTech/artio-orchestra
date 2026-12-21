@@ -112,7 +112,7 @@ through the Master's API:
    Redirects are refused, so the token goes nowhere but `--master`. Behind an
    egress proxy, `HTTPS_PROXY` (with `NO_PROXY`) is honoured: the request
    goes through a CONNECT tunnel with TLS verified against `--master`, and
-   the CLI prints a warning naming the proxy (`host:port`, never its
+   the CLI prints a warning naming the proxy (`http://host:port`, never its
    credentials), since the address the proxy connects to cannot be checked.
 
    `sign` instead of `submit` prints the `{bundle, attestation}` body for

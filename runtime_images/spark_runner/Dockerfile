@@ -6,8 +6,9 @@
 #
 # The runtime is distroless Python 3.13 on Debian 13, the base of the Master,
 # Agent and SQL runner images: no shell, no package manager and no pip. Every
-# base is pinned by digest. The runner is one standard-library Python program:
-# the entrypoint is the interpreter and the runner, as argv.
+# base is pinned by digest. The runner is a standard-library Python program
+# (with the proxy rule's module beside it): the entrypoint is the interpreter
+# and the runner, as argv.
 
 FROM gcr.io/distroless/python3-debian13:nonroot@sha256:ea9e345788506e3b546f48ac256f461ab4c98bd08360878ae27fb1ec500304f0 AS runtime-base
 
@@ -27,6 +28,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 COPY --from=build /rootfs/ /
 COPY runtime_images/spark_runner/runner.py /opt/artio-orchestra/spark_runner.py
+# The estate's proxy rule, beside the runner, which imports it.
+COPY libs/artio_orchestra_identity/src/artio_orchestra_identity/egressproxy.py /opt/artio-orchestra/egressproxy.py
 
 # A run-to-completion job image, not a service: the job's exit status is its
 # health, so there is nothing for a periodic check to probe.

@@ -169,22 +169,33 @@ Delivery checks the routes at startup and on every send, refuses redirects,
 and, connecting directly, checks the address it connects to after DNS
 resolution.
 
-A site whose egress goes through a proxy sets `HTTPS_PROXY` (or `https_proxy`;
-`http://` or `https://`, credentials allowed) and, for destinations reached
-directly, `NO_PROXY`; `HTTP_PROXY` is not used. The proxy is the site's
+A site whose egress goes through a proxy sets `HTTPS_PROXY` (an `http://`
+proxy URL, credentials allowed; a bare `host:port` is one) and, for
+destinations reached directly, `NO_PROXY`. Every proxy-reading part of
+Orchestra (own links, the Agent, the OIDC JWKS fetch, cloud token exchange,
+the Java and Spark runners) reads them by the estate's one proxy rule,
+artio-ingest's
+[docs/PROXY.md](https://github.com/XogtaTech/artio-ingest/blob/main/docs/PROXY.md),
+and passes its shared test vectors (`docs/proxy-conformance.json`, kept equal
+to artio-ingest's by `ci/check.sh`): upper case first, both spellings set and
+different refused, `HTTP_PROXY` for http destinations only, `NO_PROXY` ports
+and CIDRs honoured, `.name` matching only the names under it. The proxy is the site's
 infrastructure, so it is honoured: delivery opens a CONNECT tunnel and TLS
 stays end to end, verified against the destination, never the proxy. Every
 other rule still holds, and destination names are still resolved locally and
 refused if they point at a link-local or metadata address. The address the
 proxy actually connects to is the proxy's choice and cannot be checked by
 Orchestra, so the delivery role logs a loud warning at startup naming the proxy
-(`host:port`, credentials never logged), and each notification records
-`via_proxy` and `proxy` (`host:port`) on its delivery attempt, visible in
-`GET /projects/{project_id}/notifications`. A malformed proxy value stops
-startup with an error naming the variable. The Agent honours the same
+(`http://host:port`, credentials shown only as `REDACTED`), and each
+notification records `via_proxy` and `proxy` (the same form) on its delivery attempt, visible in
+`GET /projects/{project_id}/notifications`. A proxy variable that is not
+usable (malformed, a scheme other than `http`, a malformed `NO_PROXY` entry)
+stops startup with an error naming the variable. The Agent honours the same
 variables, warns once at startup, and records the proxy on every run (`proxy`
-in `GET /projects/{project_id}/runs`); the Java runner maps them onto the JVM's
-`https.proxyHost`/`https.proxyPort`/`http.nonProxyHosts`. Loopback,
+in `GET /projects/{project_id}/runs`); the Java and Spark runners map them onto
+the JVM's `https.proxyHost`/`https.proxyPort`, `http.proxyHost`/`http.proxyPort`
+and `http.nonProxyHosts`, leaving out (and warning about) a `NO_PROXY` entry
+the JVM cannot express rather than widening it. Loopback,
 link-local/metadata and the in-cluster Kubernetes API are always reached
 directly, so a service-account token never goes to a proxy.
 

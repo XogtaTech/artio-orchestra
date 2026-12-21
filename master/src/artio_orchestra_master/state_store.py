@@ -47,12 +47,12 @@ class RunRecord:
     attempts: List[RunAttemptRecord] = field(default_factory=list)
     # The run's evidence: artio_orchestra_master.run_evidence.summary.
     evidence: Optional[Dict[str, Any]] = None
-    # The egress proxy (redacted host:port) the Agent ran it with; None when direct.
+    # The egress proxy (redacted scheme://host:port) the Agent ran it with; None when direct.
     proxy: Optional[str] = None
 
 
 def _egress_proxy(outcome: Outcome) -> Optional[str]:
-    """The egress proxy (redacted host:port) an outcome's Agent recorded."""
+    """The egress proxy (redacted scheme://host:port) an outcome's Agent recorded."""
     payload = outcome.envelope.extra_attributes
     if not payload:
         return None
