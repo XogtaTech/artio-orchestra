@@ -8,7 +8,7 @@ refused everything else.
 
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -82,6 +82,7 @@ def test_agent_role_takes_work_and_reports_but_cannot_administer(bus_database) -
     from artio_orchestra_agent.drivers import DriverResult
     from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
     from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
+    from artio_orchestra_agent.runtime_credentials import PostgresTokenReplayCache
 
     # The Master starts first and creates the bus and the Agents' journal.
     master = PostgresBus(bus_database["owner"], idle_pause_seconds=0.0, agent_journal=True)
@@ -97,6 +98,7 @@ def test_agent_role_takes_work_and_reports_but_cannot_administer(bus_database) -
     journal = PostgresExecutionStore(agent_dsn)
     results = PostgresManagedResultStore(agent_dsn)
     retries = PostgresConsumerRetryStore(agent_dsn)
+    tokens = PostgresTokenReplayCache(agent_dsn)
     try:
         work = "artio-orchestra.xogta.retail.work.dispatch"
         outcomes = "artio-orchestra.xogta.retail.outcomes"
@@ -113,6 +115,10 @@ def test_agent_role_takes_work_and_reports_but_cannot_administer(bus_database) -
         agent.acknowledge(record, "agent-a")
         assert agent.lag(work, "agent-a") == 0
         assert journal.purge_completed(datetime(2100, 1, 1, tzinfo=timezone.utc)) == 1
+        # The token replay cache: record a delivery, purge an expired one.
+        tokens.claim("jti-old", "m-0", NOW, now=NOW - timedelta(hours=1))
+        tokens.claim("jti-1", "m-1", NOW + timedelta(hours=1), now=NOW)
+        assert tokens.contains("jti-1") and not tokens.contains("jti-old")
 
         outcome = master.poll(outcomes, "master")
         assert outcome is not None and outcome.value == b"succeeded"
@@ -138,7 +144,7 @@ def test_agent_role_takes_work_and_reports_but_cannot_administer(bus_database) -
                 with pytest.raises(psycopg.errors.InsufficientPrivilege):
                     connection.execute(statement)
     finally:
-        for store in (agent, journal, results, retries, master):
+        for store in (agent, journal, results, retries, tokens, master):
             store.close()
 
 
@@ -151,5 +157,6 @@ def test_grants_file_names_every_agent_table() -> None:
         "agent_executions",
         "agent_managed_results",
         "agent_consumer_retries",
+        "agent_workload_tokens",
     ):
         assert re.search(r"\b{}\b".format(table), text), table

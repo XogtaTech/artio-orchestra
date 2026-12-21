@@ -89,3 +89,21 @@ def test_agent_exchange_uses_the_memory_backed_credentials_volume():
     assert endpoint.match("http://127.0.0.1:8443")
     assert not endpoint.match("http://sts.internal")
     assert not endpoint.match("https://sts.amazonaws.com/path")
+
+
+def test_agent_verifies_tokens_with_the_issuer_public_keys_only():
+    values = read(AGENT / "values.yaml")
+    deployment = read(AGENT / "templates/agent-deployment.yaml")
+    schema = json.loads(read(AGENT / "values.schema.json"))
+
+    assert "ARTIO_ORCHESTRA_IDENTITY_ISSUER_URL" in deployment
+    assert "ARTIO_ORCHESTRA_IDENTITY_ISSUER_PUBLIC_KEYS_FILE" in deployment
+    assert "publicKeysKey: public-keys.pem" in values
+    # Only the public bundle is projected from the Secret: never a signing key.
+    assert "- key: {{ .Values.agent.identityExchange.issuer.publicKeysKey }}" in deployment
+    assert "signing" not in deployment.split("identity-issuer-public-keys\n          secret:")[1].split("{{- end }}")[0]
+    issuer = schema["properties"]["agent"]["properties"]["identityExchange"]["properties"]["issuer"]
+    url = re.compile(issuer["properties"]["url"]["pattern"])
+    assert url.match("https://orchestra.example.com/oidc") and url.match("")
+    assert not url.match("http://orchestra.example.com/oidc")
+    assert not url.match("https://orchestra.example.com/oidc/")

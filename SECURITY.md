@@ -33,7 +33,10 @@ Orchestra decides what runs where, and with which identity. In scope:
   (environments, delegation grants, resource pools, calendars) without the
   administrator role. See `docs/AUTHORIZATION.md`.
 - **Identity escalation**: a job dispatched with an identity its project was
-  not granted in that environment, or a lease that outlives its bound.
+  not granted in that environment, or a lease that outlives its bound; an
+  Agent delivering an Orchestra-signed token that does not verify, that was
+  minted for another run, attempt or Agent, or whose `jti` it already
+  delivered to another dispatch.
 - **Secret disclosure**: a Vault path, wrapping token, Kafka credential,
   signing key or job secret reaching a log, an audit record, an API response
   or a Kafka message it should not.

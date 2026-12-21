@@ -19,6 +19,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
+from artio_orchestra_agent.runtime_credentials import InMemoryTokenReplayCache, WorkloadTokenVerifier
 from artio_orchestra_agent import (
     CloudCredentialSessionFactory,
     DriverResult,
@@ -314,7 +315,13 @@ def test_dispatched_run_receives_a_vault_workload_token(postgres_dsn, tmp_path):
         agent_id="cards-agent-a", tenant_id="xogta", project_id="cards", bus=bus, codec=codec,
         driver=LocalCommandDriver(run_job),
         reporter=OutcomeReporter("cards-agent-a", bus, codec, tenant_id="xogta"),
-        credential_sessions=WorkloadTokenSessionFactory(root=tmp_path / "tokens"),
+        credential_sessions=WorkloadTokenSessionFactory(
+            root=tmp_path / "tokens",
+            # The Agent verifies the token against the bundle the Master
+            # publishes before it delivers anything.
+            verifier=WorkloadTokenVerifier.from_files(
+                issuer_url, public_keys, "cards-agent-a", InMemoryTokenReplayCache()),
+        ),
     )
     outcome = consumer.process_once()
 
