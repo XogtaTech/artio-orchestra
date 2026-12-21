@@ -6,15 +6,22 @@ spark-submit then runs in a pod of the job's own Spark image
 Spark that submits is the Spark that runs the job, and this image carries no
 JVM or Spark. The runner creates that pod through the Kubernetes API with its
 own service account (TLS verified against the cluster CA), streams its log,
-exits with its exit status, and deletes it.
+waits for the driver to finish, exits with its exit status, and deletes it.
+
+The run's vault token and cloud credentials (the files the Agent names in the
+runner's environment) reach the driver and executors through a Secret the
+runner creates for the run, keeps in step with the files, and deletes when the
+run ends.
 """
 
+import base64
 import json
 import os
 import re
 import signal
 import ssl
 import sys
+import threading
 import time
 import urllib.error
 import uuid
@@ -38,6 +45,35 @@ _PROTECTED_PREFIXES = (
     "spark.kubernetes.driverEnv.ARTIO_ORCHESTRA_",
     "spark.executorEnv.ARTIO_ORCHESTRA_",
 )
+
+# The run's credentials, as the Agent hands them to a job: files (a path in
+# the variable) and plain values. Each that is set reaches the driver and the
+# executors under the same variable; a file's variable then names the copy
+# mounted from the run's Secret.
+_CREDENTIAL_FILE_VARIABLES = (
+    "ARTIO_REVEAL_TOKEN_FILE",
+    "ARTIO_ORCHESTRA_VAULT_CREDENTIALS_FILE",
+    "ARTIO_ORCHESTRA_CLOUD_CREDENTIALS_FILE",
+    "ARTIO_ORCHESTRA_GCP_ACCESS_TOKEN_FILE",
+    "ARTIO_ORCHESTRA_AZURE_ACCESS_TOKEN_FILE",
+    "CLOUDSDK_AUTH_ACCESS_TOKEN_FILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_CONFIG_FILE",
+)
+_CREDENTIAL_VALUE_VARIABLES = (
+    "ARTIO_ORCHESTRA_WORKLOAD_TOKEN_EXPIRES_AT",
+    "ARTIO_ORCHESTRA_CLOUD_PROVIDER",
+    "ARTIO_ORCHESTRA_CLOUD_CREDENTIALS_EXPIRES_AT",
+    "AWS_PROFILE",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+)
+CREDENTIAL_MOUNT = "/var/run/secrets/artio-orchestra/run"
+_PROTECTED_CONF |= {
+    "{}{}".format(prefix, variable)
+    for prefix in ("spark.kubernetes.driverEnv.", "spark.executorEnv.")
+    for variable in _CREDENTIAL_FILE_VARIABLES + _CREDENTIAL_VALUE_VARIABLES
+}
 _CREDENTIAL_KEY_PARTS = (
     "access.key",
     "account.key",
@@ -55,8 +91,75 @@ class ConfigurationError(ValueError):
 _SUBMISSION_LABEL = "artio-orchestra-submission"
 
 
+class RunCredentials:
+    """The run's token and credential files, carried to the driver and the
+    executors in a Secret mounted at CREDENTIAL_MOUNT, and its plain
+    credential values, carried as environment."""
+
+    def __init__(self, files: Mapping[str, str], values: Mapping[str, str], secret_name: str) -> None:
+        self.files = dict(files)
+        self.values = dict(values)
+        self.secret_name = secret_name
+
+    @classmethod
+    def from_environment(cls, environment: Mapping[str, str], secret_name: str) -> Optional["RunCredentials"]:
+        files = {name: environment[name] for name in _CREDENTIAL_FILE_VARIABLES if environment.get(name, "").strip()}
+        values = {name: environment[name] for name in _CREDENTIAL_VALUE_VARIABLES if environment.get(name, "").strip()}
+        if not files and not values:
+            return None
+        return cls(files, values, secret_name)
+
+    @staticmethod
+    def key(variable: str) -> str:
+        return variable.lower().replace("_", "-")
+
+    def configuration(self) -> Dict[str, str]:
+        configuration: Dict[str, str] = {}
+        if self.files:
+            configuration["spark.kubernetes.driver.secrets.{}".format(self.secret_name)] = CREDENTIAL_MOUNT
+            configuration["spark.kubernetes.executor.secrets.{}".format(self.secret_name)] = CREDENTIAL_MOUNT
+        environment = {name: "{}/{}".format(CREDENTIAL_MOUNT, self.key(name)) for name in self.files}
+        environment.update(self.values)
+        for name, value in environment.items():
+            configuration["spark.kubernetes.driverEnv.{}".format(name)] = value
+            configuration["spark.executorEnv.{}".format(name)] = value
+        return configuration
+
+    def secret(self, submission_id: str) -> Dict[str, Any]:
+        """The Secret holding the files as they are now."""
+        data = {}
+        for name, path in self.files.items():
+            try:
+                with open(path, "rb") as handle:
+                    data[self.key(name)] = base64.b64encode(handle.read()).decode("ascii")
+            except OSError as error:
+                raise ConfigurationError("{} names a file that cannot be read: {}".format(name, error)) from error
+        return {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "type": "Opaque",
+            "metadata": {
+                "name": self.secret_name,
+                "labels": {
+                    "app.kubernetes.io/managed-by": "artio-orchestra",
+                    "app.kubernetes.io/component": "spark-run-credentials",
+                    _SUBMISSION_LABEL: submission_id,
+                },
+            },
+            "data": data,
+        }
+
+
+def credentials_secret_name(environment: Mapping[str, str], submission_id: str) -> str:
+    name = environment.get("ARTIO_ORCHESTRA_SPARK_NAME", "artio-orchestra-spark-job")
+    return "{}-{}-credentials".format(name[:200].rstrip("-."), submission_id[:12])
+
+
 def build_command(
-    environment: Mapping[str, str], arguments: Sequence[str], submission_id: Optional[str] = None
+    environment: Mapping[str, str],
+    arguments: Sequence[str],
+    submission_id: Optional[str] = None,
+    credentials: Optional[RunCredentials] = None,
 ) -> List[str]:
     application = environment.get("ARTIO_ORCHESTRA_SPARK_APPLICATION", "")
     image = environment.get("ARTIO_ORCHESTRA_SPARK_IMAGE", "")
@@ -101,6 +204,8 @@ def build_command(
         if value:
             configuration["spark.kubernetes.driverEnv.{}".format(variable)] = value
             configuration["spark.executorEnv.{}".format(variable)] = value
+    if credentials is not None:
+        configuration.update(credentials.configuration())
 
     command = [
         "--master",
@@ -293,6 +398,23 @@ class Kubernetes:
         with self._request("DELETE", "{}/{}".format(self._pods(namespace), quote(name, safe=""))):
             pass
 
+    @staticmethod
+    def _secrets(namespace: str) -> str:
+        return "/api/v1/namespaces/{}/secrets".format(quote(namespace, safe=""))
+
+    def create_secret(self, namespace: str, secret: Dict[str, Any]) -> None:
+        with self._request("POST", self._secrets(namespace), secret):
+            pass
+
+    def replace_secret(self, namespace: str, secret: Dict[str, Any]) -> None:
+        name = quote(secret["metadata"]["name"], safe="")
+        with self._request("PUT", "{}/{}".format(self._secrets(namespace), name), secret):
+            pass
+
+    def delete_secret(self, namespace: str, name: str) -> None:
+        with self._request("DELETE", "{}/{}".format(self._secrets(namespace), quote(name, safe=""))):
+            pass
+
 
 def _container_state(pod: Mapping[str, Any]) -> Mapping[str, Any]:
     statuses = pod.get("status", {}).get("containerStatuses") or [{}]
@@ -324,16 +446,81 @@ def _wait_for_exit(client: Kubernetes, namespace: str, name: str, sleep=time.sle
 
 
 def _driver_exit_code(client: Kubernetes, namespace: str, submission_id: str) -> Optional[int]:
-    """The driver's exit status, or None while it runs (waitAppCompletion=false)."""
+    """The driver's exit status, or None while it runs."""
     drivers = client.list_pods(namespace, "{}={},spark-role=driver".format(_SUBMISSION_LABEL, submission_id))
     if not drivers:
         raise KubernetesError("spark-submit finished but no driver pod is labelled {}={}".format(_SUBMISSION_LABEL, submission_id))
-    statuses = drivers[0].get("status", {}).get("containerStatuses") or []
+    driver = drivers[0]
+    statuses = driver.get("status", {}).get("containerStatuses") or []
     for status in statuses:
         if status.get("name") == "spark-kubernetes-driver" or len(statuses) == 1:
             terminated = (status.get("state") or {}).get("terminated")
-            return None if terminated is None else int(terminated.get("exitCode", 70))
+            if terminated is not None:
+                return int(terminated.get("exitCode", 70))
+    phase = driver.get("status", {}).get("phase")
+    if phase == "Succeeded":
+        return 0
+    if phase == "Failed":
+        return 70
     return None
+
+
+def _wait_for_driver(client: Kubernetes, namespace: str, submission_id: str, sleep=time.sleep) -> int:
+    """The driver's exit status, once it has one.
+
+    spark-submit can return while the driver runs
+    (spark.kubernetes.submission.waitAppCompletion=false); the run is not
+    over, nor a success, until the driver has finished."""
+    announced = False
+    while True:
+        status = _driver_exit_code(client, namespace, submission_id)
+        if status is not None:
+            return status
+        if not announced:
+            print("spark-submit returned while the Spark driver runs; waiting for the driver to finish",
+                  file=sys.stderr, flush=True)
+            announced = True
+        sleep(_POLL_SECONDS)
+
+
+class _CredentialRefresher:
+    """Keeps the run's Secret in step with the credential files, which the
+    Agent rewrites when it renews them."""
+
+    def __init__(self, client: Kubernetes, namespace: str, credentials: RunCredentials,
+                 submission_id: str, secret: Dict[str, Any], interval: float) -> None:
+        self._client = client
+        self._namespace = namespace
+        self._credentials = credentials
+        self._submission_id = submission_id
+        self._last = secret
+        self._interval = interval
+        self._stopped = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="credential-refresher", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stopped.set()
+        self._thread.join(timeout=5)
+
+    def refresh(self) -> bool:
+        secret = self._credentials.secret(self._submission_id)
+        if secret["data"] == self._last["data"]:
+            return False
+        self._client.replace_secret(self._namespace, secret)
+        self._last = secret
+        return True
+
+    def _run(self) -> None:
+        while not self._stopped.wait(self._interval):
+            try:
+                if self.refresh():
+                    print("the run's credentials changed; Secret {} updated".format(
+                        self._credentials.secret_name), file=sys.stderr, flush=True)
+            except (ConfigurationError, KubernetesError) as error:
+                print("could not update the run's credentials: {}".format(error), file=sys.stderr, flush=True)
 
 
 def _delete_drivers(client: Kubernetes, namespace: str, submission_id: str) -> None:
@@ -344,6 +531,9 @@ def _delete_drivers(client: Kubernetes, namespace: str, submission_id: str) -> N
         print("could not delete the Spark driver: {}".format(error), file=sys.stderr)
 
 
+CREDENTIAL_REFRESH_SECONDS = 30.0
+
+
 def run_submitter(
     client: Kubernetes,
     namespace: str,
@@ -351,6 +541,36 @@ def run_submitter(
     submission_id: Optional[str] = None,
     output: TextIO = sys.stdout,
     sleep=time.sleep,
+    credentials: Optional[RunCredentials] = None,
+    refresh_seconds: float = CREDENTIAL_REFRESH_SECONDS,
+) -> int:
+    refresher = None
+    if credentials is not None and credentials.files:
+        secret = credentials.secret(submission_id or "")
+        client.create_secret(namespace, secret)
+        print("run credentials Secret {}/{} created".format(namespace, credentials.secret_name),
+              file=sys.stderr, flush=True)
+        refresher = _CredentialRefresher(client, namespace, credentials, submission_id or "", secret, refresh_seconds)
+        refresher.start()
+    try:
+        return _submit(client, namespace, pod, submission_id, output, sleep)
+    finally:
+        if refresher is not None:
+            refresher.stop()
+            try:
+                client.delete_secret(namespace, credentials.secret_name)
+            except KubernetesError as error:
+                print("could not delete the run's credentials Secret {}: {}".format(
+                    credentials.secret_name, error), file=sys.stderr)
+
+
+def _submit(
+    client: Kubernetes,
+    namespace: str,
+    pod: Dict[str, Any],
+    submission_id: Optional[str],
+    output: TextIO,
+    sleep,
 ) -> int:
     name = client.create_pod(namespace, pod)
     print("spark-submit pod {}/{} created".format(namespace, name), file=sys.stderr, flush=True)
@@ -360,7 +580,7 @@ def run_submitter(
         status = _wait_for_exit(client, namespace, name, sleep)
         if status != 0 or submission_id is None:
             return status
-        driver = _driver_exit_code(client, namespace, submission_id)
+        driver = _wait_for_driver(client, namespace, submission_id, sleep)
         if driver:
             print("the Spark driver exited with status {}".format(driver), file=sys.stderr)
             return driver
@@ -386,17 +606,22 @@ def _terminate(signum, frame):
 
 def main(arguments: Sequence[str], environment: Mapping[str, str] = os.environ) -> int:
     submission_id = uuid.uuid4().hex
+    credentials = RunCredentials.from_environment(environment, credentials_secret_name(environment, submission_id))
     try:
-        command = build_command(environment, arguments, submission_id)
+        command = build_command(environment, arguments, submission_id, credentials)
         pod = submitter_pod(environment, command)
+        if credentials is not None:
+            credentials.secret(submission_id)  # every file readable before anything is created
     except ConfigurationError as error:
         print(str(error), file=sys.stderr)
         return 64
     namespace = environment.get("ARTIO_ORCHESTRA_SPARK_NAMESPACE", "default")
     signal.signal(signal.SIGTERM, _terminate)
     try:
-        return run_submitter(Kubernetes.in_cluster(environment), namespace, pod, submission_id)
-    except KubernetesError as error:
+        return run_submitter(
+            Kubernetes.in_cluster(environment), namespace, pod, submission_id, credentials=credentials
+        )
+    except (KubernetesError, ConfigurationError) as error:
         print(str(error), file=sys.stderr)
         return 70
 

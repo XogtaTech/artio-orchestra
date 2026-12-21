@@ -40,9 +40,11 @@
               "type": "integer",
               "minimum": 5
             }
-          }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     },
     "postgresTls": {
       "type": "object",
@@ -55,7 +57,8 @@
           "type": "string",
           "minLength": 1
         }
-      }
+      },
+      "additionalProperties": false
     },
     "master": {
       "type": "object",
@@ -100,7 +103,8 @@
               "type": "string",
               "minLength": 1
             }
-          }
+          },
+          "additionalProperties": false
         },
         "serviceAccount": {
           "type": "object",
@@ -140,7 +144,8 @@
                 }
               }
             }
-          ]
+          ],
+          "additionalProperties": false
         },
         "podLabels": {
           "type": "object",
@@ -173,9 +178,11 @@
                 "enabled": {
                   "type": "boolean"
                 }
-              }
+              },
+              "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "auth": {
           "type": "object",
@@ -222,12 +229,22 @@
               "type": "integer",
               "minimum": 1
             },
+            "jwksMaxStaleSeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
             "trustedProxies": {
               "type": "array",
               "items": {
                 "type": "string",
                 "minLength": 1
               }
+            },
+            "adminRole": {
+              "type": "string"
+            },
+            "headerRolesTrusted": {
+              "type": "boolean"
             }
           },
           "allOf": [
@@ -271,7 +288,8 @@
                 }
               }
             }
-          ]
+          ],
+          "additionalProperties": false
         },
         "identityExchange": {
           "type": "object",
@@ -385,7 +403,8 @@
                       ]
                     }
                   }
-                ]
+                ],
+                "additionalProperties": false
               }
             },
             "issuer": {
@@ -416,7 +435,8 @@
                   "type": "string",
                   "minLength": 1
                 }
-              }
+              },
+              "additionalProperties": false
             }
           },
           "allOf": [
@@ -436,7 +456,8 @@
                 }
               }
             }
-          ]
+          ],
+          "additionalProperties": false
         },
         "observability": {
           "type": "object",
@@ -470,9 +491,11 @@
                     "type": "string"
                   }
                 }
-              }
+              },
+              "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "health": {
           "type": "object",
@@ -483,8 +506,13 @@
             "workerMaxAgeSeconds": {
               "type": "number",
               "exclusiveMinimum": 0
+            },
+            "probeTimeoutSeconds": {
+              "type": "number",
+              "exclusiveMinimum": 0
             }
-          }
+          },
+          "additionalProperties": false
         },
         "consumerRetry": {
           "type": "object",
@@ -506,7 +534,8 @@
               "type": "number",
               "exclusiveMinimum": 0
             }
-          }
+          },
+          "additionalProperties": false
         },
         "networkPolicy": {
           "type": "object",
@@ -553,7 +582,8 @@
                 }
               }
             }
-          ]
+          ],
+          "additionalProperties": false
         },
         "scheduler": {
           "type": "object",
@@ -579,7 +609,8 @@
               "type": "integer",
               "minimum": 1
             }
-          }
+          },
+          "additionalProperties": false
         },
         "evidenceArchive": {
           "type": "object",
@@ -616,8 +647,13 @@
             },
             "resources": {
               "type": "object"
+            },
+            "verifyMaxBehind": {
+              "type": "integer",
+              "minimum": 0
             }
-          }
+          },
+          "additionalProperties": false
         },
         "notifications": {
           "type": "object",
@@ -658,7 +694,8 @@
               "type": "number",
               "exclusiveMinimum": 0
             }
-          }
+          },
+          "additionalProperties": false
         },
         "image": {
           "type": "object",
@@ -682,9 +719,30 @@
                 "Never"
               ]
             }
-          }
+          },
+          "additionalProperties": false
+        },
+        "updateStrategy": {
+          "enum": [
+            "",
+            "RollingUpdate",
+            "Recreate"
+          ]
+        },
+        "resources": {
+          "type": "object",
+          "properties": {
+            "requests": {
+              "type": "object"
+            },
+            "limits": {
+              "type": "object"
+            }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     },
     "kafka": {
       "type": "object",
@@ -701,9 +759,13 @@
           "type": "string",
           "minLength": 1
         }
-      }
+      },
+      "additionalProperties": false
     },
     "airflow": {
+      "type": "object"
+    },
+    "global": {
       "type": "object"
     }
   },
@@ -735,7 +797,9 @@
             "UDP"
           ]
         }
-      }
+      },
+      "additionalProperties": false
     }
-  }
+  },
+  "additionalProperties": false
 }

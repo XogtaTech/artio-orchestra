@@ -17,7 +17,8 @@
           "properties": {
             "size": {"type": "string", "pattern": "^[1-9][0-9]*(Gi|Ti)$"},
             "storageClass": {"type": "string"}
-          }
+          },
+          "additionalProperties": false
         },
         "external": {
           "type": "object",
@@ -26,9 +27,16 @@
             "enabled": {"type": "boolean"},
             "type": {"enum": ["loadbalancer", "nodeport"]},
             "bootstrapHost": {"type": "string", "minLength": 1}
-          }
+          },
+          "additionalProperties": false
+        },
+        "resources": {
+          "type": "object",
+          "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}},
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     },
     "topics": {
       "type": "object",
@@ -40,7 +48,8 @@
         "outcomes": {"$ref": "#/definitions/topic"},
         "heartbeats": {"$ref": "#/definitions/topic"},
         "deadLetters": {"$ref": "#/definitions/topic"}
-      }
+      },
+      "additionalProperties": false
     },
     "tenants": {
       "type": "array",
@@ -58,12 +67,15 @@
               "properties": {
                 "id": {"$ref": "#/definitions/id"},
                 "agentId": {"$ref": "#/definitions/id"}
-              }
+              },
+              "additionalProperties": false
             }
           }
-        }
+        },
+        "additionalProperties": false
       }
-    }
+    },
+    "global": {"type": "object"}
   },
   "definitions": {
     "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"},
@@ -73,7 +85,9 @@
       "properties": {
         "partitions": {"type": "integer", "minimum": 1},
         "retentionMs": {"type": "integer", "minimum": 60000}
-      }
+      },
+      "additionalProperties": false
     }
-  }
+  },
+  "additionalProperties": false
 }

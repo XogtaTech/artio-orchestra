@@ -97,7 +97,7 @@ class OutcomeReporter:
         ended_at: datetime,
         result: DriverResult,
     ) -> Outcome:
-        committed, state = committed_pending(result)
+        committed, state = committed_pending(result, started_at)
         evidence_attributes = self._governance.collect(
             result.governance_handoff,
             result.extra_attributes,
@@ -227,20 +227,21 @@ class OutcomeReporter:
         return outcome
 
 
-def committed_pending(result: DriverResult):
+def committed_pending(result: DriverResult, started_at: Optional[datetime] = None):
     """Whether a finished execution committed its data with something left to
     do (artio-run exit 3), and the run state it reported.
 
     Exit 3 counts only from a job that speaks artio-run's contract: a governed
     dispatch, or one whose stderr carries artio-run's committed-run report.
-    Anything else that exits 3 failed.
+    Anything else that exits 3 failed. The run state is read only from a file
+    this execution wrote, for the run its report names (``run_state``).
     """
     if result.exit_code != COMMITTED_PENDING_EXIT_CODE:
         return False, None
     report = committed_report(result.error)
     if report is None and result.governance_handoff is None:
         return False, None
-    return True, run_state(report)
+    return True, run_state(report, started_at)
 
 
 def _utc_now_millis() -> datetime:

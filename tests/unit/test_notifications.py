@@ -245,3 +245,19 @@ def test_pagerduty_route_requires_routing_key() -> None:
         WebhookNotificationTransport({
             "pager": {"type": "pagerduty", "url": "https://events.example.test"}
         }).send(notification)
+
+@pytest.mark.parametrize("route, unknown", [
+    ({"type": "pagerduty", "url": "https://events.example.test", "routing-key": "r1"}, "routing-key"),
+    ({"type": "pagerduty", "url": "https://events.example.test", "routing_key": "r1", "sevrity": "info"}, "sevrity"),
+    ({"type": "slack", "url": "https://hooks.slack.test/1", "channel": "#ops"}, "channel"),
+    ({"type": "email", "url": "https://mail.example.test", "to": "ops@example.test", "cc": "x@example.test"}, "cc"),
+])
+def test_a_route_with_an_unknown_key_is_refused(route, unknown) -> None:
+    from artio_orchestra_master.app import NotificationDeliverySettings
+
+    with pytest.raises(ValueError, match="unknown key\\(s\\): {}".format(unknown)):
+        NotificationDeliverySettings.from_environment({
+            "ARTIO_ALLOW_ENV_SECRETS": "1",
+            "ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS": json.dumps({"ops": route}),
+            "ARTIO_ORCHESTRA_POSTGRES_DSN": "postgresql://orchestra@db.example.test/orchestra",
+        })

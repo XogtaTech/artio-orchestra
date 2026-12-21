@@ -86,6 +86,8 @@ spec:
               value: {{ .Values.master.auth.jwksCacheSeconds | quote }}
             - name: ARTIO_ORCHESTRA_OIDC_JWKS_MIN_REFRESH_SECONDS
               value: {{ .Values.master.auth.jwksMinRefreshSeconds | quote }}
+            - name: ARTIO_ORCHESTRA_OIDC_JWKS_MAX_STALE_SECONDS
+              value: {{ .Values.master.auth.jwksMaxStaleSeconds | quote }}
             {{- include "artio-orchestra-master.identityExchangeApiEnv" . | nindent 12 }}
             {{- if eq .Values.master.auth.mode "jwt" }}
             - name: ARTIO_ORCHESTRA_OIDC_HMAC_SECRET_FILE

@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import importlib.util
 import io
@@ -49,7 +50,7 @@ def run_entrypoint(
         **extra_environment,
     }
 
-    def fake_run(client, namespace, pod, submission_id=None, output=None, sleep=None):
+    def fake_run(client, namespace, pod, submission_id=None, output=None, sleep=None, credentials=None):
         for argument in pod["spec"]["containers"][0]["args"]:
             print(argument)
         return 0
@@ -232,6 +233,17 @@ class FakeKubernetes:
     def delete_pod(self, namespace: str, name: str) -> None:
         self.calls.append("delete " + name)
 
+    def create_secret(self, namespace: str, secret: Dict[str, Any]) -> None:
+        self.calls.append("create secret " + secret["metadata"]["name"])
+        self.secret = secret
+
+    def replace_secret(self, namespace: str, secret: Dict[str, Any]) -> None:
+        self.calls.append("replace secret " + secret["metadata"]["name"])
+        self.secret = secret
+
+    def delete_secret(self, namespace: str, name: str) -> None:
+        self.calls.append("delete secret " + name)
+
 
 def pod_state(phase: str, state: Dict[str, Any]) -> Dict[str, Any]:
     return {"status": {"phase": phase, "containerStatuses": [{"name": "spark-submit", "state": state}]}}
@@ -283,12 +295,144 @@ def test_spark_submit_failure_is_the_exit_status() -> None:
     assert not [call for call in client.calls if call.startswith("list")]
 
 
-def test_running_driver_after_submit_is_success_without_wait_for_completion() -> None:
-    runner = load_runner()
-    running = {"metadata": {"name": "d"}, "status": {"containerStatuses": [{"name": "spark-kubernetes-driver", "state": {"running": {}}}]}}
-    client = FakeKubernetes([pod_state("Succeeded", {"terminated": {"exitCode": 0}})], [running])
+def running_driver() -> Dict[str, Any]:
+    return {"metadata": {"name": "d"}, "status": {"phase": "Running", "containerStatuses": [
+        {"name": "spark-kubernetes-driver", "state": {"running": {}}}]}}
 
-    assert submit(runner, client) == 0
+
+class DriverSequence(FakeKubernetes):
+    """The driver pod moves through the given states, one per listing."""
+
+    def __init__(self, submitter, drivers) -> None:
+        super().__init__(submitter)
+        self.sequence = list(drivers)
+
+    def list_pods(self, namespace: str, label_selector: str) -> List[Dict[str, Any]]:
+        self.calls.append("list " + label_selector)
+        return [self.sequence.pop(0) if len(self.sequence) > 1 else self.sequence[0]]
+
+
+@pytest.mark.parametrize("final, expected", [(terminated_driver(0), 0), (terminated_driver(1), 1)])
+def test_a_running_driver_is_waited_for_never_reported_as_success(final, expected) -> None:
+    # spark.kubernetes.submission.waitAppCompletion=false: spark-submit exits
+    # 0 while the driver runs. The run ends with the driver, not before it.
+    runner = load_runner()
+    client = DriverSequence([pod_state("Succeeded", {"terminated": {"exitCode": 0}})],
+                            [running_driver(), running_driver(), final])
+
+    assert submit(runner, client) == expected
+    assert len([call for call in client.calls if call.startswith("list")]) == 3
+    assert client.calls[-1] == "delete job-submit-abcde"
+
+
+def test_a_driver_pod_that_failed_without_a_container_status_fails_the_run() -> None:
+    runner = load_runner()
+    evicted = {"metadata": {"name": "d"}, "status": {"phase": "Failed", "reason": "Evicted"}}
+    client = DriverSequence([pod_state("Succeeded", {"terminated": {"exitCode": 0}})], [running_driver(), evicted])
+
+    assert submit(runner, client) == 70
+
+
+def test_cancelling_while_waiting_for_the_driver_deletes_it() -> None:
+    runner = load_runner()
+    client = DriverSequence([pod_state("Succeeded", {"terminated": {"exitCode": 0}})], [running_driver()])
+
+    def cancelled(_seconds):
+        raise SystemExit(143)
+
+    with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
+        runner.run_submitter(client, "finance", {"kind": "Pod"}, "f00d", io.StringIO(), sleep=cancelled)
+    assert "delete d" in client.calls
+
+
+def credential_environment(tmp_path: Path) -> Dict[str, str]:
+    token = tmp_path / "token"
+    token.write_text("run-token-1")
+    vault = tmp_path / "vault.json"
+    vault.write_text('{"lease": "l1"}')
+    return {
+        "ARTIO_ORCHESTRA_SPARK_APPLICATION": "gs://artifacts/ledger.py",
+        "ARTIO_ORCHESTRA_SPARK_IMAGE": "registry.example/spark:3.5",
+        "ARTIO_ORCHESTRA_SPARK_NAME": "ledger",
+        "ARTIO_REVEAL_TOKEN_FILE": str(token),
+        "ARTIO_ORCHESTRA_VAULT_CREDENTIALS_FILE": str(vault),
+        "ARTIO_ORCHESTRA_WORKLOAD_TOKEN_EXPIRES_AT": "2026-12-20T10:00:00Z",
+    }
+
+
+def test_the_runs_credentials_reach_the_driver_and_executors(tmp_path: Path) -> None:
+    runner = load_runner()
+    environment = credential_environment(tmp_path)
+    credentials = runner.RunCredentials.from_environment(
+        environment, runner.credentials_secret_name(environment, "f00dcafe0123456789"))
+    command = runner.build_command(environment, [], "f00d", credentials)
+    conf = dict(command[index + 1].split("=", 1) for index, item in enumerate(command) if item == "--conf")
+    mount = runner.CREDENTIAL_MOUNT
+
+    assert credentials.secret_name == "ledger-f00dcafe0123-credentials"
+    for role in ("driver", "executor"):
+        assert conf["spark.kubernetes.{}.secrets.ledger-f00dcafe0123-credentials".format(role)] == mount
+    for prefix in ("spark.kubernetes.driverEnv.", "spark.executorEnv."):
+        assert conf[prefix + "ARTIO_REVEAL_TOKEN_FILE"] == mount + "/artio-reveal-token-file"
+        assert conf[prefix + "ARTIO_ORCHESTRA_VAULT_CREDENTIALS_FILE"] == mount + "/artio-orchestra-vault-credentials-file"
+        assert conf[prefix + "ARTIO_ORCHESTRA_WORKLOAD_TOKEN_EXPIRES_AT"] == "2026-12-20T10:00:00Z"
+    # The token itself is never on the command line.
+    assert "run-token-1" not in " ".join(command)
+
+    secret = credentials.secret("f00d")
+    assert base64.b64decode(secret["data"]["artio-reveal-token-file"]) == b"run-token-1"
+    assert secret["metadata"]["labels"]["artio-orchestra-submission"] == "f00d"
+
+
+def test_the_credentials_secret_lives_exactly_as_long_as_the_run(tmp_path: Path) -> None:
+    runner = load_runner()
+    environment = credential_environment(tmp_path)
+    credentials = runner.RunCredentials.from_environment(environment, "ledger-f00d-credentials")
+    client = DriverSequence([pod_state("Succeeded", {"terminated": {"exitCode": 0}})],
+                            [running_driver(), terminated_driver(0)])
+
+    with contextlib.redirect_stderr(io.StringIO()):
+        code = runner.run_submitter(client, "finance", {"kind": "Pod"}, "f00d", io.StringIO(),
+                                    sleep=lambda _: None, credentials=credentials, refresh_seconds=3600)
+
+    assert code == 0
+    assert client.calls[0] == "create secret ledger-f00d-credentials"
+    assert client.calls[1] == "create"
+    assert client.calls[-1] == "delete secret ledger-f00d-credentials"
+
+
+def test_renewed_credentials_update_the_secret(tmp_path: Path) -> None:
+    runner = load_runner()
+    environment = credential_environment(tmp_path)
+    credentials = runner.RunCredentials.from_environment(environment, "ledger-f00d-credentials")
+    client = FakeKubernetes([pod_state("Succeeded", {"terminated": {"exitCode": 0}})])
+    secret = credentials.secret("f00d")
+    refresher = runner._CredentialRefresher(client, "finance", credentials, "f00d", secret, 3600)
+
+    assert refresher.refresh() is False
+    Path(environment["ARTIO_REVEAL_TOKEN_FILE"]).write_text("run-token-2")
+    assert refresher.refresh() is True
+    assert client.calls == ["replace secret ledger-f00d-credentials"]
+    assert base64.b64decode(client.secret["data"]["artio-reveal-token-file"]) == b"run-token-2"
+
+
+def test_an_unreadable_credential_file_fails_before_anything_is_created(tmp_path: Path) -> None:
+    runner = load_runner()
+    environment = credential_environment(tmp_path)
+    environment["ARTIO_REVEAL_TOKEN_FILE"] = str(tmp_path / "missing")
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        assert runner.main([], environment) == 64
+    assert "ARTIO_REVEAL_TOKEN_FILE names a file that cannot be read" in stderr.getvalue()
+
+
+def test_credential_variables_cannot_be_overridden_by_spark_configuration(tmp_path: Path) -> None:
+    runner = load_runner()
+    environment = credential_environment(tmp_path)
+    for key in ("spark.kubernetes.driverEnv.ARTIO_REVEAL_TOKEN_FILE", "spark.executorEnv.AWS_PROFILE"):
+        environment["ARTIO_ORCHESTRA_SPARK_CONF_JSON"] = json.dumps({key: "/tmp/elsewhere"})
+        with pytest.raises(runner.ConfigurationError, match="override"):
+            runner.build_command(environment, [])
 
 
 def test_missing_driver_pod_is_an_error() -> None:
@@ -344,7 +488,15 @@ class FakeApi(BaseHTTPRequestHandler):
         if self.path == "/api/v1/namespaces/forbidden/pods":
             self._reply(403, {"message": "pods is forbidden"})
             return
+        if "generateName" not in body["metadata"]:
+            self._reply(201, body)
+            return
         self._reply(201, {"metadata": {"name": body["metadata"]["generateName"] + "x1"}})
+
+    def do_PUT(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeApi.requests.append(("PUT", self.path, self.headers["Authorization"], body))
+        self._reply(200, body)
 
     def do_GET(self) -> None:
         FakeApi.requests.append(("GET", self.path, self.headers["Authorization"], None))
@@ -389,6 +541,27 @@ def test_kubernetes_client_speaks_the_pod_api() -> None:
         ("POST", "/api/v1/namespaces/forbidden/pods"),
     ]
     assert {authorization for _, _, authorization, _ in FakeApi.requests} == {"Bearer token-1"}
+
+
+def test_kubernetes_client_speaks_the_secret_api() -> None:
+    runner = load_runner()
+    FakeApi.requests = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FakeApi)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    secret = {"metadata": {"name": "ledger-f00d-credentials"}, "data": {"k": "dg=="}}
+    try:
+        client = runner.Kubernetes("http://127.0.0.1:{}".format(server.server_port), "token-1", None)
+        client.create_secret("finance", secret)
+        client.replace_secret("finance", secret)
+        client.delete_secret("finance", "ledger-f00d-credentials")
+    finally:
+        server.shutdown()
+
+    assert [(method, path) for method, path, _, _ in FakeApi.requests] == [
+        ("POST", "/api/v1/namespaces/finance/secrets"),
+        ("PUT", "/api/v1/namespaces/finance/secrets/ledger-f00d-credentials"),
+        ("DELETE", "/api/v1/namespaces/finance/secrets/ledger-f00d-credentials"),
+    ]
 
 
 def test_in_cluster_client_verifies_the_cluster_ca(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

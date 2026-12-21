@@ -7,6 +7,7 @@ later — signed by the Agent that ran it, and only for that run.
 """
 
 import json
+import os
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
@@ -211,6 +212,92 @@ def test_any_other_job_that_exits_3_has_failed() -> None:
 
     assert outcome.status is OutcomeStatus.FAILED
     assert outcome.envelope.extra_attributes == b""
+
+
+# ── the run state belongs to this run ──────────────────────────────────────
+
+
+def _state_now(result: DriverResult, started_at=None) -> dict:
+    work = work_dispatch()
+    started_at = started_at or datetime.now(timezone.utc)
+    outcome = reporter().final(work, "agent-run-1", started_at, started_at, result)
+    assert outcome.status is OutcomeStatus.COMMITTED_PENDING
+    return json.loads(outcome.envelope.extra_attributes)[RUN_STATE_KEY]
+
+
+def _ignored(state: dict, reason: str) -> None:
+    assert reason in state["state_unavailable"]
+    # Nothing from the file is reported as this run's.
+    for name in ("guidance", "evidence", "data", "checkpoint", "contract", "state_path"):
+        assert name not in state
+    assert state["pending"] == []
+    assert state["rows_must_not_be_resent"] is True
+
+
+def test_a_state_file_left_by_an_earlier_run_is_ignored(tmp_path) -> None:
+    state_path = write_run_state(tmp_path / "runs" / "r1")
+    an_hour_ago = datetime.now(timezone.utc).timestamp() - 3600
+    os.utime(state_path, (an_hour_ago, an_hour_ago))
+
+    state = _state_now(DriverResult(exit_code=3, error=artio_run_report(state_path)))
+
+    _ignored(state, "before this execution started")
+    assert state["native_run_id"] == NATIVE_RUN_ID
+
+
+def test_another_runs_state_file_is_ignored(tmp_path) -> None:
+    # The report names this run; the file it points at is another run's.
+    state_path = write_run_state(tmp_path / "runs" / "other", run_id="9f8e7d-other-run")
+
+    state = _state_now(DriverResult(exit_code=3, error=artio_run_report(state_path)))
+
+    _ignored(state, "'9f8e7d-other-run', not this run's '{}'".format(NATIVE_RUN_ID))
+    assert state["native_run_id"] == NATIVE_RUN_ID
+
+
+def test_a_state_file_outside_its_runs_directory_is_ignored(tmp_path) -> None:
+    # Copied (or pointed) somewhere other than the run directory it records.
+    state_path = write_run_state(tmp_path / "elsewhere", run_dir=str(tmp_path / "runs" / "r1"))
+
+    _ignored(_state_now(DriverResult(exit_code=3, error=artio_run_report(state_path))),
+             "not in its run's own directory")
+
+
+def test_a_state_file_reached_through_a_symlink_is_ignored(tmp_path) -> None:
+    real = write_run_state(tmp_path / "runs" / "r1")
+    linked = tmp_path / "runs" / "r2"
+    linked.mkdir()
+    (linked / "run-state.json").symlink_to(real)
+
+    _ignored(_state_now(DriverResult(exit_code=3, error=artio_run_report(linked / "run-state.json"))),
+             "symbolic link")
+
+
+def test_a_governed_runs_state_must_name_the_run_its_bundle_is_for(tmp_path) -> None:
+    _, handoff = GovernanceHandoffManager(spool(tmp_path)).prepare_local(governed_plan())
+    handoff.evidence_path.write_text(json.dumps(
+        signed_bundle(work_dispatch().envelope.message_id, native_run_id="this-dispatch-run")))
+    # The job's report and its state agree with each other, but not with the
+    # run this dispatch's evidence describes.
+    state_path = write_run_state(tmp_path / "runs" / "r1")
+
+    state = _state_now(DriverResult(
+        exit_code=3, error=artio_run_report(state_path), governance_handoff=handoff))
+
+    assert "this dispatch's evidence is for run 'this-dispatch-run'" in state["state_unavailable"]
+    assert state["native_run_id"] == "this-dispatch-run"
+    assert "guidance" not in state
+
+
+def test_this_runs_fresh_state_file_is_read(tmp_path) -> None:
+    started = datetime.now(timezone.utc) - timedelta(seconds=30)
+    state_path = write_run_state(tmp_path / "runs" / "r1")
+
+    state = _state_now(DriverResult(exit_code=3, error=artio_run_report(state_path)), started)
+
+    assert "state_unavailable" not in state
+    assert state["state_path"] == str(state_path)
+    assert state["pending"] == ["evidence"]
 
 
 def test_committed_pending_is_its_own_status_on_the_wire(tmp_path) -> None:

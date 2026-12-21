@@ -72,6 +72,10 @@ spec:
                   value: {{ $uri | quote }}
                 - name: ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_PAGE_SIZE
                   value: {{ $archive.pageSize | quote }}
+                {{- if eq $command "verify" }}
+                - name: ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_MAX_BEHIND
+                  value: {{ $archive.verifyMaxBehind | quote }}
+                {{- end }}
                 {{- if not $file }}
                 - name: ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_S3_RETENTION_DAYS
                   value: {{ $archive.s3RetentionDays | quote }}

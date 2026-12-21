@@ -2,6 +2,65 @@
 
 ## Unreleased
 
+### Security: OIDC keys are fetched over https, checked, and not trusted forever
+
+- `ARTIO_ORCHESTRA_OIDC_JWKS_URL` and `ARTIO_ORCHESTRA_OIDC_ISSUER` must be
+  `https://`; the Master refuses to start otherwise (it accepted `http` to
+  any host). A redirect that leaves https is not followed. Plain `http` is
+  allowed only to a loopback address and only with
+  `ARTIO_ALLOW_LOOPBACK_HTTP=1` (development; logged). The same rule now
+  applies to Orchestra's identity issuer URL and identity-exchange endpoints,
+  which accepted loopback `http` without the flag.
+- A failed JWKS refresh keeps the last good keys only until they are
+  `ARTIO_ORCHESTRA_OIDC_JWKS_MAX_STALE_SECONDS` old (default 86400; chart
+  `master.auth.jwksMaxStaleSeconds`); after that every token is refused until
+  a refresh succeeds. Before, a revoked key stayed trusted for as long as the
+  identity provider was unreachable.
+- A JWKS with two signing keys under one `kid` is refused whole (one used to
+  overwrite the other), and RSA keys under 2048 bits are ignored.
+
+### Security: a committed run's state is read only from its own run
+
+The Agent used the `run-state.json` named in a job's stderr whatever run it
+belonged to. It now takes it only when its `run_id` is the run the report
+names, it is `<run_dir>/run-state.json` for its own `run_dir` (no symbolic
+link), it was written after the execution started, and, for a governed
+dispatch, the evidence bundle names the same run. Otherwise the outcome is
+still `COMMITTED_PENDING` (rows must not be resent) and `state_unavailable`
+says why the file was ignored.
+
+### Security: the Spark runner waits for the driver and passes the run's credentials
+
+- The runner no longer reports success while the driver runs: with
+  `spark.kubernetes.submission.waitAppCompletion=false` it waits for the
+  driver pod's terminal state and exits with the driver's status. Rehearsed
+  on kind: a failing application submitted without waiting now fails the run.
+- The run's vault workload token and cloud credential files reach the driver
+  and executors through a per-run Secret mounted at
+  `/var/run/secrets/artio-orchestra/run`, kept in step with the Agent's
+  renewals and deleted when the run ends. The runner's service account needs
+  `create`, `update` and `delete` on `secrets` for such runs.
+
+### Security: evidence archive `verify` reports an archive that is behind
+
+`verify` counts the records after the last archived segment and reports
+`verified, NOT CURRENT: behind by N record(s)` (`current`, `behind` in
+`--json`; gauge `artio_orchestra_evidence_archive_behind_records`). It exits
+non-zero when a project is more than `--max-behind` records behind (default
+10000, `ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_MAX_BEHIND`, chart
+`master.evidenceArchive.verifyMaxBehind`) or, with `--require-complete`,
+behind at all. It used to pass an archive missing any number of records.
+
+### Security: Orchestra's own configuration is decoded strictly
+
+- Every chart's values schema refuses keys it does not declare
+  (`additionalProperties: false` on each described object), so a misspelt key
+  fails `helm install` rather than leaving a setting at its default. Keys the
+  charts read but the schemas did not declare are now declared, among them
+  the PostgreSQL chart's `fullnameOverride`, which the kind smoke uses.
+- A notification route with a key its type does not read (`routing-key`,
+  `sevrity`) is refused at startup, naming the key.
+
 ### Security: the in-cluster PostgreSQL chart is hardened
 
 `deploy/helm/postgres` (dev and smoke only; production uses an external

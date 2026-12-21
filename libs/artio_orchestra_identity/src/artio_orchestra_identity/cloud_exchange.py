@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
 from artio_orchestra_identity.exchange import SPEC_VERSION, decode_handle
-from artio_orchestra_identity.oidc_issuer import is_loopback_host
+from artio_orchestra_identity.oidc_issuer import require_https_url
 
 
 AUDIT_LOGGER = logging.getLogger("artio-orchestra.identity.exchange")
@@ -136,8 +136,8 @@ class EndpointPolicy:
             parts = urlsplit(origin)
             if parts.scheme not in ("https", "http") or not parts.hostname or parts.path not in ("", "/"):
                 raise ValueError("allowed exchange endpoint must be an origin like https://host[:port]")
-            if parts.scheme == "http" and not is_loopback_host(parts.hostname):
-                raise ValueError("allowed exchange endpoint over http must be a loopback address")
+            if parts.scheme == "http":
+                require_https_url(origin, "allowed exchange endpoint {}".format(origin))
             origins.add(self._origin(parts))
         self._origins = frozenset(origins)
 
