@@ -41,6 +41,38 @@ None of them can be set through `ARTIO_ORCHESTRA_SPARK_CONF_JSON`, and no
 credential appears on the `spark-submit` command line. A credential file that
 cannot be read fails the run (exit 64) before anything is created.
 
+Behind an egress proxy, set `HTTPS_PROXY` (or `https_proxy`, an `http://`
+CONNECT proxy, credentials allowed) and `NO_PROXY` on the runner. The runner
+hands them to the driver and the executors:
+
+- as environment (`HTTPS_PROXY`, `https_proxy`, `NO_PROXY`, `no_proxy`), for
+  Python and the cloud SDKs;
+- as `-Dhttps.proxyHost`, `-Dhttps.proxyPort` and `-Dhttp.nonProxyHosts`
+  appended to `spark.driver.extraJavaOptions` and
+  `spark.executor.extraJavaOptions`, for the JVM; the abfs connector uses these;
+- as `spark.hadoop.fs.s3a.proxy.host`/`.port` and
+  `spark.hadoop.fs.gs.proxy.address`, unless the connector's endpoint
+  (`fs.s3a.endpoint`, `fs.gs.storage.root.url`, or the public default) is in
+  `NO_PROXY`.
+
+A setting the job makes itself in `ARTIO_ORCHESTRA_SPARK_CONF_JSON` wins: its
+own `-Dhttps.proxyHost`, `fs.s3a.proxy.*`, `fs.gs.proxy.*`, or a
+`driverEnv`/`executorEnv`/`secretKeyRef` proxy variable is kept, with a
+warning when it differs. Loopback, link-local/metadata and the Kubernetes API
+(`kubernetes.default.svc` and `KUBERNETES_SERVICE_HOST`) are always added to
+`NO_PROXY` and `http.nonProxyHosts`, so the driver's service-account calls
+never reach the proxy; the `spark-submit` pod gets no proxy at all. The runner
+prints one warning naming the proxy as `host:port`.
+
+A proxy URL with credentials reaches the driver and executors only through the
+run's Secret (`spark.kubernetes.{driver,executor}.secretKeyRef`); Spark
+configuration, which the submit pod's spec shows, carries host and port only,
+so the JVM and the s3a/gcs connectors get no proxy credentials. The JVM cannot
+use an `https://` proxy and has no CIDR or port matching in
+`http.nonProxyHosts` (an IPv4 network on an octet boundary becomes a wildcard;
+others are named in a warning). A malformed or `https://` proxy value fails
+the run with exit status 64, naming the variable.
+
 A submit pod that cannot start (`ErrImagePull`, `ImagePullBackOff`,
 `InvalidImageName`, `CreateContainerConfigError`) fails the run at once.
 
@@ -72,7 +104,8 @@ Optional environment:
 Kubernetes permissions, in the Spark namespace:
 
 - the runner pod's service account: `create`, `get`, `list` and `delete` on
-  `pods`, and `get` on `pods/log`; when the run has credentials, also
+  `pods`, and `get` on `pods/log`; when the run has credentials (a proxy URL
+  with credentials included), also
   `create`, `update` and `delete` on `secrets`;
 - `ARTIO_ORCHESTRA_SPARK_SERVICE_ACCOUNT`: what `spark-submit` and the driver
   need, as in Spark's Kubernetes guide (`pods`, `services`, `configmaps` and,
