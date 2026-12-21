@@ -127,9 +127,16 @@ _ALWAYS_DIRECT = (
 # text against * wildcards (leading or trailing) without case, IPv6 in
 # brackets, and does not drop a trailing dot, so a name is listed with and
 # without one; an IPv4 address is also listed in its IPv4-mapped IPv6 form.
+# The metadata and loopback addresses are also listed as the JDK reads other
+# spellings of them (one decimal number, two parts, NAT64, IPv6 in full);
+# inet_aton's hex and octal forms, which the JDK does not read as addresses,
+# cannot be named without matching ordinary names.
 _JVM_ALWAYS_DIRECT = (
     "localhost", "localhost.", "*.localhost", "*.localhost.", "127.*", "[::ffff:127.*", "[::1]",
     "169.254.*", "[::ffff:169.254.*", "[fe8*", "[fe9*", "[fea*", "[feb*", "[fd00:ec2::254]", "[fd00:ec2::23]",
+    "[64:ff9b::127.*", "[64:ff9b::7f00:1]", "[64:ff9b::169.254.*", "[64:ff9b::a9fe:*", "[64:ff9b:0:0:0:0:a9fe:*",
+    "[fd00:ec2:0:0:0:0:0:254]", "[fd00:ec2:0:0:0:0:0:23]", "2130706433", "2852039166", "169.16689662",
+    "2852039170", "169.16689666", "2852039191", "169.16689687",
     "metadata.google.internal", "metadata.google.internal.", "kubernetes.default", "kubernetes.default.",
     "kubernetes.default.svc", "kubernetes.default.svc.", "kubernetes.default.svc.*",
 )

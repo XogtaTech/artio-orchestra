@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Security: always direct however the address is written (B-07)
+
+- The always-direct check read the destination only as the URL parser does,
+  so `http://2852039166/`, `http://0xa9fea9fe/`, `http://0251.0376.0251.0376/`,
+  `http://169.254.43518/` or `http://[64:ff9b::a9fe:a9fe]/` (169.254.169.254
+  to a resolver that reads the host as inet_aton does, or through NAT64) was
+  proxied. egressproxy (own links, the OIDC JWKS fetch, cloud token exchange,
+  the Spark runner) and the Java runner's `ProxyRule` now read a host of one
+  to four numeric parts as inet_aton does and an address in `64:ff9b::/96` as
+  the IPv4 address it embeds, for always-direct; `docs/proxy-conformance.json`
+  (153 cases, artio-ingest's) has the new cases, and every copy passes them.
+- `ProxyRule` took a URL whose host `java.net.URI` does not read as a server
+  name (`https://1.2.3/`) for direct; it now takes the host from the
+  authority, as the JDK's own selector does.
+- The job's JVM: `http.nonProxyHosts` also lists the decimal and two-part
+  forms of 169.254.169.254, 169.254.170.2, 169.254.170.23 and 127.0.0.1 (which
+  the JDK reads as those addresses), their NAT64 forms and the full IPv6 form
+  of the AWS metadata addresses. inet_aton's hex and octal forms cannot be
+  named by a pattern without matching ordinary names; the JDK does not read
+  them as addresses, and the job's JVM proxies them (the runner tests list
+  each such case).
 ### Security: bearer tokens and trusted proxies parsed strictly; a shorter JWKS revocation window
 
 Pentest 2026-12-21, findings E-9, E-10 and E-11.
