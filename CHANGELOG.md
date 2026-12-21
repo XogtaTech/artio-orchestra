@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Changed: base images at their current builds
+
+- Every image's build and runtime bases are pinned to the current build of
+  the same tag: `debian:13-slim` (the build stage of the Master, Agent, SQL
+  and Spark runner images, and the Python runner's base) moves to
+  `sha256:faa19aad…d48979`, and `eclipse-temurin:17-jdk-noble` (the Java
+  runner's build stage) to `sha256:e1023fef…59066c4`.
+  `gcr.io/distroless/python3-debian13:nonroot`,
+  `gcr.io/distroless/java17-debian13:nonroot` and `node:22-slim` were
+  already at their current builds.
+
 ### Spark jobs reach the site's egress proxy
 
 - The Spark runner hands `HTTPS_PROXY`/`https_proxy` and `NO_PROXY`/`no_proxy`
