@@ -104,7 +104,7 @@ class AgentSettings:
     identity_exchange_directory: Optional[Path] = None
     identity_exchange_allowed_endpoints: tuple = ()
     identity_exchange_token_files: tuple = ()
-    # The site's egress proxy (HTTPS_PROXY), honoured, warned about at
+    # The site's egress proxy (HTTPS_PROXY, HTTP_PROXY, NO_PROXY), honoured, warned about at
     # startup and recorded on each run; a malformed value stops startup.
     egress_proxy: Optional[EgressProxy] = None
 

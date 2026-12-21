@@ -79,7 +79,7 @@ class OutcomeReporter:
         self._bus = bus
         self._codec = codec
         self._governance = governance or GovernanceEvidenceCollector()
-        # The egress proxy (redacted host:port) the Agent and its jobs are
+        # The egress proxy (redacted scheme://host:port) the Agent and its jobs are
         # configured with; recorded on every final outcome.
         self._egress_proxy = egress_proxy
 

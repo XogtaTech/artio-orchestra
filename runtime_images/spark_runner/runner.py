@@ -13,20 +13,24 @@ runner's environment) reach the driver and executors through a Secret the
 runner creates for the run, keeps in step with the files, and deletes when the
 run ends.
 
-The site's egress proxy (HTTPS_PROXY/https_proxy, NO_PROXY/no_proxy) reaches
-the driver and executors as environment and as https.proxyHost,
-https.proxyPort and http.nonProxyHosts in their extraJavaOptions; the s3a and
-gcs connectors get their own proxy settings (abfs follows the JVM's). A
-setting the job makes itself wins, with a warning when it differs. Loopback,
-link-local/metadata and the Kubernetes API are always direct, and the runner's
-own Kubernetes API calls never use a proxy. A proxy URL with credentials
-reaches the pods only through the run's Secret: Spark configuration, which
-the submitter pod's spec shows, carries host and port only. The runner warns
-once, naming the proxy as host:port.
+The site's egress proxy (HTTPS_PROXY, HTTP_PROXY and NO_PROXY, each upper
+case first), read by the estate's one proxy rule (egressproxy, artio-ingest
+docs/PROXY.md), reaches the driver and executors as environment and as
+https.proxyHost/https.proxyPort, http.proxyHost/http.proxyPort and
+http.nonProxyHosts in their extraJavaOptions; the s3a and gcs connectors get
+their own proxy settings (abfs follows the JVM's). The JVM reaches a proxy
+over http:// only, so any other proxy scheme is refused at startup. A NO_PROXY
+entry the JVM cannot express (a port, an IPv6 network, an IPv4 network off an
+octet boundary) is never widened: the JVM proxies it, and the runner says so.
+A setting the job makes itself wins, with a warning when it differs.
+Loopback, link-local/metadata and the Kubernetes API are always direct, and
+the runner's own Kubernetes API calls never use a proxy. A proxy URL with
+credentials reaches the pods only through the run's Secret: Spark
+configuration, which the submitter pod's spec shows, carries host and port
+only. The runner warns once, naming the proxy redacted.
 """
 
 import base64
-import ipaddress
 import json
 import os
 import re
@@ -102,70 +106,102 @@ class ConfigurationError(ValueError):
 
 # -- egress proxy -------------------------------------------------------------------
 
-_PROXY_VARIABLES = ("https_proxy", "HTTPS_PROXY")
-_NO_PROXY_VARIABLES = ("no_proxy", "NO_PROXY")
+# The estate's one proxy rule (artio-ingest docs/PROXY.md), the module the
+# identity library holds: the image carries it beside this file.
+try:
+    import egressproxy
+except ImportError:  # run from the repository: the library's copy
+    from artio_orchestra_identity import egressproxy
+
+# Run Secret keys holding a proxy URL that carries credentials.
+PROXY_SECRET_KEY = "https-proxy"
+HTTP_PROXY_SECRET_KEY = "http-proxy"
 # Reached directly whatever the proxy settings say: a proxy cannot reach them,
 # and what is sent there (a service-account token, a metadata request) must
-# not go to one.
+# not go to one. Added to the pods' NO_PROXY for the libraries that read it.
 _ALWAYS_DIRECT = (
-    "localhost", "127.0.0.1", "::1", "169.254.169.254", "fd00:ec2::254", "metadata.google.internal",
-    "kubernetes", "kubernetes.default", "kubernetes.default.svc", "kubernetes.default.svc.cluster.local",
+    "localhost", ".localhost", "127.0.0.0/8", "::1", "169.254.0.0/16", "fe80::/10", "fd00:ec2::254",
+    "fd00:ec2::23", "metadata.google.internal", "kubernetes.default", "kubernetes.default.svc",
 )
-_JVM_ALWAYS_DIRECT = ("localhost", "*.localhost", "127.*", "[::1]", "169.254.*", "metadata.google.internal")
-PROXY_SECRET_KEY = "https-proxy"
-_PROXY_ENVIRONMENT = ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy")
+# The same, as http.nonProxyHosts patterns. The JVM matches the URL's host
+# text against * wildcards (leading or trailing) without case, IPv6 in
+# brackets, and does not drop a trailing dot, so a name is listed with and
+# without one; an IPv4 address is also listed in its IPv4-mapped IPv6 form.
+_JVM_ALWAYS_DIRECT = (
+    "localhost", "localhost.", "*.localhost", "*.localhost.", "127.*", "[::ffff:127.*", "[::1]",
+    "169.254.*", "[::ffff:169.254.*", "[fe8*", "[fe9*", "[fea*", "[feb*", "[fd00:ec2::254]", "[fd00:ec2::23]",
+    "metadata.google.internal", "metadata.google.internal.", "kubernetes.default", "kubernetes.default.",
+    "kubernetes.default.svc", "kubernetes.default.svc.", "kubernetes.default.svc.*",
+)
+
+
+class _Proxy:
+    """One proxy URL: what Spark configuration and the JVM need of it."""
+
+    def __init__(self, variable: str, url: str) -> None:
+        self.variable = variable
+        self.url = url  # credentials included: for the run's Secret only
+        parts = urlsplit(url)
+        self.host = parts.hostname or ""
+        self.port = int(egressproxy.canonical(url).rsplit(":", 1)[1])
+        self.has_credentials = parts.username is not None
+        self.redacted = egressproxy._redact(url)
+
+    @property
+    def host_port(self) -> str:
+        return "[{}]:{}".format(self.host, self.port) if ":" in self.host else "{}:{}".format(self.host, self.port)
+
+    def __repr__(self) -> str:
+        return "_Proxy({})".format(self.redacted)
 
 
 class EgressProxy:
-    """The site's egress proxy. ``redacted`` (host:port) is all that is ever
-    printed or written into Spark configuration."""
+    """The site's egress proxy settings: HTTPS_PROXY, HTTP_PROXY and NO_PROXY
+    (each upper case first) read by the estate's proxy rule. ``redacted``
+    (scheme://host:port, credentials as REDACTED) is all that is ever printed
+    or written into Spark configuration."""
 
-    def __init__(self, variable: str, url: str, host: str, port: int, has_credentials: bool,
-                 no_proxy: List[str]) -> None:
-        self.variable = variable
-        self._url = url
-        self.host = host
-        self.port = port
-        self.has_credentials = has_credentials
-        self.no_proxy = no_proxy
+    def __init__(self, config: "egressproxy.ProxyConfig") -> None:
+        self.config = config
+        self.https = _Proxy(config.https_variable, config.https) if config.https else None
+        self.http = _Proxy(config.http_variable, config.http) if config.http else None
 
     def __repr__(self) -> str:
         return "EgressProxy({})".format(self.redacted)
 
     @property
-    def url(self) -> str:
-        """The proxy URL as given, credentials included: for the run's Secret only."""
-        return self._url
+    def redacted(self) -> str:
+        return self.config.redacted() or ""
 
     @property
-    def redacted(self) -> str:
-        return "[{}]:{}".format(self.host, self.port) if ":" in self.host else "{}:{}".format(self.host, self.port)
+    def variable(self) -> str:
+        return ", ".join(p.variable for p in (self.https, self.http) if p is not None)
+
+    @property
+    def has_credentials(self) -> bool:
+        return any(p is not None and p.has_credentials for p in (self.https, self.http))
+
+    @property
+    def no_proxy(self) -> List[str]:
+        return [entry.strip() for entry in self.config.no_proxy_raw.split(",") if entry.strip()]
 
     @classmethod
     def from_environment(cls, environment: Mapping[str, str]) -> Optional["EgressProxy"]:
-        """None without a proxy. A malformed value names the variable, never
-        the value (it may hold a password)."""
-        variable, raw = _first_set(environment, _PROXY_VARIABLES)
-        if not raw:
-            return None
-        parts = urlsplit(raw)
-        scheme = parts.scheme.lower()
-        if scheme == "https":
-            raise ConfigurationError(
-                "{} is an https:// proxy, which the JVM cannot use: name the proxy's http:// CONNECT port".format(
-                    variable))
-        if scheme != "http" or not parts.hostname:
-            raise ConfigurationError(
-                "{} must be an http:// proxy URL: http://[user:password@]host[:port]".format(variable))
+        """None without a proxy. A variable that is not usable (a malformed
+        value, a scheme other than http, which is all the JVM reaches a proxy
+        over, both spellings set and different, a malformed NO_PROXY even
+        without a proxy) names the variable, never the value."""
         try:
-            port = parts.port or 80
-        except ValueError:
-            raise ConfigurationError("{} has an invalid port".format(variable)) from None
-        if parts.path not in ("", "/") or parts.query or parts.fragment:
-            raise ConfigurationError("{}: a proxy URL has no path, query or fragment".format(variable))
-        _, no_proxy = _first_set(environment, _NO_PROXY_VARIABLES)
-        entries = [entry.strip().lower() for entry in no_proxy.replace(" ", ",").split(",") if entry.strip()]
-        return cls(variable, raw, parts.hostname, port, parts.username is not None, entries)
+            config = egressproxy.load(environment)
+        except egressproxy.ProxyConfigError as error:
+            raise ConfigurationError(str(error)) from None
+        if config.redacted() is None:
+            return None
+        return cls(config)
+
+    def proxy_for(self, url: str) -> Optional[str]:
+        """The proxy URL a request to ``url`` goes through, or None (direct)."""
+        return self.config.proxy_for(url)
 
     def no_proxy_with_always_direct(self, environment: Mapping[str, str]) -> List[str]:
         entries = list(self.no_proxy)
@@ -176,75 +212,72 @@ class EgressProxy:
         return entries
 
     def bypassed(self, host: str, environment: Mapping[str, str]) -> bool:
-        """True when ``host`` is reached directly (always-direct or NO_PROXY)."""
-        host = host.strip("[]").lower().rstrip(".")
-        try:
-            address = ipaddress.ip_address(host)
-        except ValueError:
-            address = None
-        if address is not None and (address.is_loopback or address.is_link_local):
-            return True
-        for entry in self.no_proxy_with_always_direct(environment):
-            if entry == "*":
-                return True
-            name = entry.split("]")[0].lstrip("[") if entry.startswith("[") else (
-                entry.rsplit(":", 1)[0] if entry.count(":") == 1 else entry)
-            if address is not None:
-                try:
-                    if address in ipaddress.ip_network(name, strict=False):
-                        return True
-                except ValueError:
-                    pass
-                continue
-            name = name.lstrip("*").lstrip(".")
-            if name and (host == name or host.endswith("." + name)):
-                return True
-        return False
+        """True when an https request to ``host`` is reached directly."""
+        if ":" in host and not host.startswith("["):
+            host = "[{}]".format(host)
+        return self.config.https is None or self.config.proxy_for("https://{}/".format(host)) is None
 
     def non_proxy_hosts(self, environment: Mapping[str, str], unmapped: List[str]) -> str:
-        """http.nonProxyHosts: names and * wildcards only. A port is dropped
-        (that host is direct on every port); an IPv4 network on an octet
-        boundary becomes a wildcard; other networks land in ``unmapped``."""
-        hosts: List[str] = list(_JVM_ALWAYS_DIRECT)
+        """http.nonProxyHosts for the always-direct hosts and NO_PROXY. The
+        JVM matches host names with * wildcards only, so an entry is mapped
+        only where the JVM then decides exactly as the rule does, and is
+        never widened: an entry with a port, an IPv6 network, or an IPv4
+        network not on an octet boundary is left out (the JVM proxies it) and
+        named in ``unmapped``, which the runner warns about."""
+        return jvm_non_proxy_hosts(self.config, environment, unmapped)
 
-        def add(value: str) -> None:
+
+def _jvm_ipv4(address: str) -> List[str]:
+    return [address, "[::ffff:{}]".format(address)]
+
+
+def jvm_non_proxy_hosts(config: "egressproxy.ProxyConfig", environment: Mapping[str, str],
+                        unmapped: List[str]) -> str:
+    hosts: List[str] = list(_JVM_ALWAYS_DIRECT)
+
+    def add(*values: str) -> None:
+        for value in values:
             if value not in hosts:
                 hosts.append(value)
 
-        for entry in self.no_proxy_with_always_direct(environment):
-            if entry == "*":
-                add("*")
-                continue
-            name = entry.split("]")[0].lstrip("[") if entry.startswith("[") else (
-                entry.rsplit(":", 1)[0] if entry.count(":") == 1 else entry)
-            if "/" in name:
-                try:
-                    network = ipaddress.ip_network(name, strict=False)
-                except ValueError:
-                    unmapped.append(entry)
-                    continue
-                if network.version == 4 and network.prefixlen % 8 == 0 and network.prefixlen >= 8:
-                    octets = str(network.network_address).split(".")[: network.prefixlen // 8]
-                    add(".".join(octets) + (".*" if network.prefixlen < 32 else ""))
-                else:
-                    unmapped.append(entry)
-                continue
-            if ":" in name:
-                add("[{}]".format(name))
-                continue
-            name = name.lstrip("*").lstrip(".")
-            if name:
-                add(name)
-                add("*." + name)
-        return "|".join(hosts)
-
-
-def _first_set(environment: Mapping[str, str], names: Sequence[str]):
-    for name in names:
-        value = environment.get(name, "").strip()
-        if value:
-            return name, value
-    return "", ""
+    kubernetes = egressproxy._norm_host(environment.get("KUBERNETES_SERVICE_HOST") or "")
+    if kubernetes:
+        address = egressproxy._ip(kubernetes)
+        if address is None:
+            add(kubernetes, kubernetes + ".")
+        elif address.version == 4:
+            add(*_jvm_ipv4(str(address)))
+        else:
+            add("[{}]".format(address.compressed))
+    for raw in config.no_proxy_raw.split(","):
+        entry = raw.strip().lower()
+        if not entry:
+            continue
+        if entry == "*":
+            add("*")
+            continue
+        matcher, _ = egressproxy._parse_entry(entry)
+        if matcher is None:  # load() refused it already
+            continue
+        if matcher.port:
+            unmapped.append(entry)
+            continue
+        network = matcher.network
+        if network is None:
+            name = matcher.suffix[1:]
+            if matcher.match_host:
+                add(name, name + ".")
+            add("*." + name, "*." + name + ".")
+        elif network.version == 4 and network.prefixlen == 32:
+            add(*_jvm_ipv4(str(network.network_address)))
+        elif network.version == 4 and network.prefixlen % 8 == 0 and network.prefixlen >= 8:
+            prefix = ".".join(str(network.network_address).split(".")[: network.prefixlen // 8]) + ".*"
+            add(prefix, "[::ffff:" + prefix)
+        elif network.version == 6 and network.prefixlen == 128:
+            add("[{}]".format(network.network_address.compressed))
+        else:
+            unmapped.append(entry)
+    return "|".join(hosts)
 
 
 def _option_value(options: str, name: str) -> Optional[str]:
@@ -274,64 +307,84 @@ def proxy_configuration(
     warning when they say something else."""
     configuration: Dict[str, str] = {}
     no_proxy = ",".join(proxy.no_proxy_with_always_direct(environment))
+    variables = [("NO_PROXY", None, None), ("no_proxy", None, None)]
+    for upper, chosen, key in (("HTTPS_PROXY", proxy.https, PROXY_SECRET_KEY),
+                               ("HTTP_PROXY", proxy.http, HTTP_PROXY_SECRET_KEY)):
+        if chosen is not None:
+            variables[:0] = [(upper, chosen, key), (upper.lower(), chosen, key)]
     # Environment: Python, the AWS and Google SDKs, and anything else that reads it.
     for side, environment_prefix, secret_prefix in (
         ("driver", "spark.kubernetes.driverEnv.", "spark.kubernetes.driver.secretKeyRef."),
         ("executor", "spark.executorEnv.", "spark.kubernetes.executor.secretKeyRef."),
     ):
-        for variable in _PROXY_ENVIRONMENT:
+        for variable, chosen, key in variables:
             if environment_prefix + variable in user or secret_prefix + variable in user:
                 warnings.append("the job sets {} for the {} itself; it is kept and {} is not applied to it".format(
-                    variable, side, proxy.variable))
+                    variable, side, chosen.variable if chosen is not None else proxy.config.no_proxy_variable))
                 continue
-            if variable.lower() == "no_proxy":
+            if chosen is None:
                 configuration[environment_prefix + variable] = no_proxy
-            elif proxy.has_credentials:
+            elif chosen.has_credentials:
                 if secret_name is None:
                     raise ConfigurationError("a proxy URL with credentials needs the run's Secret")
-                configuration[secret_prefix + variable] = "{}:{}".format(secret_name, PROXY_SECRET_KEY)
+                configuration[secret_prefix + variable] = "{}:{}".format(secret_name, key)
             else:
-                configuration[environment_prefix + variable] = proxy.url
-    # The JVM: https.proxyHost/https.proxyPort/http.nonProxyHosts.
+                configuration[environment_prefix + variable] = chosen.url
+    # The JVM: https.proxyHost/https.proxyPort, http.proxyHost/http.proxyPort
+    # (the port always written: the JVM's own https default is 443, the
+    # rule's is the proxy scheme's, 80) and http.nonProxyHosts.
     unmapped: List[str] = []
-    non_proxy_hosts = proxy.non_proxy_hosts(environment, unmapped)
-    jvm = "-Dhttps.proxyHost={} -Dhttps.proxyPort={} -Dhttp.nonProxyHosts={}".format(
-        proxy.host, proxy.port, non_proxy_hosts)
+    options = []
+    for prefix, chosen in (("https", proxy.https), ("http", proxy.http)):
+        if chosen is not None:
+            options += ["-D{}.proxyHost={}".format(prefix, chosen.host), "-D{}.proxyPort={}".format(prefix, chosen.port)]
+    options.append("-Dhttp.nonProxyHosts={}".format(proxy.non_proxy_hosts(environment, unmapped)))
+    jvm = " ".join(options)
     for key in ("spark.driver.extraJavaOptions", "spark.executor.extraJavaOptions"):
         existing = user.get(key, "")
-        explicit_host = _option_value(existing, "https.proxyHost")
-        if explicit_host is not None:
-            explicit_port = _option_value(existing, "https.proxyPort") or "443"
-            if (explicit_host, explicit_port) != (proxy.host, str(proxy.port)):
-                warnings.append("{} sets -Dhttps.proxyHost/-Dhttps.proxyPort ({}:{}), which differ from {} ({}); "
-                                "the job's own setting is kept".format(key, explicit_host, explicit_port,
-                                                                       proxy.variable, proxy.redacted))
+        explicit = [(prefix, _option_value(existing, prefix + ".proxyHost"), chosen)
+                    for prefix, chosen in (("https", proxy.https), ("http", proxy.http))]
+        if any(host is not None for _, host, _ in explicit):
+            for prefix, host, chosen in explicit:
+                port = _option_value(existing, prefix + ".proxyPort") or ("443" if prefix == "https" else "80")
+                ours = (chosen.host, str(chosen.port)) if chosen is not None else None
+                if host is not None and (host, port) != ours:
+                    warnings.append("{} sets -D{}.proxyHost/-D{}.proxyPort ({}:{}), which differ from {} ({}); "
+                                    "the job's own setting is kept".format(
+                                        key, prefix, prefix, host, port,
+                                        chosen.variable if chosen is not None else prefix.upper() + "_PROXY",
+                                        chosen.redacted if chosen is not None else "unset"))
             continue
         configuration[key] = (existing + " " + jvm).strip()
     if unmapped:
-        warnings.append("NO_PROXY entries the JVM cannot express (not bypassed by the JVM): {}".format(
-            ",".join(unmapped)))
+        warnings.append("NO_PROXY entries the JVM cannot express are left to the proxy there (the JVM's "
+                        "http.nonProxyHosts has no ports or networks; listing them would send other ports "
+                        "or addresses direct): {}".format(",".join(unmapped)))
     # Hadoop connectors. abfs reaches Azure through the JVM's own proxy
-    # settings above; s3a and gcs have their own.
-    connectors = (
-        ("s3a", "spark.hadoop.fs.s3a.proxy.", "spark.hadoop.fs.s3a.endpoint", "s3.amazonaws.com",
-         {"spark.hadoop.fs.s3a.proxy.host": proxy.host, "spark.hadoop.fs.s3a.proxy.port": str(proxy.port)}),
-        ("gcs", "spark.hadoop.fs.gs.proxy.", "spark.hadoop.fs.gs.storage.root.url", "storage.googleapis.com",
-         {"spark.hadoop.fs.gs.proxy.address": proxy.redacted}),
-    )
+    # settings above; s3a and gcs have their own. Their endpoints are https.
+    connectors = ()
+    if proxy.https is not None:
+        connectors = (
+            ("s3a", "spark.hadoop.fs.s3a.proxy.", "spark.hadoop.fs.s3a.endpoint", "s3.amazonaws.com",
+             {"spark.hadoop.fs.s3a.proxy.host": proxy.https.host,
+              "spark.hadoop.fs.s3a.proxy.port": str(proxy.https.port)}),
+            ("gcs", "spark.hadoop.fs.gs.proxy.", "spark.hadoop.fs.gs.storage.root.url", "storage.googleapis.com",
+             {"spark.hadoop.fs.gs.proxy.address": proxy.https.host_port}),
+        )
     for name, prefix, endpoint_key, default_endpoint, settings in connectors:
-        explicit = {key: value for key, value in user.items() if key.startswith(prefix)}
-        if explicit:
-            differing = {key for key, value in settings.items() if key in explicit and explicit[key] != value}
-            if differing or not all(key in explicit for key in settings):
+        explicit_settings = {key: value for key, value in user.items() if key.startswith(prefix)}
+        if explicit_settings:
+            differing = {key for key, value in settings.items()
+                         if key in explicit_settings and explicit_settings[key] != value}
+            if differing or not all(key in explicit_settings for key in settings):
                 warnings.append("the job sets its own {} proxy ({}); it is kept".format(
-                    name, ", ".join(sorted(explicit))))
+                    name, ", ".join(sorted(explicit_settings))))
             continue
         if proxy.bypassed(_endpoint_host(user.get(endpoint_key, ""), default_endpoint), environment):
             continue
         configuration.update(settings)
     if proxy.has_credentials:
-        warnings.append("the proxy's credentials reach the driver and executors as HTTPS_PROXY/https_proxy "
+        warnings.append("the proxy's credentials reach the driver and executors as HTTPS_PROXY/HTTP_PROXY "
                         "from the run's Secret; the JVM and Hadoop connector settings carry host and port only")
     return configuration
 
@@ -457,7 +510,8 @@ def build_command(
     if proxy is not None:
         configuration.update(proxy_configuration(
             proxy, environment, dict(configuration),
-            credentials.secret_name if credentials is not None and PROXY_SECRET_KEY in credentials.secret_values
+            credentials.secret_name if credentials is not None and (
+                PROXY_SECRET_KEY in credentials.secret_values or HTTP_PROXY_SECRET_KEY in credentials.secret_values)
             else None,
             warnings if warnings is not None else [],
         ))
@@ -901,7 +955,9 @@ def main(arguments: Sequence[str], environment: Mapping[str, str] = os.environ) 
         if proxy is not None and proxy.has_credentials:
             # The URL carries the proxy's password: only the run's Secret holds it.
             credentials = credentials or RunCredentials({}, {}, secret_name)
-            credentials.secret_values[PROXY_SECRET_KEY] = proxy.url
+            for key, chosen in ((PROXY_SECRET_KEY, proxy.https), (HTTP_PROXY_SECRET_KEY, proxy.http)):
+                if chosen is not None and chosen.has_credentials:
+                    credentials.secret_values[key] = chosen.url
         command = build_command(environment, arguments, submission_id, credentials, warnings)
         pod = submitter_pod(environment, command)
         if credentials is not None:

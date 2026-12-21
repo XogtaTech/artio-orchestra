@@ -20,6 +20,24 @@ python ci/check_schema_compatibility.py
 python ci/check_versions.py
 python deploy/external_secrets/validate.py
 
+# docs/proxy-conformance.json is a copy of artio-ingest's, the estate's one
+# proxy rule as test vectors (artio-ingest docs/PROXY.md); egressproxy, own
+# links and both runners' proxy mappings are tested against the copy. The copy
+# must equal artio-ingest's, so the copies of the rule cannot drift apart. An
+# unreachable or missing upstream file fails the check: it is never a pass.
+vectors_ref=${ARTIO_INGEST_PROXY_VECTORS_REF:-main}
+vectors_upstream=$(mktemp)
+trap 'rm -f "$vectors_upstream"' EXIT
+if ! curl -fsSL --retry 3 --retry-delay 5 -o "$vectors_upstream" \
+	"https://raw.githubusercontent.com/XogtaTech/artio-ingest/$vectors_ref/docs/proxy-conformance.json"; then
+	echo "could not read artio-ingest's docs/proxy-conformance.json at $vectors_ref; the shared proxy vectors were not checked" >&2
+	exit 1
+fi
+diff -u "$vectors_upstream" docs/proxy-conformance.json || {
+	echo "docs/proxy-conformance.json differs from artio-ingest's at $vectors_ref; copy it and make egressproxy, own_link and the runners pass it" >&2
+	exit 1
+}
+
 # Lint: correctness rules only (configured in pyproject [tool.ruff.lint]).
 # Style rules are deliberately not enforced.
 python -m pip install --quiet -c constraints.txt ruff

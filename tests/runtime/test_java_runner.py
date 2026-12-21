@@ -227,11 +227,11 @@ def test_java_runner_fetches_through_the_https_proxy_and_hands_it_to_the_job(jar
     assert lines[0] == "--proxied"
     proxied = [line for line in lines if line.startswith("proxy=")]
     assert proxied and proxied[0].startswith("proxy=127.0.0.1:{} nonProxyHosts=".format(port(proxy)))
-    for always_direct in ("localhost", "127.*", "169.254.*", "metadata.google.internal",
-                          "internal.example.test", "*.internal.example.test", "10.*"):
+    for always_direct in ("localhost", "127.*", "169.254.*", "[fe8*", "[fd00:ec2::23]", "metadata.google.internal",
+                          "kubernetes.default.svc.*", "internal.example.test", "*.internal.example.test", "10.*"):
         assert always_direct in proxied[0].split("nonProxyHosts=", 1)[1].split("|")
     assert "EGRESS PROXY IN USE" in completed.stderr
-    assert "127.0.0.1:{}".format(port(proxy)) in completed.stderr
+    assert "http://REDACTED@127.0.0.1:{}".format(port(proxy)) in completed.stderr
     assert "cannot be checked by Orchestra" in completed.stderr
     for secret in (PROXY_SECRET, PROXY_USER):
         assert secret not in completed.stderr
@@ -257,7 +257,7 @@ def test_java_runner_no_proxy_bypasses_the_proxy(jars, tmp_path) -> None:
 @requires_jdk
 @pytest.mark.parametrize("value", [
     "socks5://{}:{}@proxy.example.test:1080".format(PROXY_USER, PROXY_SECRET),
-    "proxy.example.test:3128",
+    "{}:{}@proxy.example.test:notaport".format(PROXY_USER, PROXY_SECRET),
     "http://{}:{}@proxy.example.test:3128/path".format(PROXY_USER, PROXY_SECRET),
     "https://{}:{}@proxy.example.test:3128".format(PROXY_USER, PROXY_SECRET),
 ])
@@ -278,6 +278,6 @@ def test_java_runner_explicit_proxy_properties_win_and_are_warned_about(jars, tm
         JAVA_TOOL_OPTIONS="-Dhttps.proxyHost=explicit.example.test -Dhttps.proxyPort=8080",
     )
     assert completed.returncode == 0, completed.stderr
-    assert "differ from HTTPS_PROXY (proxy.example.test:3128)" in completed.stderr
+    assert "differ from HTTPS_PROXY (http://proxy.example.test:3128)" in completed.stderr
     # The job's JVM gets the explicit properties (JAVA_TOOL_OPTIONS), not the variable's.
     assert any(line.startswith("proxy=explicit.example.test:8080") for line in completed.stdout.splitlines())

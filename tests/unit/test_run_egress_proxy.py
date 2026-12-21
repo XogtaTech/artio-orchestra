@@ -70,7 +70,7 @@ def test_the_agent_refuses_a_malformed_proxy_and_redacts_a_good_one(caplog, monk
     good = agent_environment()
     good["https_proxy"] = "http://{}:{}@proxy.example.test:3128".format(PROXY_USER, PROXY_SECRET)
     settings = AgentSettings.from_environment(good)
-    assert settings.egress_proxy.redacted == "proxy.example.test:3128"
+    assert settings.egress_proxy.redacted == "http://REDACTED@proxy.example.test:3128"
     assert PROXY_SECRET not in repr(settings)
     assert AgentSettings.from_environment(agent_environment()).egress_proxy is None
 

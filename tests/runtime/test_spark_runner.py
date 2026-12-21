@@ -597,6 +597,33 @@ def test_spark_image_is_distroless_without_jvm_spark_or_installer() -> None:
     # this image's own context admits the runner.
     assert "!runtime_images/spark_runner/runner.py" in ignore
     assert not (RUNNER_ROOT / "entrypoint.sh").exists()
+    # The proxy rule's module goes in beside the runner, which imports it.
+    rule = "libs/artio_orchestra_identity/src/artio_orchestra_identity/egressproxy.py"
+    assert "!" + rule in ignore
+    assert "COPY {} /opt/artio-orchestra/egressproxy.py".format(rule) in dockerfile
+
+
+def test_the_runner_as_the_image_lays_it_out_reads_the_proxy_rule_beside_it(tmp_path: Path) -> None:
+    # The image's layout and entrypoint (the script's directory on the path),
+    # no site-packages: the rule comes from the file
+    # beside the runner, not from the repository's library.
+    import shutil
+    import subprocess
+    import sys
+
+    shutil.copy(RUNNER_ROOT / "runner.py", tmp_path / "spark_runner.py")
+    shutil.copy(REPOSITORY_ROOT / "libs/artio_orchestra_identity/src/artio_orchestra_identity/egressproxy.py",
+                tmp_path / "egressproxy.py")
+    completed = subprocess.run(
+        [sys.executable, "-E", "-s", "-S", str(tmp_path / "spark_runner.py")],
+        env={"ARTIO_ORCHESTRA_SPARK_APPLICATION": "s3a://artifacts/jobs/ledger.py",
+             "ARTIO_ORCHESTRA_SPARK_IMAGE": "registry.example/spark-ledger:latest",
+             "HTTPS_PROXY": "socks5://proxy-user:pr0xy-s3cret@proxy.example.test:1080"},
+        capture_output=True, text=True, timeout=60,
+    )
+    assert completed.returncode == 64, completed.stderr
+    assert "HTTPS_PROXY is not a usable proxy URL" in completed.stderr
+    assert "pr0xy-s3cret" not in completed.stderr
 
 
 def test_kubernetes_api_calls_never_go_through_a_proxy(tmp_path, monkeypatch) -> None:
@@ -646,21 +673,23 @@ def test_the_proxy_reaches_the_driver_and_executors_with_always_direct_hosts(tmp
         assert conf[prefix + "HTTPS_PROXY"] == conf[prefix + "https_proxy"] == PROXY
         no_proxy = conf[prefix + "NO_PROXY"].split(",")
         assert conf[prefix + "no_proxy"] == conf[prefix + "NO_PROXY"]
-        for direct in ("internal.example.test", "10.0.0.0/8", "localhost", "169.254.169.254",
-                       "metadata.google.internal", "kubernetes.default.svc", "10.0.0.1"):
+        for direct in ("internal.example.test", "10.0.0.0/8", "localhost", "169.254.0.0/16", "fe80::/10",
+                       "fd00:ec2::254", "fd00:ec2::23", "metadata.google.internal", "kubernetes.default.svc",
+                       "10.0.0.1"):
             assert direct in no_proxy
     for key in ("spark.driver.extraJavaOptions", "spark.executor.extraJavaOptions"):
         options = conf[key].split()
         assert options[:2] == ["-Dhttps.proxyHost=proxy.example.test", "-Dhttps.proxyPort=3128"]
         non_proxy = options[2].split("=", 1)[1].split("|")
-        for direct in ("localhost", "127.*", "169.254.*", "metadata.google.internal", "kubernetes.default.svc",
-                       "10.0.0.1", "internal.example.test", "*.internal.example.test", "10.*"):
+        for direct in ("localhost", "127.*", "169.254.*", "[fe8*", "[fd00:ec2::23]", "metadata.google.internal",
+                       "kubernetes.default.svc", "kubernetes.default.svc.*", "10.0.0.1", "internal.example.test",
+                       "*.internal.example.test", "10.*"):
             assert direct in non_proxy
     assert conf["spark.hadoop.fs.s3a.proxy.host"] == "proxy.example.test"
     assert conf["spark.hadoop.fs.s3a.proxy.port"] == "3128"
     assert conf["spark.hadoop.fs.gs.proxy.address"] == "proxy.example.test:3128"
     assert completed.stderr.count("EGRESS PROXY IN USE") == 1
-    assert "proxy.example.test:3128" in completed.stderr
+    assert "http://proxy.example.test:3128" in completed.stderr
     assert "cannot be checked by Orchestra" in completed.stderr
 
 
@@ -682,7 +711,7 @@ def test_the_jobs_own_proxy_settings_win_with_a_warning(tmp_path: Path) -> None:
     assert "spark.hadoop.fs.s3a.proxy.port" not in conf
     assert conf["spark.kubernetes.driverEnv.HTTPS_PROXY"] == "http://other.example.test:8080"
     assert conf["spark.executorEnv.HTTPS_PROXY"] == PROXY
-    assert "differ from https_proxy (proxy.example.test:3128)" in completed.stderr
+    assert "differ from https_proxy (http://proxy.example.test:3128)" in completed.stderr
     assert "own s3a proxy" in completed.stderr
     assert "sets HTTPS_PROXY for the driver itself" in completed.stderr
 
@@ -739,7 +768,7 @@ def test_a_proxy_password_travels_only_in_the_runs_secret(tmp_path: Path, monkey
 @pytest.mark.parametrize("value", [
     "socks5://proxy-user:pr0xy-s3cret@proxy.example.test:1080",
     "https://proxy-user:pr0xy-s3cret@proxy.example.test:3128",
-    "proxy.example.test:3128",
+    "proxy-user:pr0xy-s3cret@proxy.example.test:notaport",
     "http://proxy-user:pr0xy-s3cret@proxy.example.test:3128/path",
     "http://proxy.example.test:99999",
 ])
