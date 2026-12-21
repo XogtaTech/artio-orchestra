@@ -8,7 +8,7 @@
 
 FROM gcr.io/distroless/java17-debian13:nonroot@sha256:fa16142bae7480e63a51927637acfcdc33d4c6fc6357a9db3de13feeec9fc0ac AS runtime-base
 
-FROM eclipse-temurin:17-jdk-noble@sha256:5f91a9572227f2c3a4bc660386ca2c07eb2d280eec1d5f395fa08f4d18c9712e AS build
+FROM eclipse-temurin:17-jdk-noble@sha256:e1023fefc4dc08fe5d48911edd23a43534c131cd06565857761a6485c59066c4 AS build
 
 COPY JavaRunner.java /src/JavaRunner.java
 RUN mkdir -p /classes /rootfs/opt/artio-orchestra \

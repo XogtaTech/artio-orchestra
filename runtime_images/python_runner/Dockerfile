@@ -9,7 +9,7 @@
 # installer: a job that needs third-party packages brings its own image
 # (runtime_type: container).
 
-FROM debian:13-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
+FROM debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 # The packages follow the base image's distribution updates; a pinned apt
 # version would stop the image building once the archive moves on.
