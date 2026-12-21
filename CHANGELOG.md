@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Spark jobs reach the site's egress proxy
+
+- The Spark runner hands `HTTPS_PROXY`/`https_proxy` and `NO_PROXY`/`no_proxy`
+  to the driver and the executors as environment, as `-Dhttps.proxyHost`,
+  `-Dhttps.proxyPort` and `-Dhttp.nonProxyHosts` in
+  `spark.driver.extraJavaOptions`/`spark.executor.extraJavaOptions` (abfs
+  uses these), and as `spark.hadoop.fs.s3a.proxy.host`/`.port` and
+  `spark.hadoop.fs.gs.proxy.address` unless the connector's endpoint is in
+  `NO_PROXY`. Before, the proxy stopped at the runner: the driver and the
+  executors were not given it.
+- Settings the job makes itself in `ARTIO_ORCHESTRA_SPARK_CONF_JSON` win and
+  are warned about when they differ. Loopback, link-local/metadata and the
+  Kubernetes API are always added to `NO_PROXY` and `http.nonProxyHosts`; the
+  `spark-submit` pod gets no proxy. One warning names the proxy as
+  `host:port`.
+- A proxy URL with credentials reaches the pods only through the run's Secret
+  (`secretKeyRef`); Spark configuration carries host and port only. A
+  malformed or `https://` proxy value fails the run with exit status 64,
+  naming the variable.
+
 ### Notification delivery and the evidence CLI honour the site's egress proxy
 
 - Own links (notification routes, `evidence submit --master`) now go through

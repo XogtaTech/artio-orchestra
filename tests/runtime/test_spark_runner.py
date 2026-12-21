@@ -623,3 +623,135 @@ def test_kubernetes_api_calls_never_go_through_a_proxy(tmp_path, monkeypatch) ->
     finally:
         proxy.shutdown()
         api.shutdown()
+
+
+# -- the site's egress proxy reaches the driver and the executors ---------------------
+
+PROXY = "http://proxy.example.test:3128"
+
+
+def _conf(arguments: List[str]) -> Dict[str, str]:
+    return dict(arguments[index + 1].split("=", 1) for index, item in enumerate(arguments) if item == "--conf")
+
+
+def _proxied(tmp_path: Path, **environment: str) -> Completed:
+    return run_entrypoint(tmp_path, "s3a://artifacts/jobs/ledger.py", **environment)
+
+
+def test_the_proxy_reaches_the_driver_and_executors_with_always_direct_hosts(tmp_path: Path) -> None:
+    completed = _proxied(tmp_path, HTTPS_PROXY=PROXY, NO_PROXY="internal.example.test,10.0.0.0/8")
+    assert completed.returncode == 0, completed.stderr
+    conf = _conf(completed.stdout.splitlines())
+    for prefix in ("spark.kubernetes.driverEnv.", "spark.executorEnv."):
+        assert conf[prefix + "HTTPS_PROXY"] == conf[prefix + "https_proxy"] == PROXY
+        no_proxy = conf[prefix + "NO_PROXY"].split(",")
+        assert conf[prefix + "no_proxy"] == conf[prefix + "NO_PROXY"]
+        for direct in ("internal.example.test", "10.0.0.0/8", "localhost", "169.254.169.254",
+                       "metadata.google.internal", "kubernetes.default.svc", "10.0.0.1"):
+            assert direct in no_proxy
+    for key in ("spark.driver.extraJavaOptions", "spark.executor.extraJavaOptions"):
+        options = conf[key].split()
+        assert options[:2] == ["-Dhttps.proxyHost=proxy.example.test", "-Dhttps.proxyPort=3128"]
+        non_proxy = options[2].split("=", 1)[1].split("|")
+        for direct in ("localhost", "127.*", "169.254.*", "metadata.google.internal", "kubernetes.default.svc",
+                       "10.0.0.1", "internal.example.test", "*.internal.example.test", "10.*"):
+            assert direct in non_proxy
+    assert conf["spark.hadoop.fs.s3a.proxy.host"] == "proxy.example.test"
+    assert conf["spark.hadoop.fs.s3a.proxy.port"] == "3128"
+    assert conf["spark.hadoop.fs.gs.proxy.address"] == "proxy.example.test:3128"
+    assert completed.stderr.count("EGRESS PROXY IN USE") == 1
+    assert "proxy.example.test:3128" in completed.stderr
+    assert "cannot be checked by Orchestra" in completed.stderr
+
+
+def test_the_jobs_own_proxy_settings_win_with_a_warning(tmp_path: Path) -> None:
+    completed = _proxied(
+        tmp_path, https_proxy=PROXY,
+        ARTIO_ORCHESTRA_SPARK_CONF_JSON=json.dumps({
+            "spark.driver.extraJavaOptions": "-Xss4m -Dhttps.proxyHost=other.example.test -Dhttps.proxyPort=8080",
+            "spark.executor.extraJavaOptions": "-Xss4m",
+            "spark.hadoop.fs.s3a.proxy.host": "other.example.test",
+            "spark.kubernetes.driverEnv.HTTPS_PROXY": "http://other.example.test:8080",
+        }),
+    )
+    assert completed.returncode == 0, completed.stderr
+    conf = _conf(completed.stdout.splitlines())
+    assert conf["spark.driver.extraJavaOptions"] == "-Xss4m -Dhttps.proxyHost=other.example.test -Dhttps.proxyPort=8080"
+    assert conf["spark.executor.extraJavaOptions"].startswith("-Xss4m -Dhttps.proxyHost=proxy.example.test ")
+    assert conf["spark.hadoop.fs.s3a.proxy.host"] == "other.example.test"
+    assert "spark.hadoop.fs.s3a.proxy.port" not in conf
+    assert conf["spark.kubernetes.driverEnv.HTTPS_PROXY"] == "http://other.example.test:8080"
+    assert conf["spark.executorEnv.HTTPS_PROXY"] == PROXY
+    assert "differ from https_proxy (proxy.example.test:3128)" in completed.stderr
+    assert "own s3a proxy" in completed.stderr
+    assert "sets HTTPS_PROXY for the driver itself" in completed.stderr
+
+
+def test_a_connector_endpoint_in_no_proxy_gets_no_connector_proxy(tmp_path: Path) -> None:
+    completed = _proxied(
+        tmp_path, HTTPS_PROXY=PROXY, NO_PROXY=".internal.example.test",
+        ARTIO_ORCHESTRA_SPARK_CONF_JSON=json.dumps(
+            {"spark.hadoop.fs.s3a.endpoint": "https://minio.internal.example.test:9000"}),
+    )
+    conf = _conf(completed.stdout.splitlines())
+    assert not any(key.startswith("spark.hadoop.fs.s3a.proxy.") for key in conf)
+    assert conf["spark.hadoop.fs.gs.proxy.address"] == "proxy.example.test:3128"
+
+
+def test_a_proxy_password_travels_only_in_the_runs_secret(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = load_runner()
+    client = DriverSequence([pod_state("Succeeded", {"terminated": {"exitCode": 0}})], [terminated_driver(0)])
+    created: Dict[str, Any] = {}
+
+    def create_pod(namespace, pod):
+        created["pod"] = pod
+        return "ledger-submit-abcde"
+
+    client.create_pod = create_pod
+    monkeypatch.setattr(runner.Kubernetes, "in_cluster", classmethod(lambda cls, environment: client))
+    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
+    environment = {
+        "ARTIO_ORCHESTRA_SPARK_APPLICATION": "s3a://artifacts/jobs/ledger.py",
+        "ARTIO_ORCHESTRA_SPARK_IMAGE": "registry.example/spark-ledger:latest",
+        "ARTIO_ORCHESTRA_SPARK_NAME": "ledger",
+        "KUBERNETES_SERVICE_HOST": "10.0.0.1",
+        "HTTPS_PROXY": "http://proxy-user:pr0xy-s3cret@proxy.example.test:3128",
+    }
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+        code = runner.main([], environment)
+
+    assert code == 0
+    pod_text = json.dumps(created["pod"])
+    assert "pr0xy-s3cret" not in pod_text and "proxy-user" not in pod_text
+    assert "pr0xy-s3cret" not in stderr.getvalue() and "proxy-user" not in stderr.getvalue()
+    conf = _conf(created["pod"]["spec"]["containers"][0]["args"])
+    secret_name = client.secret["metadata"]["name"]
+    for side in ("driver", "executor"):
+        for variable in ("HTTPS_PROXY", "https_proxy"):
+            assert conf["spark.kubernetes.{}.secretKeyRef.{}".format(side, variable)] == secret_name + ":https-proxy"
+    assert conf["spark.driver.extraJavaOptions"].startswith("-Dhttps.proxyHost=proxy.example.test -Dhttps.proxyPort=3128")
+    assert base64.b64decode(client.secret["data"]["https-proxy"]) == environment["HTTPS_PROXY"].encode()
+    assert client.calls[0] == "create secret " + secret_name
+    assert client.calls[-1] == "delete secret " + secret_name
+
+
+@pytest.mark.parametrize("value", [
+    "socks5://proxy-user:pr0xy-s3cret@proxy.example.test:1080",
+    "https://proxy-user:pr0xy-s3cret@proxy.example.test:3128",
+    "proxy.example.test:3128",
+    "http://proxy-user:pr0xy-s3cret@proxy.example.test:3128/path",
+    "http://proxy.example.test:99999",
+])
+def test_a_malformed_proxy_stops_the_runner_naming_the_variable(tmp_path: Path, value: str) -> None:
+    completed = _proxied(tmp_path, HTTPS_PROXY=value)
+    assert completed.returncode == 64
+    assert "HTTPS_PROXY" in completed.stderr
+    assert "pr0xy-s3cret" not in completed.stderr
+
+
+def test_without_a_proxy_nothing_is_added(tmp_path: Path) -> None:
+    completed = _proxied(tmp_path)
+    assert completed.returncode == 0
+    assert "proxy" not in completed.stdout.lower()
+    assert "EGRESS PROXY" not in completed.stderr
