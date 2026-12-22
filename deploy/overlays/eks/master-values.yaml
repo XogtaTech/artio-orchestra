@@ -12,7 +12,7 @@ master:
     secretKey: dsn
   image:
     repository: REPLACE_AWS_ACCOUNT_ID.dkr.ecr.REPLACE_AWS_REGION.amazonaws.com/artio-orchestra-master
-    tag: "1.5.0"
+    tag: "1.6.0"
     pullPolicy: IfNotPresent
   notifications:
     secretName: artio-orchestra-notification-webhooks

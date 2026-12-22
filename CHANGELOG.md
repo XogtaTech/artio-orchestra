@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.6.0
 
 ### Security: a LOCAL_POD job cannot read another run's credentials or the Agent's secrets
 
