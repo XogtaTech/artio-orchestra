@@ -312,9 +312,11 @@ class LocalCommandDriver:
         try:
             process = subprocess.Popen(
                 command,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=job_environment,
+                close_fds=True,
                 start_new_session=True,
             )
             captures, readers = _drain(process, log_file=log_file)
@@ -422,9 +424,11 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
         try:
             process = subprocess.Popen(
                 command,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=environment,
+                close_fds=True,
                 start_new_session=True,
             )
         except Exception:

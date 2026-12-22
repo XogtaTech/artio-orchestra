@@ -252,6 +252,18 @@ user, so file modes alone do not keep one run's credentials from another.
   at once; a dispatch waits, unlaunched, until the running job ends.
   `ARTIO_ORCHESTRA_LOCAL_ISOLATION=required` (chart `agent.localIsolation`)
   makes the Agent refuse to start instead.
+- **The Agent's own process, in every mode.** On Linux the Agent marks
+  itself non-dumpable (`prctl(PR_SET_DUMPABLE, 0)`) before it reads any
+  setting, so the kernel refuses a process of the same user its
+  `/proc/<pid>/environ`, `mem`, `maps` and `fd/*`, and ptrace: an unisolated
+  job cannot read the environment the Agent was started with or the files it
+  holds open. Once its settings are in memory the Agent also removes every
+  `ARTIO_ORCHESTRA_*` and `ARTIO_*_FILE` variable from its own environment. A
+  job starts in a new session with stdin from `/dev/null` and no descriptor
+  of the Agent's beyond its stdout and stderr pipes, and its own
+  `/proc/self` is its own. The Agent is not core-dumped and debuggers
+  (`py-spy`, `gdb`) need `CAP_SYS_PTRACE` to attach to it. Its command line
+  stays world-readable, as every process's is; it carries no secret.
 
 In production run each job as its own Kubernetes pod (`REMOTE` execution):
 a pod per run is the separation this section approximates on one host. The test suite's

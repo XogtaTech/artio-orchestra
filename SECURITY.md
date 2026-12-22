@@ -46,8 +46,10 @@ Orchestra decides what runs where, and with which identity. In scope:
   LOCAL_POD jobs running at once on one that reports it unavailable. See
   README.md, "What a LOCAL_POD job sees of the Agent". On a host without
   isolation, jobs run one at a time as the Agent's user and can read
-  whatever that user can outside the private roots; run each job as a
-  Kubernetes pod in production.
+  whatever that user can outside the private roots, except the Agent's own
+  process: a job reading the Agent's `/proc/<pid>/environ`, `mem` or `fd/*`
+  on Linux is in scope in every mode. Run each job as a Kubernetes pod in
+  production.
 - **Governance evidence forgery**: an outcome's evidence accepted without a
   valid Ed25519 signature from the key bound to its source.
 - **Importer input**: an AutoSys, Control-M or Tidal file that causes code

@@ -62,7 +62,11 @@ def local_driver_for(
 
     Every directory the Agent makes for a run (credentials, workload tokens,
     governance hand-off) is made under a private root, and the job log
-    directory is one too: an isolated job sees only its own entries there."""
+    directory is one too: an isolated job sees only its own entries there.
+
+    The process that builds this driver is made non-dumpable first, so no
+    job it starts, isolated or not, can read its /proc/<pid> files."""
+    local_isolation.protect_agent_process()
     private = local_isolation.ensure_private_directory(
         Path(private_directory) if private_directory else local_isolation.default_private_directory()
     )
@@ -466,6 +470,9 @@ class AgentApplication:
 
 
 def main(arguments: Optional[Sequence[str]] = None) -> None:
+    # Before any secret is read: a same-user process (an unisolated
+    # LOCAL_POD job) cannot read this process's /proc/<pid> files.
+    local_isolation.protect_agent_process()
     parser = argparse.ArgumentParser(prog="artio_orchestra_agent")
     secretenv.add_arguments(parser)
     secretenv.configure_from_arguments(parser.parse_args(arguments))
@@ -477,6 +484,10 @@ def main(arguments: Optional[Sequence[str]] = None) -> None:
     else:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     application = AgentApplication(AgentSettings.from_environment())
+    # Every setting is in memory now: none stays in the environment for a
+    # job (or anything else this process starts) to inherit.
+    removed = local_isolation.scrub_agent_environment()
+    LOGGER.info("removed %d Agent setting(s) from the process environment", len(removed))
     signal.signal(signal.SIGTERM, application.stop)
     signal.signal(signal.SIGINT, application.stop)
     try:
