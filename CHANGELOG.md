@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.6.5
 
 ### Security: a sandbox where bubblewrap cannot apply `--disable-userns` is used once a nested user namespace is proven harmless (pentest round 5, R5-1)
 
