@@ -1,5 +1,26 @@
 # Changelog
 
+## v1.6.1
+
+### Fixed: the release publishes every chart when GHCR is slow to serve a manifest
+
+- v1.6.0's Release workflow published the Master and Agent images (signed)
+  and the Kafka chart, and failed on the next chart with `failed to perform
+  "Tag" on destination: sha256:…: not found`. Helm 4 pushes a chart's
+  manifest by digest and then reads it back to tag it, and GHCR answered
+  that read with "not found" for a manifest it had stored (the manifest was
+  served moments later; four attempts failed the same way on one chart or
+  another). The charts job now finishes that step itself when it happens:
+  `ci/oci-tag.sh` waits until the registry serves the manifest, checks its
+  bytes against the digest, and PUTs it under the version tag, as an image
+  push does; the chart is then signed by digest as before. Any other push
+  failure still stops the release. Tests (`tests/release/test_oci_tag.py`)
+  run it against a registry that answers "not found" for a stored manifest's
+  first reads, serves wrong bytes, never serves it, or needs GHCR's token
+  exchange (the credential is never printed or put on a command line), and
+  check that only https is used outside the test's loopback registry.
+- v1.6.1 is v1.6.0 with that fix: use v1.6.1's images and charts.
+
 ## v1.6.0
 
 ### Security: a LOCAL_POD job cannot read another run's credentials or the Agent's secrets
