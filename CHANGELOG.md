@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+### Fixed: scheduled runs and retries receive their vault workload token; a refused token fails one run, not the Agent
+
+The SP1 demo failed on its cron-scheduled reverse job on v1.6.2, and the
+Agent exited.
+
+- The dispatch codec dropped `schedule_instance_id`, `attempt_id`,
+  `attempt_number` and `parent_attempt_id` when it decoded a dispatch, so the
+  Agent re-derived the run id from the message id. The Master mints a run's
+  identity token for the run id it scheduled. Runs whose id the Master sets
+  explicitly (time, file-watch, event, dependency and resource triggers, and
+  every retry) were therefore refused as "minted for another run". Manual
+  runs agreed only by chance, because their run id is derived from the
+  message id. The codec now carries all four fields, so the run identity
+  the Agent binds the token to, journals and reports in its outcomes is
+  the one the Master scheduled.
+- When a run's identity is refused while it starts, or when its spot
+  fallback re-opens the identity, the Agent now fails that run and keeps
+  serving. This covers a token minted for another run, one already
+  delivered, one that expired, an exchange the Agent cannot make, or any
+  other `ValueError` from its credential factory. The run is reported
+  FAILED with the reason, the refusal is audited as before, the run is
+  journalled as completed and its dispatch is acknowledged. Before, the
+  error propagated out of `WorkConsumer.process_once` and the Agent process
+  exited.
+- Tests (`tests/unit/test_run_identity_every_trigger.py`) cover each trigger
+  kind through the Master's own code path: cron and time, file watch,
+  event, manual run request, rerun or retry (attempt 1 of a scheduled run),
+  spot-preemption fallback, and a dispatch redelivered to the next Agent.
+  Each goes through the real Dispatcher with an artio-vault broker and the
+  Avro codec to a WorkConsumer that verifies the token. Further tests check
+  that a mismatched token fails only its run (FAILED outcome, audit line,
+  journal entry, acknowledged) and the next dispatch runs, and that a
+  refusal on the spot fallback fails only that run. On v1.6.2, ten of the
+  eleven fail; the manual-run test passes, as the demo showed.
+
 ## v1.6.2
 
 ### Security: an unisolated LOCAL_POD job cannot read the Agent's process
