@@ -18,6 +18,7 @@ from artio_orchestra_kafka import ConsumerRetryCoordinator, DeadLetterPublisher,
 from artio_orchestra_agent.drivers import (
     CheckpointingRuntimeDriver,
     DriverRegistry,
+    DriverResult,
     ResumableRuntimeDriver,
     RuntimeDriver,
 )
@@ -257,6 +258,12 @@ class WorkConsumer:
                     credential_session = self._credential_sessions.open(plan)
                 if credential_session is not None:
                     plan = credential_session.plan
+            except ValueError as refused:
+                # A refused identity (a token for another run, one already
+                # delivered, an expired one, an exchange this Agent cannot
+                # make) fails this run; the Agent goes on serving the rest.
+                self._local_resources.release(lease)
+                return self._refused(record, work, plan, started_at, refused)
             except Exception:
                 self._local_resources.release(lease)
                 raise
@@ -354,6 +361,36 @@ class WorkConsumer:
         self._acknowledge(record)
         return outcome
 
+    def _refused(
+        self, record, work: WorkDispatch, plan: ExecutionPlan, started_at: datetime,
+        error: Exception, run_id: Optional[str] = None,
+    ) -> Outcome:
+        """Fail one run whose identity was refused before its job started:
+        reported FAILED with the reason (the credential factory has already
+        audited the refusal), journalled, and its dispatch acknowledged."""
+        LOGGER.warning("dispatch %s for job %s failed: its identity was refused: %s",
+                       work.envelope.message_id, work.job_id, error)
+        run_id = run_id or work.schedule_instance_id
+        if self._execution_store is not None:
+            persisted = self._execution_store.find(work.envelope.message_id)
+            if persisted is None:
+                persisted = self._execution_store.start(
+                    work.envelope.message_id, run_id, plan.runtime_type, started_at,
+                    schedule_instance_id=work.schedule_instance_id, attempt_id=work.attempt_id,
+                    attempt_number=work.attempt_number, parent_attempt_id=work.parent_attempt_id,
+                )
+            run_id, started_at = persisted.run_id, persisted.started_at
+        ended_at = _utc_now_millis()
+        outcome = self._reporter.final(
+            work, run_id, started_at, ended_at,
+            DriverResult(exit_code=1, error="the run's identity was refused: {}".format(error)),
+        )
+        if self._execution_store is not None:
+            self._execution_store.complete(work.envelope.message_id, ended_at)
+        self._processed_message_ids.add(work.envelope.message_id)
+        self._acknowledge(record)
+        return outcome
+
     def _advance_active_executions(self) -> Optional[Outcome]:
         """Drive already-started resumable executions to completion.
 
@@ -367,7 +404,16 @@ class WorkConsumer:
                 continue
             active = pending
             if active.resource_lease is None:
-                active = self._activate_pending_fallback(message_id, active)
+                try:
+                    active = self._activate_pending_fallback(message_id, active)
+                except ValueError as refused:
+                    # The fallback could not be given the run's identity:
+                    # the run fails, the Agent goes on.
+                    self._active_executions.pop(message_id, None)
+                    return self._refused(
+                        pending.record, pending.work, pending.plan, pending.started_at, refused,
+                        run_id=pending.run_id,
+                    )
                 if active is None:
                     continue
             driver = self._drivers.resolve(active.plan.runtime_type)

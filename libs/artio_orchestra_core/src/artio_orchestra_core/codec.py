@@ -174,6 +174,13 @@ class ContractCodec:
             environment=record["environment"],
             job_id=record["job_id"],
             job_type=record["job_type"],
+            # The run identity the Master minted the run's identity token
+            # for: re-deriving it here from the message id gave scheduled
+            # runs and retries another run id, and their tokens were refused.
+            schedule_instance_id=record["schedule_instance_id"],
+            attempt_id=record["attempt_id"],
+            attempt_number=record["attempt_number"],
+            parent_attempt_id=record["parent_attempt_id"],
             priority=record["priority"],
             dependencies=[JobDependency(condition=DependencyCondition(item.pop("condition")), **item) for item in record["dependencies"]],
             dependency_logic=DependencyLogic(record["dependency_logic"]),
