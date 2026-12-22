@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.6.2
 
 ### Security: an unisolated LOCAL_POD job cannot read the Agent's process
 

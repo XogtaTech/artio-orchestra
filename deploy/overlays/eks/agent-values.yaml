@@ -10,7 +10,7 @@ agent:
   podLabels: {}
   image:
     repository: REPLACE_AWS_ACCOUNT_ID.dkr.ecr.REPLACE_AWS_REGION.amazonaws.com/artio-orchestra-agent
-    tag: "1.6.1"
+    tag: "1.6.2"
     pullPolicy: IfNotPresent
   targetEnvironments:
     - finance-eks
