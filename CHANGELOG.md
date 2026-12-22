@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.6.3
 
 ### Fixed: scheduled runs and retries receive their vault workload token; a refused token fails one run, not the Agent
 
