@@ -33,8 +33,29 @@ refuses user namespaces, no ``bwrap``), the Agent warns loudly at startup and
 runs LOCAL_POD jobs one at a time, so no two runs' credentials exist at
 once. ``ARTIO_ORCHESTRA_LOCAL_ISOLATION=required`` makes it refuse to start
 instead. In production, run each job as a Kubernetes pod.
+
+Whatever the isolation, the Agent's own process is closed to its jobs:
+
+- **Non-dumpable.** At startup (and whenever the LOCAL_POD driver is built)
+  the Agent calls ``prctl(PR_SET_DUMPABLE, 0)`` on Linux. The kernel then
+  owns the Agent's ``/proc/<pid>`` files as root and refuses a same-user
+  process its ``environ``, ``mem``, ``maps``, ``fd/*`` and ptrace: an
+  unisolated job, running as the Agent's user, cannot read the environment
+  the Agent was started with or the files it holds open (pentest round 2,
+  E-1 fallback mode). A job's own ``/proc/self`` is unaffected: ``execve``
+  makes every job dumpable again. The Agent starts no other long-lived
+  process; its one helper, the bubblewrap probe, exits at once.
+- **Settings out of the environment.** Once its settings are read into
+  memory the Agent removes every ``ARTIO_ORCHESTRA_*`` and ``ARTIO_*_FILE``
+  variable from its own ``os.environ``, so nothing it starts can inherit
+  them whatever the allowlist. (The copy the kernel placed at exec is what
+  ``/proc/<pid>/environ`` shows; non-dumpable is what closes that.)
+- **Nothing inherited but stdio.** A job starts in a new session, with
+  stdin from ``/dev/null`` and no file descriptor of the Agent's beyond its
+  own stdout and stderr pipes.
 """
 
+import ctypes
 import logging
 import os
 import platform
@@ -45,7 +66,7 @@ import tempfile
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Mapping, MutableMapping, Optional, Sequence, Tuple
 
 LOGGER = logging.getLogger(__name__)
 
@@ -126,6 +147,43 @@ def agent_secret_files(environment: Mapping[str, str]) -> Tuple[str, ...]:
         except OSError:
             continue
     return tuple(sorted(set(found)))
+
+
+# <linux/prctl.h>
+PR_GET_DUMPABLE = 3
+PR_SET_DUMPABLE = 4
+
+
+def protect_agent_process() -> bool:
+    """Mark this process non-dumpable, on Linux: its ``/proc/<pid>`` files
+    become root's and a process of the same user (an unisolated LOCAL_POD
+    job) can no longer read its environment, memory or open files, or
+    ptrace it. True when applied, False off Linux; an error if the kernel
+    refuses, so the Agent never runs jobs believing it is protected when it
+    is not. Idempotent."""
+    if platform.system() != "Linux":
+        return False
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl.restype = ctypes.c_int
+    zero = ctypes.c_ulong(0)
+    if libc.prctl(ctypes.c_int(PR_SET_DUMPABLE), zero, zero, zero, zero) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, "prctl(PR_SET_DUMPABLE, 0): {}".format(os.strerror(error)))
+    if libc.prctl(ctypes.c_int(PR_GET_DUMPABLE), zero, zero, zero, zero) != 0:
+        raise OSError("prctl(PR_SET_DUMPABLE, 0) did not take effect")
+    return True
+
+
+def scrub_agent_environment(environment: Optional[MutableMapping[str, str]] = None) -> Tuple[str, ...]:
+    """Remove the Agent's own settings and secret paths (every name a job is
+    never given: ``ARTIO_ORCHESTRA_*``, ``ARTIO_*_FILE``) from the Agent's
+    environment, once they have been read into memory. Returns the names
+    removed (never the values)."""
+    values = os.environ if environment is None else environment
+    removed = tuple(sorted(name for name in values if _matches(name, _NEVER)))
+    for name in removed:
+        values.pop(name, None)
+    return removed
 
 
 def default_private_directory() -> Path:

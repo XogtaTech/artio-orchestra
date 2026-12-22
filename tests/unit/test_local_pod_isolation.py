@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import platform
+import signal
 import sys
 import tempfile
 import time
@@ -322,3 +323,172 @@ def test_an_isolated_job_appends_to_its_own_log_and_sees_no_other(tmp_path):
     own = "{}.log".format(execution_plan.message_id)
     assert result.outputs["stdout"].strip() == repr([own])
     assert "structured line" in (logs / own).read_text()
+
+
+# ── no isolation: the Agent's own /proc is closed to its jobs ────────────────
+#
+# Pentest round 2, E-1 fallback mode: without bubblewrap a LOCAL_POD job runs
+# as the Agent's user, and a same-user process can read /proc/<pid>/environ
+# (the environment the Agent was started with, secrets and all), mem and
+# fd/* of the Agent. The Agent here is a real separate process wired the way
+# the Agent wires itself (app.local_driver_for) on a host whose bubblewrap
+# probe fails; its job reports what it could read of its parent and of itself.
+
+FALLBACK_AGENT = r"""
+import json, os, sys, time
+from pathlib import Path
+from artio_orchestra_agent import isolation
+from artio_orchestra_agent.app import local_driver_for
+sys.path.insert(0, sys.argv[2])
+from test_local_pod_isolation import plan, python
+
+# A host where per-run namespaces are refused (a container's seccomp
+# profile, no bubblewrap): the fallback mode under test.
+isolation.shutil.which = lambda name: None
+work = Path(sys.argv[1])
+driver = local_driver_for(work / "logs", work / "private", None)
+assert not driver.isolation.available, driver.isolation.reason
+# A file the Agent holds open, and makes inheritable.
+held = os.open(str(work / "held"), os.O_RDONLY)
+os.set_inheritable(held, True)
+job = plan(python(sys.argv[3]) + [str(os.getpid()), str(os.getsid(0))], {"MODE": "job"})
+deadline = time.monotonic() + 60
+while time.monotonic() < deadline:
+    result = driver.advance(job)
+    if result is not None:
+        break
+    time.sleep(0.05)
+else:
+    raise SystemExit("job did not finish")
+assert result.exit_code == 0, result.error
+print(result.outputs["stdout"])
+"""
+
+FALLBACK_JOB = r"""
+import ctypes, json, os, sys
+agent, agent_session = sys.argv[1], int(sys.argv[2])
+
+def attempt(action):
+    try:
+        return "READ " + repr(action())[:200]
+    except OSError as error:
+        return "ERROR " + type(error).__name__
+
+def read_mem():
+    maps = open("/proc/%s/maps" % agent).readline()
+    start = int(maps.split("-")[0], 16)
+    with open("/proc/%s/mem" % agent, "rb") as handle:
+        handle.seek(start)
+        return handle.read(16)
+
+def agent_fds():
+    return [os.readlink("/proc/%s/fd/%s" % (agent, fd)) for fd in os.listdir("/proc/%s/fd" % agent)]
+
+open_fds = []
+for fd in range(256):
+    try:
+        os.fstat(fd)
+        open_fds.append(fd)
+    except OSError:
+        pass
+libc = ctypes.CDLL(None)
+print(json.dumps({
+    "agent_environ": attempt(lambda: open("/proc/%s/environ" % agent, "rb").read()),
+    "agent_task_environ": attempt(lambda: [open("/proc/%s/task/%s/environ" % (agent, task), "rb").read()
+                                           for task in os.listdir("/proc/%s/task" % agent)]),
+    "agent_mem": attempt(read_mem),
+    "agent_maps": attempt(lambda: open("/proc/%s/maps" % agent).read()),
+    "agent_fds": attempt(agent_fds),
+    "self_environ": attempt(lambda: open("/proc/self/environ", "rb").read()),
+    "self_mode": "MODE=job" in open("/proc/self/environ", "rb").read().decode("utf-8", "replace"),
+    "self_dumpable": libc.prctl(3, 0, 0, 0, 0),
+    "open_fds": open_fds,
+    "stdin": os.readlink("/proc/self/fd/0"),
+    "own_session": os.getsid(0) == os.getpid() and os.getsid(0) != agent_session,
+}))
+"""
+
+
+@pytest.mark.skipif(platform.system() != "Linux", reason="/proc and prctl(PR_SET_DUMPABLE) are Linux's; "
+                    "elsewhere the Agent runs LOCAL_POD jobs one at a time (tested above)")
+@pytest.mark.skipif(platform.system() == "Linux" and os.geteuid() == 0,
+                    reason="root reads every process's /proc; the Agent runs as a service user")
+def test_an_unisolated_job_cannot_read_the_agents_proc_files(tmp_path):
+    (tmp_path / "held").write_text("held open by the Agent")
+    secret = "postgresql://agent:agent-dsn-secret@db/bus"
+    environment = {
+        **{name: value for name, value in os.environ.items() if not name.startswith("ARTIO_")},
+        "ARTIO_ORCHESTRA_BUS_DATABASE": secret,
+        "PYTHONPATH": os.pathsep.join(sys.path),
+    }
+    import subprocess
+
+    completed = subprocess.run(  # nosec B603 -- the test's own interpreter and scripts
+        python(FALLBACK_AGENT) + [str(tmp_path), str(Path(__file__).parent), FALLBACK_JOB],
+        env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        timeout=120, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr.decode("utf-8", "replace")
+    report = json.loads(completed.stdout.decode("utf-8").strip().splitlines()[-1])
+
+    # Nothing of the Agent's process: not the environment it was started
+    # with (which held the DSN), its memory, its maps or its open files.
+    for name in ("agent_environ", "agent_task_environ", "agent_mem", "agent_maps", "agent_fds"):
+        assert report[name].startswith("ERROR"), (name, report[name])
+    assert "agent-dsn-secret" not in completed.stdout.decode("utf-8")
+    # The job's own /proc is its own: execve made it dumpable again.
+    assert report["self_environ"].startswith("READ") and report["self_mode"] is True
+    assert report["self_dumpable"] == 1
+    # Nothing inherited beyond stdio: stdin is /dev/null, the Agent's
+    # inheritable descriptor is closed, and the job leads its own session.
+    assert report["open_fds"] == [0, 1, 2], report["open_fds"]
+    assert report["stdin"] == "/dev/null"
+    assert report["own_session"] is True
+
+
+def test_the_agent_removes_its_settings_from_its_environment_once_read(monkeypatch):
+    from artio_orchestra_agent import app as agent_app
+
+    for name, value in AGENT_SECRETS.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("ARTIO_ORCHESTRA_AGENT_ID", "agent-a")
+    protected, seen = [], {}
+    # Not this test process: the /proc test above runs a separate Agent.
+    monkeypatch.setattr(isolation_module, "protect_agent_process", lambda: protected.append(True), raising=False)
+
+    class Settings:
+        @staticmethod
+        def from_environment():
+            seen["at_read"] = dict(os.environ)
+            return "settings"
+
+    class Application:
+        def __init__(self, settings):
+            assert protected, "the Agent must be non-dumpable before it reads a setting"
+
+        def stop(self, *_):
+            pass
+
+        def run(self):
+            seen["at_run"] = dict(os.environ)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(agent_app, "AgentSettings", Settings)
+    monkeypatch.setattr(agent_app, "AgentApplication", Application)
+    previous = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        agent_app.main([])
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+    assert seen["at_read"]["ARTIO_ORCHESTRA_BUS_DATABASE"] == AGENT_SECRETS["ARTIO_ORCHESTRA_BUS_DATABASE"]
+    for name in (*AGENT_SECRETS, "ARTIO_ORCHESTRA_AGENT_ID"):
+        if name.startswith("ARTIO_"):
+            assert name not in seen["at_run"], name
+            assert name not in os.environ, name
+    # What is not the Agent's own setting stays (libraries read it themselves).
+    assert seen["at_run"]["AWS_SECRET_ACCESS_KEY"] == "agent-aws-secret"
+    assert seen["at_run"]["PATH"] == os.environ["PATH"]

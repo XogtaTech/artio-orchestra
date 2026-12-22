@@ -1,9 +1,12 @@
 name: CI
 
 # A change to Markdown alone runs no check (none reads it): the changes job
-# finds that and the other jobs skip. ci-required needs every job and is the
-# one status check branch protection requires: it passes only when each job
-# succeeded, or was skipped because the change was Markdown alone.
+# finds that and the other jobs skip. ci-required needs every job and is this
+# workflow's one required status check: it passes only when each job
+# succeeded, or was skipped because the change was Markdown alone. Branch
+# protection on main requires it together with the six security-scan checks
+# of security.yml (semgrep; gosec, govulncheck; bandit, pip-audit; trivy,
+# osv-scanner; checkov, hadolint, shellcheck, actionlint; gitleaks).
 on:
   pull_request:
   push:
@@ -372,9 +375,10 @@ jobs:
           # The runner deletes its spark-submit pods.
           test -z "$(kubectl get pods -l app.kubernetes.io/component=spark-submit -o name)"
 
-  # The one check branch protection requires. It fails unless changes
-  # succeeded and every other job succeeded, or was skipped because the
-  # change was Markdown alone (code=false). Cancelled or failed always fails.
+  # This workflow's required check (branch protection also requires the six
+  # security-scan checks). It fails unless changes succeeded and every other
+  # job succeeded, or was skipped because the change was Markdown alone
+  # (code=false). Cancelled or failed always fails.
   ci-required:
     name: ci-required
     needs: [changes, verify, images, runner-images]

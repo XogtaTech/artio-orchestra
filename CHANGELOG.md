@@ -1,5 +1,49 @@
 # Changelog
 
+## Unreleased
+
+### Security: an unisolated LOCAL_POD job cannot read the Agent's process
+
+Pentest round 2, E-1 fallback mode. Where bubblewrap isolation is
+unavailable, LOCAL_POD jobs run one at a time as the Agent's user; the
+environment allowlist kept the Agent's settings out of a job's environment,
+but a same-user job could still read the Agent's `/proc/<pid>/environ` (the
+environment the Agent was started with, including any secret given there
+under `-allow-env-secrets`), `maps` and `fd/*`, and its `mem` where Yama
+does not restrict ptrace.
+
+- On Linux the Agent marks itself non-dumpable (`prctl(PR_SET_DUMPABLE, 0)`)
+  first thing at startup, before any setting is read, and again whenever its
+  LOCAL_POD driver is built. The kernel then owns its `/proc/<pid>` files as
+  root and refuses a same-user process its `environ`, `mem`, `maps`, `fd/*`
+  and ptrace. A job's own `/proc/self` is unaffected (`execve` makes it
+  dumpable again). The Agent starts no other long-lived process; if the
+  kernel refused the call the Agent would not start.
+- Once its settings are read into memory, the Agent removes every
+  `ARTIO_ORCHESTRA_*` and `ARTIO_*_FILE` variable from its own environment,
+  so nothing it starts can inherit them whatever the allowlist.
+- A job starts in a new session with stdin from `/dev/null` and no file
+  descriptor of the Agent's beyond its own stdout and stderr pipes
+  (`close_fds`, explicit).
+- Operators: the Agent is no longer core-dumped, and `py-spy` or `gdb` needs
+  `CAP_SYS_PTRACE` to attach to it.
+- Tests (`tests/unit/test_local_pod_isolation.py`): a separate Agent process,
+  wired as the Agent wires itself on a host whose bubblewrap probe fails,
+  starts a job that tries the Agent's `/proc/<pid>/environ`, every
+  `task/*/environ`, `maps`, `mem` and `fd/*` (all refused), reads its own
+  `/proc/self/environ` (allowed; it is dumpable), and finds only fds 0-2,
+  stdin on `/dev/null` and its own session. On v1.6.1 the job read the
+  Agent's environment, maps and open files and inherited the Agent's stdin.
+  A second test checks the Agent is non-dumpable before it reads a setting
+  and that its settings are gone from its environment before it runs.
+
+### Fixed: ci.yml named one required check where branch protection has seven
+
+- The comments in `.github/workflows/ci.yml` called `ci-required` "the one
+  status check branch protection requires". Branch protection on `main`
+  requires `ci-required` and the six `security-scan` checks of
+  `security.yml`; the comments now say so and name them.
+
 ## v1.6.1
 
 ### Fixed: the release publishes every chart when GHCR is slow to serve a manifest
