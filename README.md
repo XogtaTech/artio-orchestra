@@ -243,8 +243,18 @@ user, so file modes alone do not keep one run's credentials from another.
   the job log directory; any in `ARTIO_ORCHESTRA_LOCAL_PRIVATE_ROOTS`) appear
   empty but for the run's own entries, the files the Agent's secrets are read
   from (every `*_FILE`, `*_LOCATION`, `*_KEY` it was started with) read as
-  empty, and `/proc` shows only the job's own processes. The Agent probes for
-  this once at startup and logs what it found.
+  empty, and `/proc` shows only the job's own processes. The job holds no
+  capability (`--cap-drop ALL`, and `--disable-userns` where bubblewrap has
+  it), so it cannot unmount what hides those paths. The Agent probes for
+  this once at startup, checking from inside the sandbox that every
+  capability set is empty, and logs what it found.
+- **Run the Agent as a non-root user.** The images and the chart run it as
+  uid 10001. An Agent running as root (euid 0) never reports isolation as
+  available: its jobs still run in the capability-dropped sandbox, but they
+  are root on the host's files and devices (raw disks included), so nothing
+  separates one run from another. It warns loudly at startup and runs
+  `LOCAL_POD` jobs one at a time, and
+  `ARTIO_ORCHESTRA_LOCAL_ISOLATION=required` refuses to start as root.
 - **No isolation: one at a time.** Where the probe fails (macOS, no `bwrap`, a
   container whose seccomp profile refuses user namespaces, as the default
   Docker and Kubernetes profiles do), the Agent logs a loud warning at startup
