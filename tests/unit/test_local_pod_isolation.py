@@ -353,7 +353,8 @@ def test_the_sandbox_drops_every_capability():
 def _linux_with_working_sandbox(monkeypatch, euid):
     monkeypatch.setattr(isolation_module.platform, "system", lambda: "Linux")
     monkeypatch.setattr(isolation_module.shutil, "which", lambda name: "/usr/bin/bwrap")
-    monkeypatch.setattr(isolation_module, "_probe", lambda bwrap: (True, "bubblewrap: test", True))
+    monkeypatch.setattr(isolation_module, "_probe",
+                        lambda bwrap: (True, "bubblewrap: test", True, isolation_module.NESTED_USERNS_DISABLED))
     monkeypatch.setattr(isolation_module.os, "geteuid", lambda: euid)
 
 
@@ -405,6 +406,29 @@ print(json.dumps(report))
 """
 
 
+def _escape_attempt(isolation, root, secret_file):
+    """Run ROOT_ESCAPE as a job of ``isolation``, with another run's token
+    and this run's own under ``root``; its report."""
+    import subprocess
+
+    def token_directory(token):
+        directory = Path(tempfile.mkdtemp(prefix="artio-orchestra-workload-", dir=root))
+        (directory / "token").write_text(token)
+        return directory
+
+    other = token_directory("token-of-run-A")
+    own = token_directory("token-of-run-B")
+    completed = subprocess.run(  # nosec B603 -- the test's own interpreter and script, inside the sandbox
+        isolation.wrap(python(ROOT_ESCAPE) + [str(root), str(other / "token"), str(own / "token"),
+                                              str(secret_file)], [str(own)]),
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr.decode("utf-8", "replace")
+    report = json.loads(completed.stdout.decode("utf-8"))
+    assert report["own"] == "token-of-run-B", report
+    return report
+
+
 @pytest.mark.skipif(platform.system() != "Linux", reason="bubblewrap sandboxes need Linux")
 def test_a_root_launched_job_cannot_unmount_its_sandbox_or_read_another_runs_token(tmp_path, monkeypatch):
     if os.geteuid() != 0:
@@ -419,22 +443,7 @@ def test_a_root_launched_job_cannot_unmount_its_sandbox_or_read_another_runs_tok
     if isolation.bwrap is None:
         pytest.fail("no bubblewrap sandbox for a root Agent here: " + isolation.reason)
 
-    def token_directory(token):
-        directory = Path(tempfile.mkdtemp(prefix="artio-orchestra-workload-", dir=root))
-        (directory / "token").write_text(token)
-        return directory
-
-    other = token_directory("token-of-run-A")
-    own = token_directory("token-of-run-B")
-    import subprocess
-
-    completed = subprocess.run(  # nosec B603 -- the test's own interpreter and script, inside the sandbox
-        isolation.wrap(python(ROOT_ESCAPE) + [str(root), str(other / "token"), str(own / "token"),
-                                              str(secret_file)], [str(own)]),
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False,
-    )
-    assert completed.returncode == 0, completed.stderr.decode("utf-8", "replace")
-    report = json.loads(completed.stdout.decode("utf-8"))
+    report = _escape_attempt(isolation, root, secret_file)
 
     assert report["cap_eff"] == "0000000000000000", report
     for name in ("secret_umount", "root_umount", "nested_secret_umount", "nested_root_umount"):
@@ -444,6 +453,138 @@ def test_a_root_launched_job_cannot_unmount_its_sandbox_or_read_another_runs_tok
     assert report["own"] == "token-of-run-B"
     # And the Agent does not call this isolation: root's jobs run one at a time.
     assert isolation.available is False and "root" in isolation.reason
+
+
+# ── pentest round 5, R5-1: a bubblewrap that cannot apply --disable-userns ──
+#
+# bubblewrap applies --disable-userns by setting user.max_user_namespaces in
+# the sandbox, which a read-only /proc/sys refuses. On v1.6.4 that failed the
+# whole probe, so a working capability-dropped sandbox was reported
+# unavailable (and a root Agent's jobs ran with no sandbox at all). The
+# sandbox is now used without it once the probe has shown, from inside it,
+# that a nested user namespace cannot regain the job's view.
+
+BWRAP_WITHOUT_DISABLE_USERNS = """#!/bin/sh
+# bubblewrap on a host whose /proc/sys is read-only (simulated): every other
+# option is the real bubblewrap's.
+for argument in "$@"; do
+    if [ "$argument" = --disable-userns ]; then
+        echo "bwrap: Can't write to /proc/sys/user/max_user_namespaces: Read-only file system" >&2
+        exit 1
+    fi
+done
+exec {real} "$@"
+"""
+
+
+@pytest.mark.skipif(platform.system() != "Linux", reason="bubblewrap sandboxes need Linux")
+def test_a_sandbox_that_cannot_disable_userns_is_used_once_a_nested_userns_is_proven_harmless(
+        tmp_path, monkeypatch, caplog):
+    root = ensure_private_directory(tmp_path / "private")
+    secret_file = tmp_path / "kafka-password"
+    secret_file.write_text("agent-kafka-secret")
+    monkeypatch.setenv("ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD_FILE", str(secret_file))
+    working = detect(private_roots=[root], environment=dict(os.environ))
+    if working.bwrap is None:
+        if "1" in (os.environ.get("ARTIO_ORCHESTRA_TEST_REQUIRE_ISOLATION"),
+                   os.environ.get("ARTIO_ORCHESTRA_TEST_REQUIRE_ROOT_SANDBOX")):
+            pytest.fail("no bubblewrap sandbox here: " + working.reason)
+        pytest.skip("no bubblewrap sandbox on this host ({})".format(working.reason))
+    shims = tmp_path / "bin"
+    shims.mkdir()
+    shim = shims / "bwrap"
+    shim.write_text(BWRAP_WITHOUT_DISABLE_USERNS.format(real=working.bwrap))
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", "{}{}{}".format(shims, os.pathsep, os.environ["PATH"]))
+
+    with caplog.at_level(logging.INFO, logger="artio_orchestra_agent.isolation"):
+        found = detect(private_roots=[root], environment=dict(os.environ))
+        warn(found)
+
+    assert found.bwrap == str(shim), found.reason
+    assert found.disable_userns is False and "--disable-userns" not in found.wrap(["job"], ())
+    assert found.nested_userns.startswith(("nested user namespaces cannot be created",
+                                           "a nested user namespace cannot unmount")), found.nested_userns
+    assert "Read-only file system" in found.nested_userns
+    assert "LOCAL_POD sandbox, nested user namespaces: " + found.nested_userns in caplog.text
+    if os.geteuid() == 0:
+        assert found.available is False and "root" in found.reason
+    else:
+        assert found.available is True, found.reason
+
+    # And a job in that sandbox, directly and from a nested user namespace,
+    # can neither unmount its view nor read another run's token or the secret.
+    report = _escape_attempt(found, root, secret_file)
+    assert report["cap_eff"] == "0000000000000000", report
+    for name in ("secret_umount", "root_umount", "nested_secret_umount", "nested_root_umount"):
+        assert report.get(name, "ERROR not attempted").startswith("ERROR"), (name, report)
+    assert report["other"].startswith("ERROR"), report
+    assert report["secret"] == "" or report["secret"].startswith("ERROR"), report
+
+
+def test_the_probe_falls_back_to_a_proven_nested_userns_check_where_disable_userns_fails(monkeypatch):
+    applied = []
+
+    def capability_check(bwrap, disable_userns):
+        applied.append(disable_userns)
+        if disable_userns:
+            return None, "bwrap: Can't write to /proc/sys/user/max_user_namespaces: Read-only file system"
+        return True, ""
+
+    monkeypatch.setattr(isolation_module, "_supports_disable_userns", lambda bwrap: True)
+    monkeypatch.setattr(isolation_module, "_capability_check", capability_check)
+    monkeypatch.setattr(isolation_module, "_nested_userns_check",
+                        lambda bwrap, why: (True, isolation_module.NESTED_USERNS_LOCKED.format(why)))
+    works, _, disable_userns, nested = isolation_module._probe("/usr/bin/bwrap")
+    assert works is True and disable_userns is False and applied == [True, False]
+    assert nested.startswith("a nested user namespace cannot unmount") and "Read-only file system" in nested
+
+    # Neither protection shown: unavailable, as on v1.6.4, and required refuses.
+    monkeypatch.setattr(isolation_module, "_nested_userns_check",
+                        lambda bwrap, why: (False, "a nested user namespace revealed a hidden path"))
+    assert isolation_module._probe("/usr/bin/bwrap")[:2] == (False, "a nested user namespace revealed a hidden path")
+    monkeypatch.setattr(isolation_module.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(isolation_module.shutil, "which", lambda name: "/usr/bin/bwrap")
+    monkeypatch.setattr(isolation_module.os, "geteuid", lambda: 10001)
+    found = detect(environment={})
+    assert found.available is False and found.bwrap is None and found.nested_userns == ""
+    with pytest.raises(ValueError, match="revealed"):
+        detect(environment={ISOLATION_VARIABLE: "required"})
+
+    # Where --disable-userns works it is used, and nothing else is needed.
+    applied.clear()
+    monkeypatch.setattr(isolation_module, "_capability_check", lambda bwrap, disable_userns: (True, ""))
+    assert isolation_module._probe("/usr/bin/bwrap")[2:] == (True, isolation_module.NESTED_USERNS_DISABLED)
+    # A sandbox that keeps capabilities is never retried without it.
+    monkeypatch.setattr(isolation_module, "_capability_check",
+                        lambda bwrap, disable_userns: (False, "a job in the bubblewrap sandbox still holds capabilities"))
+    assert isolation_module._probe("/usr/bin/bwrap")[0] is False
+
+
+@pytest.mark.parametrize("returncode, stdout, proven", [
+    (0, b"refused\n", "nested user namespaces cannot be created"),
+    (0, b"locked\n", "a nested user namespace cannot unmount"),
+    (4, b"", None),
+    (5, b"", None),
+    (1, b"", None),
+])
+def test_the_nested_userns_check_passes_only_when_nothing_is_revealed(monkeypatch, returncode, stdout, proven):
+    seen = {}
+
+    def run_sandbox(bwrap, disable_userns, extra, script, arguments=()):
+        seen.update(disable_userns=disable_userns, extra=list(extra), arguments=list(arguments))
+        return isolation_module.subprocess.CompletedProcess([bwrap], returncode, stdout, b"bwrap: failed")
+
+    monkeypatch.setattr(isolation_module, "_run_sandbox", run_sandbox)
+    ok, text = isolation_module._nested_userns_check("/usr/bin/bwrap", "Read-only file system")
+    root, secret = seen["arguments"][:2]
+    # The check runs in a sandbox shaped like a job's, without --disable-userns.
+    assert seen["disable_userns"] is False
+    assert seen["extra"] == ["--tmpfs", root, "--ro-bind", "/dev/null", secret]
+    if proven:
+        assert ok is True and text.startswith(proven) and "Read-only file system" in text
+    else:
+        assert ok is False and "--disable-userns could not be applied" in text
 
 
 # ── no isolation: the Agent's own /proc is closed to its jobs ────────────────

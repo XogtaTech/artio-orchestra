@@ -166,13 +166,15 @@ jobs:
       # every capability (it cannot unmount its private root or the Agent's
       # secret, nor read another run's token), and the Agent does not call it
       # isolation. These tests skip unless run as root, so run them under sudo
-      # and require them.
+      # and require them. Round 5, R5-1: where bubblewrap cannot apply
+      # --disable-userns (a read-only /proc/sys, simulated), the sandbox is
+      # still used once a nested user namespace is shown to regain nothing.
       - name: LOCAL_POD sandbox of an Agent running as root
         run: |
           set -euo pipefail
           sudo env "PATH=$PATH" PYTHONDONTWRITEBYTECODE=1 ARTIO_ORCHESTRA_TEST_REQUIRE_ROOT_SANDBOX=1 \
             "$(command -v python)" -m pytest -v -p no:cacheprovider \
-            tests/unit/test_local_pod_isolation.py -k "root or drops_every_capability"
+            tests/unit/test_local_pod_isolation.py -k "root or drops_every_capability or disable_userns"
   # The release images are distroless: build them, and check they import,
   # carry no shell and no installer, and run as the service user.
   images:

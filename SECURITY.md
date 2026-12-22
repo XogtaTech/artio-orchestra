@@ -51,7 +51,8 @@ Orchestra decides what runs where, and with which identity. In scope:
   on Linux is in scope in every mode. An Agent running as root never reports
   isolation available and its jobs are root on the host; run it as a
   non-root user (the images and the chart use uid 10001). A job of a root
-  Agent unmounting its sandbox's private roots or secret files is in scope.
+  Agent unmounting its sandbox's private roots or secret files is in scope,
+  and so is any job doing so from a nested user namespace.
   Run each job as a Kubernetes pod in production.
 - **Governance evidence forgery**: an outcome's evidence accepted without a
   valid Ed25519 signature from the key bound to its source.
