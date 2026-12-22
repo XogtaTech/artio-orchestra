@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.6.4
 
 ### Security: a LOCAL_POD job's sandbox drops every capability; an Agent running as root never claims isolation (pentest round 4, R4-1)
 
