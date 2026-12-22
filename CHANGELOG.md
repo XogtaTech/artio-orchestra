@@ -1,5 +1,44 @@
 # Changelog
 
+## Unreleased
+
+### Security: a LOCAL_POD job's sandbox drops every capability; an Agent running as root never claims isolation (pentest round 4, R4-1)
+
+bubblewrap keeps every capability for a job whose uid in the sandbox is 0,
+which it is when the Agent runs as root. Such a job could `umount -l` the
+tmpfs over its private root and the empty file over the Agent's secret
+file, then read another run's workload token and the secret. The images and
+the chart run the Agent as uid 10001, where bubblewrap grants no
+capabilities.
+
+- Every job's sandbox passes `--cap-drop ALL`, and `--disable-userns` where
+  bubblewrap has it (0.8 and later), so a job cannot make a nested user
+  namespace either. The startup probe runs the same sandbox and checks from
+  inside it that the effective, permitted, inheritable, ambient and bounding
+  capability sets are empty and `no_new_privs` is set. If they are not,
+  isolation is reported unavailable.
+- An Agent running as root (euid 0) never reports isolation as available. A
+  capability-dropped root job can no longer unmount its view, but it is
+  still root on the host's files and devices, raw disks included. The Agent
+  keeps the sandbox for its jobs, runs `LOCAL_POD` jobs one at a time, warns
+  loudly at startup, and refuses to start as root under
+  `ARTIO_ORCHESTRA_LOCAL_ISOLATION=required`. README, SECURITY.md and the
+  chart's values say so.
+- Tests (`tests/unit/test_local_pod_isolation.py`):
+  `test_a_root_launched_job_cannot_unmount_its_sandbox_or_read_another_runs_token`
+  runs, as root, a sandboxed job that tries `umount -l` on the Agent's secret
+  file and its private root, directly and from a nested user namespace, and
+  then reads another run's token and the secret.
+  `test_the_sandbox_drops_every_capability` checks the arguments `wrap()`
+  builds, and `test_a_root_agent_never_reports_isolation_as_available`
+  checks the startup verdict and the refusal. All three fail on v1.6.3. On
+  v1.6.3 the job unmounted both and read both.
+- CI runs the isolation tests as the runner's non-root user with
+  unprivileged user namespaces allowed, and they cannot skip there
+  (`ARTIO_ORCHESTRA_TEST_REQUIRE_ISOLATION=1`). It now also asserts that the
+  user is not root, and runs the root tests under `sudo`
+  (`ARTIO_ORCHESTRA_TEST_REQUIRE_ROOT_SANDBOX=1`).
+
 ## v1.6.3
 
 ### Fixed: scheduled runs and retries receive their vault workload token; a refused token fails one run, not the Agent

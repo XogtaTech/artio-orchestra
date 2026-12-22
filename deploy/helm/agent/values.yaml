@@ -96,7 +96,8 @@ agent:
   # them one at a time with a warning. required: refuse to start without
   # isolation. The default container seccomp profile refuses user
   # namespaces, so in a pod this is normally "one at a time"; run each job
-  # as its own pod (REMOTE execution) instead.
+  # as its own pod (REMOTE execution) instead. The Agent runs as uid 10001;
+  # run as root it never reports isolation (jobs run one at a time).
   localIsolation: auto
   resources:
     requests:

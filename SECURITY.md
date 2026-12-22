@@ -48,8 +48,11 @@ Orchestra decides what runs where, and with which identity. In scope:
   isolation, jobs run one at a time as the Agent's user and can read
   whatever that user can outside the private roots, except the Agent's own
   process: a job reading the Agent's `/proc/<pid>/environ`, `mem` or `fd/*`
-  on Linux is in scope in every mode. Run each job as a Kubernetes pod in
-  production.
+  on Linux is in scope in every mode. An Agent running as root never reports
+  isolation available and its jobs are root on the host; run it as a
+  non-root user (the images and the chart use uid 10001). A job of a root
+  Agent unmounting its sandbox's private roots or secret files is in scope.
+  Run each job as a Kubernetes pod in production.
 - **Governance evidence forgery**: an outcome's evidence accepted without a
   valid Ed25519 signature from the key bound to its source.
 - **Importer input**: an AutoSys, Control-M or Tidal file that causes code

@@ -26,7 +26,21 @@ Two controls, applied to every job the local drivers start:
   are made) are replaced by an empty directory with only this run's own
   entries bound back, the files holding the Agent's secrets read as empty,
   and ``/proc`` shows the job's own processes only (no other job's or the
-  Agent's environment). Probed once at startup.
+  Agent's environment). The job holds no capability, in its namespaces or
+  anywhere else (``--cap-drop ALL``, and no nested user namespace where
+  bubblewrap can refuse one), so it cannot unmount what hides the private
+  roots and secret files. Probed once at startup, by running the sandbox and
+  checking from inside that every capability set is empty.
+
+An Agent running as root (euid 0) never reports isolation as available
+(pentest round 4, R4-1). A job sandboxed by root is still root on the host's
+files and devices: with every capability dropped it can no longer unmount
+its private view, but it owns the raw disks and every root-owned file, so
+another run's token is not out of its reach. Such an Agent runs LOCAL_POD
+jobs in the capability-dropped sandbox where it works, one at a time, warns
+loudly at startup, and refuses to start under
+``ARTIO_ORCHESTRA_LOCAL_ISOLATION=required``. The images and the chart run
+the Agent as uid 10001.
 
 Where that is not available (macOS, a container whose seccomp profile
 refuses user namespaces, no ``bwrap``), the Agent warns loudly at startup and
@@ -62,6 +76,7 @@ import platform
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
@@ -206,10 +221,31 @@ def ensure_private_directory(path: Path) -> Path:
     return path
 
 
+#: Every job's sandbox: its own user, PID and IPC namespaces, and no
+#: capability in any of them. Without ``--cap-drop ALL`` a job of a root Agent
+#: keeps every capability inside its namespaces and can ``umount -l`` the
+#: tmpfs over a private root, or the empty file over a secret (R4-1).
+SANDBOX_NAMESPACES = ("--unshare-user", "--unshare-pid", "--unshare-ipc", "--cap-drop", "ALL")
+
+#: bubblewrap 0.8 and later: the job cannot make a nested user namespace,
+#: where it would hold capabilities again (over a copy of the mounts it can
+#: still not unmount: the kernel locks them together).
+DISABLE_USERNS = "--disable-userns"
+
+ROOT_REASON = (
+    "the Agent runs as root (euid 0): a job's sandbox drops every capability, but its processes "
+    "still own root's files and devices on this host (raw disks included), so runs are not "
+    "separated from each other"
+)
+
+
 @dataclass(frozen=True)
 class Isolation:
-    """How this Agent separates LOCAL_POD jobs: ``available`` with the
-    bubblewrap binary, or not, with the reason."""
+    """How this Agent separates LOCAL_POD jobs: ``available`` (concurrent
+    runs cannot see each other), or not, with the reason. ``bwrap`` is set
+    whenever jobs run in the capability-dropped sandbox: always when
+    ``available``, and for an Agent running as root, whose sandbox does not
+    make it ``available``."""
 
     available: bool
     reason: str
@@ -217,17 +253,20 @@ class Isolation:
     private_roots: Tuple[str, ...] = ()
     secret_files: Tuple[str, ...] = ()
     allowlist: Tuple[str, ...] = DEFAULT_ENV_ALLOWLIST
+    disable_userns: bool = False
+
+    def sandbox(self) -> List[str]:
+        """bubblewrap and the namespace and capability options every job,
+        and the startup probe, run under."""
+        return [self.bwrap or "bwrap", *SANDBOX_NAMESPACES, *([DISABLE_USERNS] if self.disable_userns else [])]
 
     def wrap(self, command: Sequence[str], private_paths: Iterable[str]) -> List[str]:
         """``command`` inside the sandbox, with ``private_paths`` (this run's
-        own entries under the private roots) visible; unchanged when
-        isolation is not available."""
-        if not self.available:
+        own entries under the private roots) visible; unchanged when there
+        is no sandbox."""
+        if not self.bwrap:
             return list(command)
-        arguments = [
-            self.bwrap, "--unshare-user", "--unshare-pid", "--unshare-ipc",
-            "--dev-bind", "/", "/", "--proc", "/proc",
-        ]
+        arguments = self.sandbox() + ["--dev-bind", "/", "/", "--proc", "/proc"]
         exposed = [os.path.realpath(path) for path in private_paths if path]
         for root in self.private_roots:
             if not os.path.isdir(root):
@@ -244,21 +283,49 @@ class Isolation:
         return arguments + ["--", *command]
 
 
-def _probe(bwrap: str) -> Tuple[bool, str]:
-    true = shutil.which("true") or "/bin/true"
+#: Run inside the probe sandbox: exits 0 only when the process holds no
+#: capability (effective, permitted, inheritable, ambient, bounding) and
+#: cannot gain one by exec.
+_CAPABILITY_CHECK = (
+    "import sys\n"
+    "fields = dict(line.split(':', 1) for line in open('/proc/self/status') if ':' in line)\n"
+    "empty = all(int(fields[name].strip(), 16) == 0 for name in "
+    "('CapInh', 'CapPrm', 'CapEff', 'CapBnd', 'CapAmb'))\n"
+    "sys.exit(0 if empty and fields['NoNewPrivs'].strip() == '1' else 3)\n"
+)
+
+
+def _supports_disable_userns(bwrap: str) -> bool:
     try:
         completed = subprocess.run(  # nosec B603 -- fixed argument list, no shell; bwrap from PATH, probed once at startup
-            [bwrap, "--unshare-user", "--unshare-pid", "--unshare-ipc", "--dev-bind", "/", "/",
-             "--proc", "/proc", "--", true],
+            [bwrap, "--help"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return DISABLE_USERNS.encode() in completed.stdout
+
+
+def _probe(bwrap: str) -> Tuple[bool, str, bool]:
+    """Run the job sandbox once and check, from inside it, that it holds no
+    capability. Returns (works, reason, whether nested user namespaces are
+    refused)."""
+    disable_userns = _supports_disable_userns(bwrap)
+    sandbox = Isolation(available=True, reason="probe", bwrap=bwrap, disable_userns=disable_userns).sandbox()
+    try:
+        completed = subprocess.run(  # nosec B603 -- fixed argument list, no shell; bwrap from PATH, probed once at startup
+            sandbox + ["--dev-bind", "/", "/", "--proc", "/proc", "--", sys.executable, "-c", _CAPABILITY_CHECK],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10, check=False,
         )
     except (OSError, subprocess.SubprocessError) as error:
-        return False, "bwrap could not be started: {}".format(error)
+        return False, "bwrap could not be started: {}".format(error), disable_userns
+    if completed.returncode == 3:
+        return False, "a job in the bubblewrap sandbox still holds capabilities", disable_userns
     if completed.returncode != 0:
         detail = completed.stderr.decode("utf-8", errors="replace").strip().splitlines()
         return False, "bwrap cannot create user namespaces here ({})".format(
-            detail[-1] if detail else "exit {}".format(completed.returncode))
-    return True, "bubblewrap: per-run user, mount, PID and IPC namespaces"
+            detail[-1] if detail else "exit {}".format(completed.returncode)), disable_userns
+    return True, "bubblewrap: per-run user, mount, PID and IPC namespaces, no capabilities{}".format(
+        ", no nested user namespaces" if disable_userns else ""), disable_userns
 
 
 def detect(
@@ -284,6 +351,7 @@ def detect(
         if not any(other != root and root.startswith(other.rstrip("/") + "/") for other in resolved)
     ]
     secret_files = agent_secret_files(values)
+    disable_userns = False
     if platform.system() != "Linux":
         available, reason, bwrap = False, "per-run namespaces need Linux (this is {})".format(platform.system()), None
     else:
@@ -291,14 +359,19 @@ def detect(
         if bwrap is None:
             available, reason = False, "bubblewrap (bwrap) is not installed"
         else:
-            available, reason = _probe(bwrap)
+            available, reason, disable_userns = _probe(bwrap)
+    sandboxed = available
+    if available and os.geteuid() == 0:
+        # R4-1: the sandbox still runs, but it does not separate runs.
+        available, reason = False, ROOT_REASON
     if not available and mode == "required":
         raise ValueError(
             "{}=required but LOCAL_POD jobs cannot be isolated on this host: {}".format(ISOLATION_VARIABLE, reason)
         )
     return Isolation(
-        available=available, reason=reason, bwrap=bwrap if available else None,
+        available=available, reason=reason, bwrap=bwrap if sandboxed else None,
         private_roots=tuple(sorted(set(resolved))), secret_files=secret_files, allowlist=allowlist,
+        disable_userns=disable_userns if sandboxed else False,
     )
 
 
@@ -312,6 +385,16 @@ def warn(isolation: Isolation) -> None:
         LOGGER.info(
             "LOCAL_POD jobs run isolated (%s); private roots %s; %d Agent secret file(s) hidden",
             isolation.reason, ", ".join(isolation.private_roots) or "none", len(isolation.secret_files),
+        )
+        return
+    if isolation.bwrap:
+        LOGGER.warning(
+            "LOCAL_POD JOBS ARE NOT ISOLATED: %s. Each job runs in a sandbox with every capability "
+            "dropped, so it cannot unmount the private roots or the Agent's secret files, but it is "
+            "still root on this host's files and devices, so the Agent runs LOCAL_POD jobs ONE AT A "
+            "TIME. Run the Agent as a non-root user (the images and the chart use uid 10001) to run them "
+            "isolated and concurrently; %s=required refuses to start as root.",
+            isolation.reason, ISOLATION_VARIABLE,
         )
         return
     LOGGER.warning(

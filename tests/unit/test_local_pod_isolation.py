@@ -38,6 +38,7 @@ from artio_orchestra_agent import GenericDagInterpreter, InterruptibleLocalComma
 from artio_orchestra_agent import isolation as isolation_module
 from artio_orchestra_agent.isolation import (
     DEFAULT_ENV_ALLOWLIST,
+    Isolation,
     ENV_ALLOWLIST_VARIABLE,
     ISOLATION_VARIABLE,
     detect,
@@ -323,6 +324,126 @@ def test_an_isolated_job_appends_to_its_own_log_and_sees_no_other(tmp_path):
     own = "{}.log".format(execution_plan.message_id)
     assert result.outputs["stdout"].strip() == repr([own])
     assert "structured line" in (logs / own).read_text()
+
+
+# ── a root Agent (pentest round 4, R4-1) ─────────────────────────────────────
+#
+# bubblewrap keeps every capability for a job whose uid in the sandbox is 0,
+# which it is when the Agent runs as root. Such a job could `umount -l` the
+# tmpfs over its private root and the empty file over the Agent's secret, and
+# read another run's token and the secret (executed by the reviewer).
+
+def test_the_sandbox_drops_every_capability():
+    sandboxed = Isolation(available=True, reason="test", bwrap="/usr/bin/bwrap")
+    command = sandboxed.wrap(["job", "--flag"], ())
+
+    assert command[0] == "/usr/bin/bwrap"
+    options = command[:command.index("--")]
+    assert any(options[i:i + 2] == ["--cap-drop", "ALL"] for i in range(len(options) - 1)), options
+    assert command[command.index("--") + 1:] == ["job", "--flag"]
+    assert "--disable-userns" not in options
+    assert "--disable-userns" in replace(sandboxed, disable_userns=True).wrap(["job"], ())
+    # A root Agent's sandbox is not isolation, but its jobs still run in it.
+    root = Isolation(available=False, reason=isolation_module.ROOT_REASON, bwrap="/usr/bin/bwrap")
+    assert root.wrap(["job"], ())[:6] == ["/usr/bin/bwrap", "--unshare-user", "--unshare-pid",
+                                          "--unshare-ipc", "--cap-drop", "ALL"]
+    assert unavailable().wrap(["job"], ()) == ["job"]
+
+
+def _linux_with_working_sandbox(monkeypatch, euid):
+    monkeypatch.setattr(isolation_module.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(isolation_module.shutil, "which", lambda name: "/usr/bin/bwrap")
+    monkeypatch.setattr(isolation_module, "_probe", lambda bwrap: (True, "bubblewrap: test", True))
+    monkeypatch.setattr(isolation_module.os, "geteuid", lambda: euid)
+
+
+def test_a_root_agent_never_reports_isolation_as_available(monkeypatch, caplog):
+    _linux_with_working_sandbox(monkeypatch, euid=0)
+
+    found = detect(environment={})
+    assert found.available is False and "root" in found.reason
+    # Its jobs still run in the capability-dropped sandbox, one at a time.
+    assert found.bwrap == "/usr/bin/bwrap" and found.disable_userns is True
+    with pytest.raises(ValueError, match="root"):
+        detect(environment={ISOLATION_VARIABLE: "required"})
+    with caplog.at_level(logging.WARNING, logger="artio_orchestra_agent.isolation"):
+        warn(found)
+    assert "NOT ISOLATED" in caplog.text and "ONE AT A TIME" in caplog.text and "10001" in caplog.text
+
+    _linux_with_working_sandbox(monkeypatch, euid=10001)
+    assert detect(environment={ISOLATION_VARIABLE: "required"}).available is True
+
+
+ROOT_ESCAPE = r"""
+import ctypes, json, os, sys
+root, other_token, own_token, secret_file = sys.argv[1:5]
+libc = ctypes.CDLL(None, use_errno=True)
+MNT_DETACH, CLONE_NEWUSER, CLONE_NEWNS = 2, 0x10000000, 0x00020000
+
+def umount(path):
+    if libc.umount2(path.encode(), MNT_DETACH) == 0:
+        return "UNMOUNTED"
+    return "ERROR " + os.strerror(ctypes.get_errno())
+
+def read(path):
+    try:
+        return open(path).read()
+    except OSError as error:
+        return "ERROR " + type(error).__name__
+
+status = dict(line.split(":", 1) for line in open("/proc/self/status") if ":" in line)
+report = {"cap_eff": status["CapEff"].strip(), "secret_umount": umount(secret_file), "root_umount": umount(root)}
+# Then a nested user namespace, where the job would hold capabilities again.
+if libc.unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0:
+    report["nested"] = "CREATED"
+    report["nested_secret_umount"] = umount(secret_file)
+    report["nested_root_umount"] = umount(root)
+else:
+    report["nested"] = "ERROR " + os.strerror(ctypes.get_errno())
+report.update(other=read(other_token), own=read(own_token), secret=read(secret_file))
+print(json.dumps(report))
+"""
+
+
+@pytest.mark.skipif(platform.system() != "Linux", reason="bubblewrap sandboxes need Linux")
+def test_a_root_launched_job_cannot_unmount_its_sandbox_or_read_another_runs_token(tmp_path, monkeypatch):
+    if os.geteuid() != 0:
+        if os.environ.get("ARTIO_ORCHESTRA_TEST_REQUIRE_ROOT_SANDBOX") == "1":
+            pytest.fail("this test must run as root here (CI runs it under sudo)")
+        pytest.skip("runs as root (CI runs it under sudo); the Agent's images run as uid 10001")
+    root = ensure_private_directory(tmp_path / "private")
+    secret_file = tmp_path / "kafka-password"
+    secret_file.write_text("agent-kafka-secret")
+    monkeypatch.setenv("ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD_FILE", str(secret_file))
+    isolation = detect(private_roots=[root], environment=dict(os.environ))
+    if isolation.bwrap is None:
+        pytest.fail("no bubblewrap sandbox for a root Agent here: " + isolation.reason)
+
+    def token_directory(token):
+        directory = Path(tempfile.mkdtemp(prefix="artio-orchestra-workload-", dir=root))
+        (directory / "token").write_text(token)
+        return directory
+
+    other = token_directory("token-of-run-A")
+    own = token_directory("token-of-run-B")
+    import subprocess
+
+    completed = subprocess.run(  # nosec B603 -- the test's own interpreter and script, inside the sandbox
+        isolation.wrap(python(ROOT_ESCAPE) + [str(root), str(other / "token"), str(own / "token"),
+                                              str(secret_file)], [str(own)]),
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr.decode("utf-8", "replace")
+    report = json.loads(completed.stdout.decode("utf-8"))
+
+    assert report["cap_eff"] == "0000000000000000", report
+    for name in ("secret_umount", "root_umount", "nested_secret_umount", "nested_root_umount"):
+        assert report.get(name, "ERROR not attempted").startswith("ERROR"), (name, report)
+    assert report["other"].startswith("ERROR"), report
+    assert report["secret"] == "" or report["secret"].startswith("ERROR"), report
+    assert report["own"] == "token-of-run-B"
+    # And the Agent does not call this isolation: root's jobs run one at a time.
+    assert isolation.available is False and "root" in isolation.reason
 
 
 # ── no isolation: the Agent's own /proc is closed to its jobs ────────────────
