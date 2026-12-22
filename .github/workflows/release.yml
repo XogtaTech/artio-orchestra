@@ -82,6 +82,8 @@ jobs:
       - name: Package and sign OCI charts
         env:
           VERSION: ${{ github.ref_name }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
           version=${VERSION#v}
@@ -102,8 +104,20 @@ jobs:
               *) set -- --version "$version" ;;
             esac
             archive=$(helm package "deploy/helm/${chart}" "$@" --destination dist/charts | awk '{print $NF}')
-            output=$(helm push "$archive" oci://ghcr.io/xogtatech/charts)
+            # Helm 4 pushes the manifest by digest, then tags it after
+            # reading it back; GHCR can answer that read with "not found"
+            # although the manifest is stored, failing the push with the
+            # chart untagged. Then the manifest is tagged once it is served
+            # (ci/oci-tag.sh). Any other failure stops the release.
+            rc=0
+            output=$(helm push "$archive" oci://ghcr.io/xogtatech/charts 2>&1) || rc=$?
+            printf '%s\n' "$output"
             digest=$(printf '%s\n' "$output" | awk '/Digest:/ {print $2}')
+            if [ "$rc" -ne 0 ]; then
+              digest=$(printf '%s\n' "$output" | sed -n 's/.*failed to perform "Tag" on destination: \(sha256:[0-9a-f]\{64\}\): not found.*/\1/p')
+              test -n "$digest" || exit "$rc"
+              sh ci/oci-tag.sh ghcr.io "xogtatech/charts/artio-orchestra-${chart}" "$digest" "$version"
+            fi
             test -n "$digest"
             cosign sign --yes "ghcr.io/xogtatech/charts/artio-orchestra-${chart}@${digest}"
           done

@@ -11,7 +11,7 @@ master:
     secretKey: dsn
   image:
     repository: REPLACE_PRIVATE_REGISTRY/artio-orchestra-master
-    tag: "1.6.0"
+    tag: "1.6.1"
     pullPolicy: IfNotPresent
   notifications:
     secretName: artio-orchestra-notification-webhooks
