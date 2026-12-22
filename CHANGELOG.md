@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+### Security: a sandbox where bubblewrap cannot apply `--disable-userns` is used once a nested user namespace is proven harmless (pentest round 5, R5-1)
+
+bubblewrap applies `--disable-userns` by setting `user.max_user_namespaces`
+inside the sandbox. Where `/proc/sys` is read-only it cannot, and on v1.6.4
+that failed the whole startup probe: a working capability-dropped sandbox
+was reported unavailable, so a non-root Agent ran `LOCAL_POD` jobs one at a
+time (or refused to start under `ARTIO_ORCHESTRA_LOCAL_ISOLATION=required`),
+and a root Agent's jobs ran outside the sandbox. It failed closed: the
+Agent never claimed isolation it did not have.
+
+- The probe tries the sandbox with `--disable-userns` first and uses it
+  wherever it works. Where it does not, it runs the sandbox without it and
+  proves, from inside a sandbox shaped like a job's (a private root under a
+  tmpfs, a secret file under an empty one), that a nested user namespace
+  regains nothing: as `unshare -U -r` would, it makes a nested user and
+  mount namespace and tries `umount -l` on the private root and the secret
+  file and a non-recursive bind of their parent over the private root. The
+  sandbox is used only if the nested namespace cannot be made or every
+  attempt fails (the kernel locks the sandbox's mounts). Otherwise isolation
+  is unavailable, as before.
+- One startup line names the protection in force:
+  `LOCAL_POD sandbox, nested user namespaces: ...` (bubblewrap refuses
+  them; they cannot be created; or they cannot unmount or bind around the
+  job's view, with the reason `--disable-userns` could not be applied).
+  bubblewrap before 0.8, which has no `--disable-userns`, now gets the same
+  proof rather than none.
+- Tests (`tests/unit/test_local_pod_isolation.py`):
+  `test_a_sandbox_that_cannot_disable_userns_is_used_once_a_nested_userns_is_proven_harmless`
+  runs a bubblewrap that rejects `--disable-userns` as a read-only
+  `/proc/sys` does, checks the verdict (available for a non-root Agent;
+  sandboxed but not isolated for root) and the startup line, then runs a
+  job in that sandbox that tries to unmount its view directly and from a
+  nested user namespace and to read another run's token and the secret. It
+  fails on v1.6.4, which reports no sandbox.
+  `test_the_probe_falls_back_to_a_proven_nested_userns_check_where_disable_userns_fails`
+  and `test_the_nested_userns_check_passes_only_when_nothing_is_revealed`
+  cover the decision everywhere. CI runs the first as the runner's non-root
+  user and again as root under `sudo`, required in both, with no skips.
+
 ## v1.6.4
 
 ### Security: a LOCAL_POD job's sandbox drops every capability; an Agent running as root never claims isolation (pentest round 4, R4-1)

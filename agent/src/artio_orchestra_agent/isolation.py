@@ -27,10 +27,21 @@ Two controls, applied to every job the local drivers start:
   entries bound back, the files holding the Agent's secrets read as empty,
   and ``/proc`` shows the job's own processes only (no other job's or the
   Agent's environment). The job holds no capability, in its namespaces or
-  anywhere else (``--cap-drop ALL``, and no nested user namespace where
-  bubblewrap can refuse one), so it cannot unmount what hides the private
-  roots and secret files. Probed once at startup, by running the sandbox and
-  checking from inside that every capability set is empty.
+  anywhere else (``--cap-drop ALL``), so it cannot unmount what hides the
+  private roots and secret files. Probed once at startup, by running the
+  sandbox and checking from inside that every capability set is empty.
+
+  A nested user namespace would give the job capabilities again, over a copy
+  of its mounts. bubblewrap 0.8 and later can refuse one
+  (``--disable-userns``), and the Agent uses that wherever it works. Where it
+  does not (bubblewrap cannot apply it when ``/proc/sys`` is read-only, for
+  one; pentest round 5, R5-1), the startup probe proves instead, from inside
+  the sandbox, that a nested user namespace cannot regain the job's view:
+  either one cannot be made, or in one ``umount`` of the private root and the
+  secret file, and a non-recursive bind of their parent, all fail (the kernel
+  locks mounts copied into a less privileged namespace). If neither is
+  shown, isolation is unavailable. The Agent logs which protection is in
+  force.
 
 An Agent running as root (euid 0) never reports isolation as available
 (pentest round 4, R4-1). A job sandboxed by root is still root on the host's
@@ -232,6 +243,18 @@ SANDBOX_NAMESPACES = ("--unshare-user", "--unshare-pid", "--unshare-ipc", "--cap
 #: still not unmount: the kernel locks them together).
 DISABLE_USERNS = "--disable-userns"
 
+#: Which protection keeps a nested user namespace from regaining a job's
+#: view, as the startup probe established it.
+NESTED_USERNS_DISABLED = "bubblewrap refuses nested user namespaces (--disable-userns)"
+NESTED_USERNS_REFUSED = (
+    "nested user namespaces cannot be created in the sandbox (checked at startup; "
+    "--disable-userns could not be applied: {})"
+)
+NESTED_USERNS_LOCKED = (
+    "a nested user namespace cannot unmount or bind around the job's private roots and secret files "
+    "(checked at startup: the kernel locks the sandbox's mounts; --disable-userns could not be applied: {})"
+)
+
 ROOT_REASON = (
     "the Agent runs as root (euid 0): a job's sandbox drops every capability, but its processes "
     "still own root's files and devices on this host (raw disks included), so runs are not "
@@ -254,6 +277,9 @@ class Isolation:
     secret_files: Tuple[str, ...] = ()
     allowlist: Tuple[str, ...] = DEFAULT_ENV_ALLOWLIST
     disable_userns: bool = False
+    #: What keeps a nested user namespace from regaining the job's view:
+    #: one of the ``NESTED_USERNS_*`` descriptions; empty without a sandbox.
+    nested_userns: str = ""
 
     def sandbox(self) -> List[str]:
         """bubblewrap and the namespace and capability options every job,
@@ -305,27 +331,139 @@ def _supports_disable_userns(bwrap: str) -> bool:
     return DISABLE_USERNS.encode() in completed.stdout
 
 
-def _probe(bwrap: str) -> Tuple[bool, str, bool]:
-    """Run the job sandbox once and check, from inside it, that it holds no
-    capability. Returns (works, reason, whether nested user namespaces are
-    refused)."""
-    disable_userns = _supports_disable_userns(bwrap)
+#: Run inside the probe sandbox after the capability check, without
+#: ``--disable-userns``: as ``unshare -U -r`` would, make a nested user and
+#: mount namespace (holding every capability there), then try to reveal what
+#: the sandbox hides: ``umount -l`` the private root and the secret file, and
+#: bind their parent directory, non-recursively, over the private root.
+#: Prints ``refused`` (no nested namespace) or ``locked`` (every attempt
+#: failed) and exits 0; exits 4 when anything was revealed.
+_NESTED_USERNS_CHECK = (
+    "import ctypes, os, sys\n"
+    "root, secret, sentinel = sys.argv[1:4]\n"
+    "libc = ctypes.CDLL(None, use_errno=True)\n"
+    "CLONE_NEWUSER, CLONE_NEWNS, MNT_DETACH, MS_BIND = 0x10000000, 0x00020000, 2, 4096\n"
+    "def hidden():\n"
+    "    for path in (os.path.join(root, sentinel), os.path.join(root, os.path.basename(root), sentinel)):\n"
+    "        if os.path.exists(path):\n"
+    "            return False\n"
+    "    for path in (secret, os.path.join(root, os.path.basename(secret))):\n"
+    "        try:\n"
+    "            if open(path, 'rb').read():\n"
+    "                return False\n"
+    "        except OSError:\n"
+    "            pass\n"
+    "    return True\n"
+    "if not hidden():\n"
+    "    sys.exit(5)\n"
+    "uid, gid = os.getuid(), os.getgid()\n"
+    "if libc.unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0:\n"
+    "    print('refused')\n"
+    "    sys.exit(0)\n"
+    "for name, text in (('setgroups', 'deny'), ('uid_map', '0 %d 1' % uid), ('gid_map', '0 %d 1' % gid)):\n"
+    "    try:\n"
+    "        with open('/proc/self/' + name, 'w') as handle:\n"
+    "            handle.write(text)\n"
+    "    except OSError:\n"
+    "        pass\n"
+    "revealed = [path for path in (secret, root) if libc.umount2(path.encode(), MNT_DETACH) == 0]\n"
+    "for source in {os.path.dirname(root), os.path.dirname(secret)}:\n"
+    "    if libc.mount(source.encode(), root.encode(), None, MS_BIND, None) == 0:\n"
+    "        revealed.append(source)\n"
+    "        break\n"
+    "if revealed or not hidden():\n"
+    "    sys.exit(4)\n"
+    "print('locked')\n"
+)
+
+
+def _run_sandbox(bwrap: str, disable_userns: bool, extra: Sequence[str], script: str,
+                 arguments: Sequence[str] = ()) -> "subprocess.CompletedProcess[bytes]":
     sandbox = Isolation(available=True, reason="probe", bwrap=bwrap, disable_userns=disable_userns).sandbox()
+    return subprocess.run(  # nosec B603 -- fixed argument list, no shell; bwrap from PATH, probed once at startup
+        sandbox + ["--dev-bind", "/", "/", "--proc", "/proc", *extra, "--", sys.executable, "-c", script,
+                   *arguments],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10, check=False,
+    )
+
+
+def _last_line(completed: "subprocess.CompletedProcess[bytes]") -> str:
+    detail = completed.stderr.decode("utf-8", errors="replace").strip().splitlines()
+    return detail[-1] if detail else "exit {}".format(completed.returncode)
+
+
+def _capability_check(bwrap: str, disable_userns: bool) -> Tuple[Optional[bool], str]:
+    """(True, "") when the sandbox runs and holds no capability; (False,
+    reason) when it runs but holds one; (None, what bubblewrap said) when it
+    does not run."""
     try:
-        completed = subprocess.run(  # nosec B603 -- fixed argument list, no shell; bwrap from PATH, probed once at startup
-            sandbox + ["--dev-bind", "/", "/", "--proc", "/proc", "--", sys.executable, "-c", _CAPABILITY_CHECK],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10, check=False,
-        )
+        completed = _run_sandbox(bwrap, disable_userns, (), _CAPABILITY_CHECK)
     except (OSError, subprocess.SubprocessError) as error:
-        return False, "bwrap could not be started: {}".format(error), disable_userns
+        return None, "bwrap could not be started: {}".format(error)
     if completed.returncode == 3:
-        return False, "a job in the bubblewrap sandbox still holds capabilities", disable_userns
+        return False, "a job in the bubblewrap sandbox still holds capabilities"
     if completed.returncode != 0:
-        detail = completed.stderr.decode("utf-8", errors="replace").strip().splitlines()
-        return False, "bwrap cannot create user namespaces here ({})".format(
-            detail[-1] if detail else "exit {}".format(completed.returncode)), disable_userns
-    return True, "bubblewrap: per-run user, mount, PID and IPC namespaces, no capabilities{}".format(
-        ", no nested user namespaces" if disable_userns else ""), disable_userns
+        return None, _last_line(completed)
+    return True, ""
+
+
+def _nested_userns_check(bwrap: str, why: str) -> Tuple[bool, str]:
+    """Without ``--disable-userns``: prove, in a sandbox shaped like a job's
+    (a private root hidden by a tmpfs, a secret file by an empty one), that
+    a nested user namespace cannot reveal either. (True, protection) or
+    (False, reason)."""
+    with tempfile.TemporaryDirectory(prefix="artio-orchestra-userns-probe-") as directory:
+        root = os.path.join(os.path.realpath(directory), "private")
+        secret = os.path.join(os.path.realpath(directory), "secret")
+        sentinel = "visible-only-outside-the-sandbox"
+        os.mkdir(root, 0o700)
+        Path(root, sentinel).write_text("x")
+        Path(secret).write_text("x")
+        try:
+            completed = _run_sandbox(
+                bwrap, False, ["--tmpfs", root, "--ro-bind", "/dev/null", secret], _NESTED_USERNS_CHECK,
+                [root, secret, sentinel],
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            return False, "the nested user namespace check could not run: {}".format(error)
+    outcome = completed.stdout.decode("utf-8", errors="replace").strip()
+    if completed.returncode == 0 and outcome == "refused":
+        return True, NESTED_USERNS_REFUSED.format(why)
+    if completed.returncode == 0 and outcome == "locked":
+        return True, NESTED_USERNS_LOCKED.format(why)
+    if completed.returncode == 4:
+        return False, ("--disable-userns could not be applied ({}) and a nested user namespace in the "
+                       "sandbox revealed a hidden path".format(why))
+    return False, ("--disable-userns could not be applied ({}) and the nested user namespace check "
+                   "failed ({})".format(why, _last_line(completed)))
+
+
+def _probe(bwrap: str) -> Tuple[bool, str, bool, str]:
+    """Run the job sandbox and check, from inside it, that it holds no
+    capability and that a nested user namespace cannot regain the job's
+    view. Returns (works, reason, whether ``--disable-userns`` is used, the
+    nested user namespace protection)."""
+    why = "bubblewrap before 0.8 has no --disable-userns"
+    if _supports_disable_userns(bwrap):
+        works, reason = _capability_check(bwrap, disable_userns=True)
+        if works:
+            return True, "bubblewrap: per-run user, mount, PID and IPC namespaces, no capabilities", True, \
+                NESTED_USERNS_DISABLED
+        if works is False:
+            return False, reason, False, ""
+        # R5-1: bubblewrap has --disable-userns but cannot apply it here
+        # (it sets user.max_user_namespaces in the sandbox, which a
+        # read-only /proc/sys refuses). Try the sandbox without it.
+        why = reason
+    works, reason = _capability_check(bwrap, disable_userns=False)
+    if works is None:
+        return False, "bwrap cannot create user namespaces here ({})".format(reason), False, ""
+    if not works:
+        return False, reason, False, ""
+    proven, protection = _nested_userns_check(bwrap, why)
+    if not proven:
+        return False, protection, False, ""
+    return True, "bubblewrap: per-run user, mount, PID and IPC namespaces, no capabilities", False, protection
 
 
 def detect(
@@ -351,7 +489,7 @@ def detect(
         if not any(other != root and root.startswith(other.rstrip("/") + "/") for other in resolved)
     ]
     secret_files = agent_secret_files(values)
-    disable_userns = False
+    disable_userns, nested_userns = False, ""
     if platform.system() != "Linux":
         available, reason, bwrap = False, "per-run namespaces need Linux (this is {})".format(platform.system()), None
     else:
@@ -359,7 +497,7 @@ def detect(
         if bwrap is None:
             available, reason = False, "bubblewrap (bwrap) is not installed"
         else:
-            available, reason, disable_userns = _probe(bwrap)
+            available, reason, disable_userns, nested_userns = _probe(bwrap)
     sandboxed = available
     if available and os.geteuid() == 0:
         # R4-1: the sandbox still runs, but it does not separate runs.
@@ -372,6 +510,7 @@ def detect(
         available=available, reason=reason, bwrap=bwrap if sandboxed else None,
         private_roots=tuple(sorted(set(resolved))), secret_files=secret_files, allowlist=allowlist,
         disable_userns=disable_userns if sandboxed else False,
+        nested_userns=nested_userns if sandboxed else "",
     )
 
 
@@ -381,6 +520,8 @@ def unavailable(reason: str = "isolation not configured", allowlist: Sequence[st
 
 def warn(isolation: Isolation) -> None:
     """Once, at startup: what a LOCAL_POD job can and cannot see here."""
+    if isolation.bwrap:
+        LOGGER.info("LOCAL_POD sandbox, nested user namespaces: %s", isolation.nested_userns or "not checked")
     if isolation.available:
         LOGGER.info(
             "LOCAL_POD jobs run isolated (%s); private roots %s; %d Agent secret file(s) hidden",

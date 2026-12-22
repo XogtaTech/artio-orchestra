@@ -244,10 +244,18 @@ user, so file modes alone do not keep one run's credentials from another.
   empty but for the run's own entries, the files the Agent's secrets are read
   from (every `*_FILE`, `*_LOCATION`, `*_KEY` it was started with) read as
   empty, and `/proc` shows only the job's own processes. The job holds no
-  capability (`--cap-drop ALL`, and `--disable-userns` where bubblewrap has
-  it), so it cannot unmount what hides those paths. The Agent probes for
-  this once at startup, checking from inside the sandbox that every
-  capability set is empty, and logs what it found.
+  capability (`--cap-drop ALL`), so it cannot unmount what hides those
+  paths. The Agent probes for this once at startup, checking from inside the
+  sandbox that every capability set is empty, and logs what it found.
+  A nested user namespace cannot give the job that power back: bubblewrap
+  refuses one (`--disable-userns`, 0.8 and later) wherever it can apply it.
+  Where it cannot (a read-only `/proc/sys`, for one), the probe shows from
+  inside the sandbox that a nested user namespace either cannot be made or
+  cannot unmount or bind around the private roots and secret files (the
+  kernel locks the sandbox's mounts), and the sandbox is used without it.
+  The startup log names which of these is in force
+  (`LOCAL_POD sandbox, nested user namespaces: ...`); if neither is shown,
+  isolation is unavailable.
 - **Run the Agent as a non-root user.** The images and the chart run it as
   uid 10001. An Agent running as root (euid 0) never reports isolation as
   available: its jobs still run in the capability-dropped sandbox, but they
