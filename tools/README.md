@@ -71,5 +71,15 @@ Replay accepts only source topics inside the requested tenant namespace. It
 publishes the original key and bytes before acknowledging the operator group's
 dead-letter offset, so a failed publish remains available for a later attempt.
 
+Export a run's signed evidence bundle, verify one offline, and check the
+operator audit log ([governance-handoff.md](../docs/governance-handoff.md#checking-a-signature-later),
+[retention.md](../docs/retention.md#operator-audit-log)):
+
+```bash
+artio-orchestra signed-bundle export --project-id finance --run-id RUN --output run.signed-bundle.json
+artio-orchestra signed-bundle verify run.signed-bundle.json --public-key agent.pem
+artio-orchestra audit-log verify --archive-uri "$ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_URI"
+```
+
 Generic-DAG dry runs, run tailing, and local kind/Strimzi bootstrap remain
 subsequent CLI slices.

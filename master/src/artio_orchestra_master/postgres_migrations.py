@@ -9,6 +9,150 @@ class PostgresMigrationError(RuntimeError):
     pass
 
 
+# The operator audit log's hash chain, one per project (see audit.py).
+#
+# The database links each record, not the Master: a trigger numbers it and
+# hashes it with its predecessor under a lock on the project's chain row, so
+# any number of replicas, including ones still running an earlier version
+# during an upgrade, append to one chain. A second trigger refuses to change
+# a record, or to delete one no purge checkpoint covers.
+AUDIT_CHAIN_SCHEMA: Tuple[str, ...] = (
+    # First, so that it holds back writers and concurrent migrations.
+    "ALTER TABLE operator_audit_records ADD COLUMN IF NOT EXISTS chain_sequence BIGINT",
+    "ALTER TABLE operator_audit_records ADD COLUMN IF NOT EXISTS previous_sha256 TEXT",
+    "ALTER TABLE operator_audit_records ADD COLUMN IF NOT EXISTS record_sha256 TEXT",
+    # The head of each project's chain. adopted_through is the last record
+    # that was already there when the chain was added.
+    """
+    CREATE TABLE IF NOT EXISTS operator_audit_chains (
+        project_id TEXT PRIMARY KEY,
+        last_sequence BIGINT NOT NULL,
+        last_sha256 TEXT NOT NULL,
+        adopted_through BIGINT NOT NULL DEFAULT 0
+    )
+    """,
+    # One row per purge of a project: what it removed, chained to the purge
+    # before it. Never deleted.
+    """
+    CREATE TABLE IF NOT EXISTS operator_audit_checkpoints (
+        project_id TEXT NOT NULL,
+        checkpoint BIGINT NOT NULL CHECK (checkpoint >= 1),
+        first_sequence BIGINT NOT NULL,
+        last_sequence BIGINT NOT NULL,
+        last_sha256 TEXT NOT NULL,
+        record_count BIGINT NOT NULL CHECK (record_count >= 1),
+        intact INTEGER NOT NULL CHECK (intact IN (0, 1)),
+        cutoff TEXT NOT NULL,
+        purged_at TEXT NOT NULL,
+        previous_sha256 TEXT NOT NULL,
+        checkpoint_sha256 TEXT NOT NULL,
+        PRIMARY KEY (project_id, checkpoint),
+        CHECK (last_sequence >= first_sequence)
+    )
+    """,
+    # SHA-256 over the predecessor's digest and each field as
+    # <length in UTF-8 bytes>:<value>. audit.record_digest is the same rule.
+    """
+    CREATE OR REPLACE FUNCTION operator_audit_digest(previous TEXT, VARIADIC fields TEXT[])
+    RETURNS TEXT LANGUAGE sql IMMUTABLE AS $digest$
+        SELECT encode(sha256(convert_to(previous || string_agg(
+            octet_length(convert_to(field, 'UTF8'))::text || ':' || field, '' ORDER BY position
+        ), 'UTF8')), 'hex')
+        FROM unnest(fields) WITH ORDINALITY AS entry(field, position)
+    $digest$
+    """,
+    # Link the records already there, oldest first, as they stand now.
+    """
+    DO $adopt$
+    DECLARE
+        entry RECORD;
+        current_project TEXT;
+        sequence BIGINT;
+        digest TEXT;
+    BEGIN
+        FOR entry IN
+            SELECT * FROM operator_audit_records WHERE chain_sequence IS NULL
+            ORDER BY project_id, occurred_at, audit_id
+        LOOP
+            IF current_project IS DISTINCT FROM entry.project_id THEN
+                IF current_project IS NOT NULL THEN
+                    INSERT INTO operator_audit_chains VALUES (current_project, sequence, digest, sequence);
+                END IF;
+                current_project := entry.project_id;
+                sequence := 0;
+                digest := repeat('0', 64);
+            END IF;
+            sequence := sequence + 1;
+            UPDATE operator_audit_records SET
+                chain_sequence = sequence,
+                previous_sha256 = digest,
+                record_sha256 = operator_audit_digest(
+                    digest, 'operator-audit-record-v1', entry.project_id, sequence::text,
+                    entry.audit_id, entry.request_id, entry.occurred_at, entry.operator_id,
+                    entry.method, entry.path, entry.status_code::text)
+            WHERE audit_id = entry.audit_id
+            RETURNING record_sha256 INTO digest;
+        END LOOP;
+        IF current_project IS NOT NULL THEN
+            INSERT INTO operator_audit_chains VALUES (current_project, sequence, digest, sequence);
+        END IF;
+    END
+    $adopt$
+    """,
+    "ALTER TABLE operator_audit_records ALTER COLUMN chain_sequence SET NOT NULL",
+    "ALTER TABLE operator_audit_records ALTER COLUMN previous_sha256 SET NOT NULL",
+    "ALTER TABLE operator_audit_records ALTER COLUMN record_sha256 SET NOT NULL",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_operator_audit_chain ON operator_audit_records (project_id, chain_sequence)",
+    """
+    CREATE OR REPLACE FUNCTION operator_audit_link() RETURNS TRIGGER
+    LANGUAGE plpgsql SET search_path FROM CURRENT AS $link$
+    DECLARE
+        head operator_audit_chains%ROWTYPE;
+    BEGIN
+        INSERT INTO operator_audit_chains (project_id, last_sequence, last_sha256)
+        VALUES (NEW.project_id, 0, repeat('0', 64)) ON CONFLICT DO NOTHING;
+        SELECT * INTO STRICT head FROM operator_audit_chains
+        WHERE project_id = NEW.project_id FOR UPDATE;
+        NEW.chain_sequence := head.last_sequence + 1;
+        NEW.previous_sha256 := head.last_sha256;
+        NEW.record_sha256 := operator_audit_digest(
+            NEW.previous_sha256, 'operator-audit-record-v1', NEW.project_id,
+            NEW.chain_sequence::text, NEW.audit_id, NEW.request_id, NEW.occurred_at,
+            NEW.operator_id, NEW.method, NEW.path, NEW.status_code::text);
+        UPDATE operator_audit_chains
+        SET last_sequence = NEW.chain_sequence, last_sha256 = NEW.record_sha256
+        WHERE project_id = NEW.project_id;
+        RETURN NEW;
+    END
+    $link$
+    """,
+    "DROP TRIGGER IF EXISTS operator_audit_link ON operator_audit_records",
+    """
+    CREATE TRIGGER operator_audit_link BEFORE INSERT ON operator_audit_records
+    FOR EACH ROW EXECUTE FUNCTION operator_audit_link()
+    """,
+    """
+    CREATE OR REPLACE FUNCTION operator_audit_guard() RETURNS TRIGGER
+    LANGUAGE plpgsql SET search_path FROM CURRENT AS $guard$
+    BEGIN
+        IF TG_OP = 'DELETE' AND EXISTS (
+            SELECT 1 FROM operator_audit_checkpoints
+            WHERE project_id = OLD.project_id AND last_sequence >= OLD.chain_sequence
+        ) THEN
+            RETURN OLD;
+        END IF;
+        RAISE EXCEPTION 'operator audit records are append-only; only the retention purge removes them';
+    END
+    $guard$
+    """,
+    "DROP TRIGGER IF EXISTS operator_audit_guard ON operator_audit_records",
+    """
+    CREATE TRIGGER operator_audit_guard BEFORE UPDATE OR DELETE ON operator_audit_records
+    FOR EACH ROW EXECUTE FUNCTION operator_audit_guard()
+    """,
+)
+
+
 # Every process-owned Master store has one schema component: its statements,
 # run in order, each idempotent.
 COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
@@ -85,7 +229,7 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
         "CREATE INDEX IF NOT EXISTS idx_governance_openlineage_run ON governance_openlineage_events (project_id, run_id, event_time)",
         "CREATE INDEX IF NOT EXISTS idx_governance_openlineage_job ON governance_openlineage_events (project_id, job_namespace, job_name, event_time DESC)",
         # The archive key: the inserting transaction and one sequence shared
-        # by all three tables. The write-once exporter pages by it; see
+        # by all the governance tables. The write-once exporter pages by it; see
         # PostgresEvidenceStore.archive_page.
         "CREATE SEQUENCE IF NOT EXISTS governance_archive_seq",
         "ALTER TABLE governance_artifacts ADD COLUMN IF NOT EXISTS archive_xid xid8 NOT NULL DEFAULT pg_current_xact_id()",
@@ -97,6 +241,34 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
         "ALTER TABLE governance_openlineage_events ADD COLUMN IF NOT EXISTS archive_xid xid8 NOT NULL DEFAULT pg_current_xact_id()",
         "ALTER TABLE governance_openlineage_events ADD COLUMN IF NOT EXISTS archive_seq BIGINT NOT NULL DEFAULT nextval('governance_archive_seq')",
         "CREATE INDEX IF NOT EXISTS idx_governance_openlineage_archive ON governance_openlineage_events (project_id, archive_xid, archive_seq)",
+        # What it takes to check an accepted bundle's signature again: the
+        # exact signed bytes, the signature and the key it verified with (a
+        # copy, so rotating the key does not lose it). Evidence accepted
+        # before this table existed has no row: its signature was not recorded.
+        """
+        CREATE TABLE IF NOT EXISTS governance_signed_bundles (
+            project_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            bundle_sha256 TEXT NOT NULL,
+            key_fingerprint TEXT NOT NULL,
+            tenant_id TEXT NOT NULL,
+            attempt_id TEXT NOT NULL,
+            correlation_id TEXT NOT NULL,
+            native_run_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            algorithm TEXT NOT NULL,
+            key_id TEXT NOT NULL,
+            public_key_pem TEXT NOT NULL,
+            signature TEXT NOT NULL,
+            signed_payload TEXT NOT NULL,
+            recorded_at TEXT NOT NULL,
+            archive_xid xid8 NOT NULL DEFAULT pg_current_xact_id(),
+            archive_seq BIGINT NOT NULL DEFAULT nextval('governance_archive_seq'),
+            PRIMARY KEY (project_id, run_id, bundle_sha256, key_fingerprint)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_governance_signed_bundles_native_run ON governance_signed_bundles (project_id, native_run_id)",
+        "CREATE INDEX IF NOT EXISTS idx_governance_signed_bundles_archive ON governance_signed_bundles (project_id, archive_xid, archive_seq)",
     ),
     "projects": (
         """
@@ -412,7 +584,7 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
         )
         """,
         "CREATE INDEX IF NOT EXISTS idx_operator_audit_project_time ON operator_audit_records (project_id, occurred_at DESC)",
-    ),
+    ) + AUDIT_CHAIN_SCHEMA,
     "calendars": (
         """
         CREATE TABLE IF NOT EXISTS business_calendars (
@@ -668,7 +840,8 @@ COMPONENT_VERSIONS["scheduler-state"] = 6   # scheduler_inflight; scheduler_job_
 COMPONENT_VERSIONS["scheduler-leader"] = 2  # scheduler_replicas
 COMPONENT_VERSIONS["run-requests"] = 3      # run_requests.parameters; run_requests.claimed_at
 COMPONENT_VERSIONS["dispatch-ledger"] = 2   # scheduler_skipped_slots
-COMPONENT_VERSIONS["governance-evidence"] = 2  # archive_xid, archive_seq and their indexes
+COMPONENT_VERSIONS["governance-evidence"] = 3  # archive_xid, archive_seq and their indexes; governance_signed_bundles
+COMPONENT_VERSIONS["audit"] = 2                # operator_audit_records hash chain, operator_audit_chains, operator_audit_checkpoints
 COMPONENT_VERSIONS["evidence-archive"] = 2     # evidence_archive_segments replaces evidence_archives
 COMPONENT_VERSIONS["notifications"] = 2         # notification_outbox.via_proxy, notification_outbox.proxy
 

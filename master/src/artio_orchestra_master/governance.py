@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
 from .governance_bundle import parse_bundle
@@ -12,6 +12,7 @@ from artio_orchestra_core import (
     EvidenceStatus,
     OperationType,
     Outcome,
+    SignedBundle,
 )
 
 
@@ -76,8 +77,22 @@ class GovernanceBundleImporter:
             bundle = _mapping(bundle_value, "governance bundle")
             if self._verifier is None:
                 raise ValueError("governance evidence verifier is not configured")
-            self._verifier.verify(bundle, attestation, outcome.envelope.source)
+            verified = self._verifier.verify(bundle, attestation, outcome.envelope.source)
             self._import_bundle(outcome, bundle)
+            # Last, so that only a bundle that was accepted has a signature on
+            # record. A failure here leaves the outcome unacknowledged; its
+            # retry repeats the import, which is idempotent, and records it.
+            self._evidence.record_signed_bundle(SignedBundle.from_attestation(
+                verified,
+                project_id=outcome.envelope.project_id,
+                tenant_id=outcome.envelope.tenant_id,
+                run_id=outcome.run_id,
+                attempt_id=outcome.attempt_id or "",
+                correlation_id=outcome.envelope.correlation_id,
+                native_run_id=bundle["native_run_id"],
+                agent_id=outcome.envelope.source,
+                recorded_at=datetime.now(timezone.utc).isoformat(),
+            ))
             return bundle
         except GovernanceEvidenceRejected:
             raise

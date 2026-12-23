@@ -375,7 +375,9 @@ Orchestra has no identity provider of its own. In full in
   job runs on.
 
 Every mutation, accepted or refused, is recorded in the operator audit table
-and readable per project; each identity lease issued at dispatch is logged
+and readable per project. Each project's records are hash-chained and
+`artio-orchestra audit-log verify` checks them (what that does and does not
+detect is in [docs/retention.md](docs/retention.md#operator-audit-log)); each identity lease issued at dispatch is logged
 with a hashed handle. Who may change what is in
 [docs/AUTHORIZATION.md](docs/AUTHORIZATION.md).
 

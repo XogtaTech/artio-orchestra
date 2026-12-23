@@ -9,6 +9,9 @@ Both keep the contract EvidenceSegmentExporter relies on:
     WormViolation.
 ``get(uri) -> bytes``
     Reads an object back, for restore verification and reconstruction.
+``list(prefix) -> iterable of uris``
+    Every object whose URI starts with a prefix that ends in ``/``, for
+    reading the audit log's anchors without trusting the database's index.
 
 ``file://`` writes into a directory, typically a WORM-capable mount (a
 SnapLock or similar volume commits a file when it is made read-only, which
@@ -21,7 +24,7 @@ import hashlib
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterator, List, Optional
 from urllib.parse import urlparse
 
 
@@ -77,6 +80,15 @@ class FilesystemWormSink:
 
     def get(self, uri: str) -> bytes:
         return self._path(uri).read_bytes()
+
+    def list(self, prefix: str) -> List[str]:
+        directory = self._path(prefix)
+        base = prefix.rstrip("/")
+        return sorted(
+            "{}/{}".format(base, path.relative_to(directory).as_posix())
+            for path in directory.rglob("*")
+            if path.is_file() and not path.name.startswith(".")
+        )
 
     def _path(self, uri: str) -> Path:
         parsed = urlparse(uri)
@@ -147,6 +159,18 @@ class S3ObjectLockSink:
     def get(self, uri: str) -> bytes:
         bucket, key = _s3_location(uri)
         return self._client.get_object(Bucket=bucket, Key=key)["Body"].read()
+
+    def list(self, prefix: str) -> Iterator[str]:
+        """Needs s3:ListBucket on the bucket, which writing and reading do not."""
+        bucket, key = _s3_location(prefix)
+        arguments = {"Bucket": bucket, "Prefix": key}
+        while True:
+            page = self._client.list_objects_v2(**arguments)
+            for entry in page.get("Contents", ()):
+                yield "s3://{}/{}".format(bucket, entry["Key"])
+            if not page.get("IsTruncated"):
+                return
+            arguments["ContinuationToken"] = page["NextContinuationToken"]
 
 
 def _s3_location(uri: str):

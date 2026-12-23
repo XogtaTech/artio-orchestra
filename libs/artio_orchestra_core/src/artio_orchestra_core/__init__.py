@@ -48,8 +48,10 @@ from artio_orchestra_core.observability import (
 from artio_orchestra_core.governance_attestation import (
     Ed25519BundleSigner,
     Ed25519BundleVerifier,
+    VerifiedAttestation,
     canonical_bundle,
 )
+from artio_orchestra_core.signed_bundle import SignedBundle, SignedBundleError
 
 __all__ = [
     "ActionEvent",
@@ -89,6 +91,9 @@ __all__ = [
     "WorkDispatch",
     "Ed25519BundleSigner",
     "Ed25519BundleVerifier",
+    "SignedBundle",
+    "SignedBundleError",
+    "VerifiedAttestation",
     "canonical_bundle",
     "JsonLogFormatter",
     "TraceContext",

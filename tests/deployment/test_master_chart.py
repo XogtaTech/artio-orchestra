@@ -263,6 +263,9 @@ def test_evidence_archive_runs_as_hardened_cronjobs_off_by_default() -> None:
     assert "concurrencyPolicy: Forbid" in template
     assert '"export" $archive.exportSchedule "verify" $archive.verifySchedule' in template
     assert "- artio-orchestra\n                - evidence-archive\n                - {{ $command }}" in template
+    # The operator audit log is checked against its anchors on verify's schedule.
+    assert '"audit-log-verify" $archive.verifySchedule' in template
+    assert "- artio-orchestra\n                - audit-log\n                - verify" in template
     assert "ARTIO_ORCHESTRA_POSTGRES_DSN_FILE" in template
     assert "envFrom" not in template
     assert "automountServiceAccountToken: false" in template

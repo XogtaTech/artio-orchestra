@@ -46,6 +46,10 @@ runs, and what it does not, is in the README; the limits are in the README's
 	outcome correlation root and imports artifacts, dataset versions, evidence
 	events, and OpenLineage events idempotently before acknowledging the outcome.
 	Malformed governance evidence is quarantined without blocking later outcomes.
+	The signed bytes, signature and public key are kept, and `artio-orchestra
+	signed-bundle` exports them and verifies them offline.
+- A hash-chained operator audit log, with purge checkpoints, heads anchored in
+	the write-once evidence archive, and `artio-orchestra audit-log verify`.
 - A single generic DAG interpreter that maps every standard dispatch field into
 	an immutable execution plan, selects drivers by `runtime_type`, and forwards
 	opaque job attributes byte-for-byte.

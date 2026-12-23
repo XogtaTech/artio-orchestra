@@ -8,6 +8,7 @@ from threading import RLock
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import quote
 
+from artio_orchestra_core import SignedBundle
 from artio_orchestra_master.postgres import PostgresConnection
 from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
@@ -18,12 +19,20 @@ _CHAIN_VALUE = re.compile(r"^[0-9a-f]{64}$")
 _ARCHIVE_LOCK = "artio-orchestra-evidence-archive"
 
 
+_ANCHOR_FIELDS = frozenset((
+    "algorithm", "anchored_at", "block_hash", "heads", "previous_anchor", "project_id", "sequence",
+))
+_ANCHOR_NAME = re.compile(r"/blocks/([0-9]{20})-sha256-[0-9a-f]{64}\.json$")
+
+
 ArchiveKey = Tuple[int, int]
 
 SEGMENT_FORMAT = "artio-orchestra-evidence-segment-v1"
 # The predecessor digest of a project's first segment.
 GENESIS_SHA256 = "0" * 64
 _START: ArchiveKey = (0, 0)
+# A segment ends early once its records reach this size.
+SEGMENT_MAXIMUM_BYTES = 32 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -389,7 +398,8 @@ class EvidenceSegmentExporter:
 
         Every written segment is fetched from the sink, checked against its
         digest, its place in the chain and its key range, and compared record
-        for record with the database rows in that range. Memory is one segment.
+        for record with the database rows in that range; each signed bundle's
+        signature is checked with the key recorded beside it. Memory is one segment.
         The records after the last segment are counted: an archive that
         matches but is behind is verified, not current.
         """
@@ -410,6 +420,9 @@ class EvidenceSegmentExporter:
                             segment.sequence
                         )
                     )
+                for _, entry in segment_records:
+                    if entry["kind"] == "signed_bundle":
+                        SignedBundle.from_record(entry["record"]).check()
                 segments += 1
                 records += len(segment_records)
                 cursor = segment.last
@@ -473,7 +486,8 @@ class EvidenceSegmentExporter:
         )
         while not nothing_new and (max_segments is None or written < max_segments):
             page = self._evidence.archive_page(
-                project_id, cursor, self._page_size, horizon=horizon
+                project_id, cursor, self._page_size, horizon=horizon,
+                maximum_bytes=SEGMENT_MAXIMUM_BYTES,
             )
             if not page:
                 break
@@ -617,7 +631,7 @@ def reconstruct_project(
             yield entry
 
 
-_RECORD_KINDS = frozenset(("artifact", "evidence", "openlineage"))
+_RECORD_KINDS = frozenset(("artifact", "evidence", "openlineage", "signed_bundle"))
 
 
 def _segment_header(segment: ArchiveSegment) -> Dict[str, Any]:
@@ -755,7 +769,7 @@ class ProjectAnchorBlockExporter:
             raise ValueError("anchor project_id is required")
         canonical_heads = _validate_heads(heads)
 
-        with self._project_lock(project_id):
+        with self._project_lock(project_id), self._ledger.project_lock("anchors:" + project_id):
             previous = self._ledger.latest_project_anchor(project_id)
             if previous is not None and previous.heads == canonical_heads:
                 return None
@@ -824,54 +838,112 @@ class ProjectAnchorBlockWorker:
 
 def verify_project_anchor_blocks(documents: Sequence[Mapping[str, object]]) -> None:
     """Replay project anchor documents and fail closed on any discontinuity."""
-    expected_fields = {
-        "algorithm",
-        "anchored_at",
-        "block_hash",
-        "heads",
-        "previous_anchor",
-        "project_id",
-        "sequence",
-    }
     expected_project = None
     previous_anchor = None
     for expected_sequence, document in enumerate(documents, start=1):
-        if set(document) != expected_fields:
-            raise ValueError("project anchor fields do not match the contract")
-        if document.get("algorithm") != CHAIN_ALGORITHM:
-            raise ValueError("project anchor algorithm is unsupported")
-        project_id = str(document.get("project_id", ""))
-        if not project_id or (expected_project is not None and project_id != expected_project):
+        _check_anchor_document(document, previous_anchor)
+        project_id = document["project_id"]
+        if expected_project is not None and project_id != expected_project:
             raise ValueError("project anchor chain must contain exactly one project")
         expected_project = project_id
-        if int(document.get("sequence", 0)) != expected_sequence:
+        if int(document["sequence"]) != expected_sequence:
             raise ValueError("project anchor sequence is not contiguous")
-        claimed_previous = str(document.get("previous_anchor", ""))
-        expected_previous = (
-            "project-anchor:{}".format(project_id)
-            if previous_anchor is None else previous_anchor
+        previous_anchor = document["block_hash"]
+
+
+def _check_anchor_document(
+    document: Mapping[str, object], previous_anchor: Optional[str] = None
+) -> None:
+    """One anchor block: its fields, its predecessor when the caller knows it
+    (the first block's is named after its project), and its hash over them."""
+    if set(document) != _ANCHOR_FIELDS:
+        raise ValueError("project anchor fields do not match the contract")
+    if document.get("algorithm") != CHAIN_ALGORITHM:
+        raise ValueError("project anchor algorithm is unsupported")
+    project_id = document["project_id"]
+    if not isinstance(project_id, str) or not project_id:
+        raise ValueError("project anchor names no project")
+    anchored_at = datetime.fromisoformat(str(document["anchored_at"]))
+    if anchored_at.tzinfo is None:
+        raise ValueError("project anchor timestamp must be timezone-aware")
+    heads = document["heads"]
+    if not isinstance(heads, dict):
+        raise ValueError("project anchor heads must be an object")
+    claimed_previous = str(document["previous_anchor"])
+    if int(document["sequence"]) == 1:
+        previous_anchor = "project-anchor:{}".format(project_id)
+    if previous_anchor is not None and claimed_previous != previous_anchor:
+        raise ValueError("project anchor predecessor does not match")
+    body = _project_anchor_body(
+        project_id, int(document["sequence"]), claimed_previous, _validate_heads(heads), anchored_at
+    )
+    claimed_hash = str(document["block_hash"])
+    calculated = hashlib.sha256(claimed_previous.encode("utf-8") + body).hexdigest()
+    if _CHAIN_VALUE.fullmatch(claimed_hash) is None or claimed_hash != calculated:
+        raise ValueError("project anchor block hash does not verify")
+
+
+class AnchorReader:
+    """Reads project anchor blocks back from the sink itself, not the ledger.
+
+    The ledger is in the database the anchors are there to check, so blocks
+    are found by listing the write-once store. An export that stopped between
+    writing a block and recording it, or a database restored from a backup,
+    leaves two blocks with one number. Both were written, so both are read,
+    and what each says must hold.
+    """
+
+    def __init__(self, sink, prefix: str) -> None:
+        self._sink = sink
+        self._prefix = prefix.rstrip("/")
+
+    def projects(self) -> List[str]:
+        """Every project with a block in the store."""
+        return sorted({uri[len(self._prefix) + 1:].split("/")[0] for uri in self._blocks("")})
+
+    def numbers(self, project_id: str) -> List[Tuple[int, str]]:
+        """(block number, URI) for each of a project's blocks, newest first."""
+        return sorted(
+            ((int(_ANCHOR_NAME.search(uri).group(1)), uri) for uri in self._blocks(project_id + "/")),
+            reverse=True,
         )
-        if claimed_previous != expected_previous:
-            raise ValueError("project anchor predecessor does not match")
-        anchored_at = datetime.fromisoformat(str(document.get("anchored_at", "")))
-        if anchored_at.tzinfo is None:
-            raise ValueError("project anchor timestamp must be timezone-aware")
-        heads = document.get("heads")
-        if not isinstance(heads, dict):
-            raise ValueError("project anchor heads must be an object")
-        canonical_heads = _validate_heads(heads)
-        body = _project_anchor_body(
-            project_id,
-            expected_sequence,
-            claimed_previous,
-            canonical_heads,
-            anchored_at,
-        )
-        claimed_hash = str(document.get("block_hash", ""))
-        calculated = hashlib.sha256(claimed_previous.encode("utf-8") + body).hexdigest()
-        if _CHAIN_VALUE.fullmatch(claimed_hash) is None or claimed_hash != calculated:
-            raise ValueError("project anchor block hash does not verify")
-        previous_anchor = claimed_hash
+
+    def blocks(
+        self, project_id: str, numbers: Sequence[Tuple[int, str]]
+    ) -> Iterator[Mapping[str, Any]]:
+        """The blocks themselves, newest first, each checked and followed by its predecessor."""
+        wanted = None  # the hashes the blocks one number up name as their predecessor
+        position = 0
+        while position < len(numbers):
+            number = numbers[position][0]
+            documents = []
+            while position < len(numbers) and numbers[position][0] == number:
+                documents.append(self._read(project_id, *numbers[position]))
+                position += 1
+            if wanted is not None:
+                if wanted[0] != number:
+                    raise ValueError("anchor block {} is missing".format(wanted[0]))
+                if not wanted[1] <= {document["block_hash"] for document in documents}:
+                    raise ValueError("anchor block {} is not the one its successor names".format(number))
+            yield from documents
+            wanted = (number - 1, {document["previous_anchor"] for document in documents})
+        if wanted is not None and wanted[0] > 0:
+            raise ValueError("anchor block {} is missing".format(wanted[0]))
+
+    def _read(self, project_id: str, number: int, uri: str) -> Mapping[str, Any]:
+        payload = self._sink.get(uri)
+        if not uri.endswith("-sha256-{}.json".format(hashlib.sha256(payload).hexdigest())):
+            raise ValueError("anchor block {} does not match its digest".format(number))
+        document = json.loads(payload)
+        _check_anchor_document(document)
+        if document["project_id"] != project_id or document["sequence"] != number:
+            raise ValueError("anchor block {} is not where it belongs".format(number))
+        return document
+
+    def _blocks(self, below: str) -> Iterator[str]:
+        for uri in self._sink.list("{}/{}".format(self._prefix, below)):
+            if _ANCHOR_NAME.search(uri):
+                yield uri
 
 
 def _validate_heads(heads: Mapping[str, str]) -> Tuple[Tuple[str, str], ...]:

@@ -1,5 +1,6 @@
 import json
 from base64 import b64decode, b64encode
+from dataclasses import dataclass
 from typing import Mapping
 
 from cryptography.exceptions import InvalidSignature
@@ -11,6 +12,17 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 
 ATTESTATION_ALGORITHM = "Ed25519"
+
+
+@dataclass(frozen=True)
+class VerifiedAttestation:
+    """A signature that verified, the key it verified with and the bytes it covers."""
+
+    algorithm: str
+    key_id: str
+    signature: str
+    public_key: Ed25519PublicKey
+    payload: bytes
 
 
 def canonical_bundle(bundle: Mapping[str, object]) -> bytes:
@@ -75,7 +87,7 @@ class Ed25519BundleVerifier:
         bundle: Mapping[str, object],
         attestation: object,
         expected_source: str,
-    ) -> None:
+    ) -> VerifiedAttestation:
         if not isinstance(attestation, dict):
             raise ValueError("governance bundle requires an attestation")
         if attestation.get("algorithm") != ATTESTATION_ALGORITHM:
@@ -95,6 +107,14 @@ class Ed25519BundleVerifier:
             raise ValueError("governance attestation requires signature")
         try:
             signature = b64decode(encoded, validate=True)
-            public_key.verify(signature, canonical_bundle(bundle))
+            payload = canonical_bundle(bundle)
+            public_key.verify(signature, payload)
         except (ValueError, InvalidSignature) as error:
             raise ValueError("governance bundle signature is invalid") from error
+        return VerifiedAttestation(
+            algorithm=ATTESTATION_ALGORITHM,
+            key_id=key_id,
+            signature=encoded,
+            public_key=public_key,
+            payload=payload,
+        )

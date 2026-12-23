@@ -1,6 +1,7 @@
 """artio-orchestra evidence-archive: the write-once evidence archive's entry point.
 
-export       append new governance records to each project's segment archive
+export       append new governance records to each project's segment archive, and
+             anchor the head of each project's audit log there
 verify       restore each project from its index and segments, compare with the database,
              and count the records the archive does not hold yet ("behind by N")
 reconstruct  write one project's archived records as NDJSON, read back from its segments
@@ -16,9 +17,11 @@ from dataclasses import asdict
 from typing import Optional
 
 from artio_orchestra_core import secretenv
+from artio_orchestra_master.audit import PostgresAuditStore, anchor_id
 from artio_orchestra_master.evidence_archive import (
     EvidenceSegmentExporter,
     PostgresEvidenceArchiveLedger,
+    ProjectAnchorBlockExporter,
     reconstruct_project,
 )
 from artio_orchestra_master.evidence_sinks import sink_for
@@ -31,6 +34,15 @@ RETENTION_VARIABLE = "ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_S3_RETENTION_DAYS"
 PAGE_SIZE_VARIABLE = "ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_PAGE_SIZE"
 MAX_BEHIND_VARIABLE = "ARTIO_ORCHESTRA_EVIDENCE_ARCHIVE_MAX_BEHIND"
 DEFAULT_MAX_BEHIND = 10000
+
+
+def audit_anchor_prefix(archive_uri: str) -> str:
+    """Where the audit log's anchors go: beside the projects' own directories.
+
+    A project named operator-audit keeps its segments in a subdirectory here
+    called ``segments``, which no anchored project (a SHA-256) is.
+    """
+    return archive_uri.rstrip("/") + "/operator-audit"
 
 
 def add_parser(commands) -> None:
@@ -123,7 +135,7 @@ def run(parsed) -> int:
         if parsed.archive_command == "reconstruct":
             return _reconstruct(ledger, sink, parsed.project_id, parsed.output)
         if parsed.archive_command == "export":
-            return _export(exporter, parsed)
+            return _export(exporter, ledger, sink, dsn, parsed)
         return _verify(exporter, parsed)
     finally:
         metrics.close()
@@ -131,7 +143,28 @@ def run(parsed) -> int:
         evidence.close()
 
 
-def _export(exporter: EvidenceSegmentExporter, parsed) -> int:
+def _anchor_audit_log(ledger, sink, dsn: str, parsed):
+    """Write each audit chain's head to the archive where it has moved."""
+    written, failures = 0, {}
+    audits = PostgresAuditStore(dsn)
+    try:
+        only = {anchor_id(project_id) for project_id in parsed.project_ids or ()}
+        heads = {}
+        for name, stream_id, digest in audits.list_chain_heads():
+            if not only or name in only:
+                heads.setdefault(name, {})[stream_id] = digest
+    finally:
+        audits.close()
+    exporter = ProjectAnchorBlockExporter(ledger, sink, audit_anchor_prefix(parsed.archive_uri))
+    for name, streams in heads.items():
+        try:
+            written += exporter.export(name, streams) is not None
+        except Exception as error:  # reported; the other projects are still anchored
+            failures[name] = str(error)
+    return written, failures
+
+
+def _export(exporter: EvidenceSegmentExporter, ledger, sink, dsn: str, parsed) -> int:
     if parsed.project_ids:
         reports, failures = [], {}
         for project_id in parsed.project_ids:
@@ -141,9 +174,15 @@ def _export(exporter: EvidenceSegmentExporter, parsed) -> int:
                 failures[project_id] = str(error)
     else:
         reports, failures = exporter.export_all(max_segments=parsed.max_segments)
+    # After the evidence, whose export it must not hold up.
+    anchored, anchor_failures = _anchor_audit_log(ledger, sink, dsn, parsed)
     if parsed.as_json:
         print(json.dumps(
-            {"exports": [asdict(report) for report in reports], "failures": failures},
+            {
+                "exports": [asdict(report) for report in reports],
+                "failures": failures,
+                "audit_anchors": {"written": anchored, "failures": anchor_failures},
+            },
             indent=2, sort_keys=True,
         ))
     else:
@@ -154,7 +193,10 @@ def _export(exporter: EvidenceSegmentExporter, parsed) -> int:
             print("{}\t{}\tbacklog {}".format(report.project_id, state, report.backlog))
         for project_id, error in sorted(failures.items()):
             print("{}\tFAILED\t{}".format(project_id, error), file=sys.stderr)
-    return 1 if failures else 0
+        print("audit log: {} new anchor block(s)".format(anchored))
+        for name, error in sorted(anchor_failures.items()):
+            print("audit log {}\tFAILED\t{}".format(name, error), file=sys.stderr)
+    return 1 if failures or anchor_failures else 0
 
 
 def _non_negative(value: str) -> int:

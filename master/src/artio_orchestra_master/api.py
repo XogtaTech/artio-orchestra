@@ -384,6 +384,10 @@ class AuditView(BaseModel):
     method: str
     path: str
     status_code: int
+    # The record's place in its project's hash chain (docs/retention.md).
+    sequence: int
+    previous_sha256: str
+    record_sha256: str
 
 
 class DatasetInput(BaseModel):
@@ -610,8 +614,11 @@ class RunStateView(BaseModel):
 
 class RunEvidenceView(BaseModel):
     """A run's evidence. ``evidence`` is DELIVERED (Orchestra holds the signed
-    bundle), PENDING (it is expected and has not arrived) or NOT_REQUESTED."""
+    bundle), PENDING (it is expected and has not arrived) or NOT_REQUESTED.
+    ``signature`` is RECORDED when the bundle's signature was kept and can be
+    checked again (``artio-orchestra signed-bundle export``)."""
     evidence: str
+    signature: str = run_evidence.SIGNATURE_NOT_RECORDED
     agent_id: Optional[str] = None
     native_run_id: Optional[str] = None
     pending: List[str] = Field(default_factory=list)

@@ -29,6 +29,11 @@ EVIDENCE_DELIVERED = "DELIVERED"
 EVIDENCE_PENDING = "PENDING"
 EVIDENCE_NOT_REQUESTED = "NOT_REQUESTED"
 
+#: Whether Orchestra kept the bundle's signature (governance_signed_bundles).
+#: A run recorded before it did has no field, which reads as not recorded.
+SIGNATURE_RECORDED = "RECORDED"
+SIGNATURE_NOT_RECORDED = "NOT_RECORDED"
+
 #: The DQ verdicts artio-run reaches. not_applicable is a check with nothing
 #: to compare (a first run); indeterminate is a comparison that could not be
 #: made. Neither is a pass.
@@ -100,6 +105,7 @@ def summary(outcome: Outcome, bundle: Optional[Mapping[str, Any]]) -> Optional[D
             else EVIDENCE_PENDING if governed
             else EVIDENCE_NOT_REQUESTED
         ),
+        "signature": SIGNATURE_RECORDED if bundle is not None else SIGNATURE_NOT_RECORDED,
         "agent_id": outcome.envelope.source,
         "attempt_id": outcome.attempt_id,
         "native_run_id": None,
@@ -126,6 +132,7 @@ def resolved(previous: Optional[Mapping[str, Any]], outcome: Outcome, bundle: Ma
     record = dict(previous or {})
     record.update(bundle_sections(bundle))
     record["evidence"] = EVIDENCE_DELIVERED
+    record["signature"] = SIGNATURE_RECORDED
     record["native_run_id"] = bundle.get("native_run_id") or record.get("native_run_id")
     record["pending"] = [item for item in record.get("pending", []) if item != "evidence"]
     record["resolved_at"] = (outcome.envelope.timestamp).isoformat()
