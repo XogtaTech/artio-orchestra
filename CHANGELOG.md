@@ -2,6 +2,35 @@
 
 ## Unreleased (v1.6.7)
 
+### Fixed: the PostgreSQL transport could lose a message
+
+Kafka mode is not affected. With `ARTIO_ORCHESTRA_TRANSPORT=postgres`, a
+consumer group could commit past a message it had never received, and the
+message was never delivered: a job that did not run, or a run whose outcome
+the Master never saw. Three ways, all reproduced on PostgreSQL 17:
+
+- Two processes published to one topic at the same moment, and the one with
+  the lower offset committed last.
+- Two replicas polled at the same moment. One skipped the row the other was
+  claiming, and committed past it; if the other then stopped, the message was
+  lost.
+- Two consumer groups polled one topic at the same moment, as two Agents of
+  one project do. One skipped the row the other had locked, and never got it.
+
+Now a trigger on `artio_orchestra_bus_messages` numbers a topic's messages in
+the order they commit, and a group commits only up to its first message that is
+not acknowledged. Replicas of a group claim one at a time, which also stops two
+of them receiving one message at once.
+
+- **Upgrade the Master first.** It creates the trigger, which covers every
+  publisher, earlier versions included. A consumer is fixed once its own
+  process is upgraded: until then an Agent of an earlier version can still
+  pass over a message in the second and third way.
+- docs/retention.md ("Finding a message an earlier version passed over") has
+  read-only queries for messages already lost and how to deliver one now.
+  They stay findable: no message is purged until one retention period after
+  the upgrade.
+
 ### Fixed: the retention purge keeps up with a busy installation
 
 Each purge removed at most 1,000 rows an hour from a table, so a site writing
