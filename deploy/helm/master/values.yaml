@@ -109,6 +109,15 @@ master:
     maxAttempts: 5
     baseBackoffSeconds: 2
     maxBackoffSeconds: 300
+  # How long the Master keeps records in PostgreSQL, in whole days
+  # (docs/retention.md, which has a sizing guide for the audit log).
+  retention:
+    # Finished runs, consumed events, released reservations, sent dispatches
+    # and sent notifications.
+    days: 30
+    # The operator audit log. PCI DSS v4.0.1 requirement 10.5.1 asks for at
+    # least 12 months.
+    auditDays: 365
   networkPolicy:
     ingressEnabled: true
     apiIngressNamespaceSelector: {}
@@ -121,8 +130,9 @@ master:
     leaderLeaseSeconds: 60
     maxCatchupDispatches: 100
     maxCatchupMinutes: 10080
-  # The write-once evidence archive (docs/retention.md): two CronJobs run
-  # `artio-orchestra evidence-archive export` and `verify`. Off by default,
+  # The write-once evidence archive (docs/retention.md): three CronJobs run
+  # `artio-orchestra evidence-archive export` and `verify`, and `audit-log
+  # verify` (on verifySchedule). Off by default,
   # because the archive target is the deployment's: a file:// directory on a
   # WORM-capable volume (existingClaim, mounted at mountPath) or an
   # s3://bucket/prefix with Object Lock enabled (s3RetentionDays required,

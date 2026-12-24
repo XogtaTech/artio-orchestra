@@ -1,21 +1,34 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from threading import RLock
+from time import monotonic
 from typing import Dict, Optional
 
 from artio_orchestra_master.postgres import PostgresConnection
 from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
 
+# While audit records older than the cutoff remain, each run purges them in
+# batches for up to a second and the next run follows ten seconds later, so a
+# backlog drains without holding up the consumer that runs the purge.
+AUDIT_PURGE_SECONDS = 1.0
+AUDIT_BACKLOG_INTERVAL_SECONDS = 10.0
+
+
 @dataclass(frozen=True)
 class RetentionPolicy:
     terminal_days: int = 30
+    # The operator audit log alone. PCI DSS v4.0.1 requirement 10.5.1 asks
+    # for at least 12 months of audit log history.
+    audit_days: int = 365
     purge_interval_seconds: float = 3600.0
     batch_size: int = 1000
 
     def __post_init__(self) -> None:
         if self.terminal_days < 1:
             raise ValueError("retention days must be positive")
+        if self.audit_days < 1:
+            raise ValueError("audit retention days must be positive")
         if self.purge_interval_seconds <= 0:
             raise ValueError("retention purge interval must be positive")
         if self.batch_size < 1:
@@ -148,21 +161,32 @@ class MasterRetentionCoordinator:
         self._notification_outbox = notification_outbox
         self._audit_store = audit_store
         self._metrics_store = metrics_store
+        self._audit_backlog = False
+        self._next_full_run: Optional[datetime] = None
 
     @property
     def purge_interval_seconds(self) -> float:
+        """How long to wait before the next run: less while audit records are overdue."""
+        if self._audit_backlog:
+            return min(AUDIT_BACKLOG_INTERVAL_SECONDS, self._policy.purge_interval_seconds)
         return self._policy.purge_interval_seconds
 
     def run_once(self, now: Optional[datetime] = None) -> RetentionReport:
         current = now or datetime.now(timezone.utc)
         if current.tzinfo is None:
             raise ValueError("retention run time must be timezone-aware")
-        cutoff = current.astimezone(timezone.utc) - timedelta(
-            days=self._policy.terminal_days
-        )
+        cutoff = _cutoff(current, self._policy.terminal_days)
         purged: Dict[str, int] = {}
+        # An early run, there only for the audit backlog, leaves the rest alone.
+        audit_only = (
+            self._audit_backlog
+            and self._next_full_run is not None
+            and current < self._next_full_run
+        )
+        if not audit_only:
+            self._next_full_run = current + timedelta(seconds=self._policy.purge_interval_seconds)
         try:
-            if self._state_store is not None:
+            if self._state_store is not None and not audit_only:
                 purged["scheduler_runs"] = self._state_store.purge_runs(
                     cutoff, self._policy.batch_size
                 )
@@ -172,17 +196,17 @@ class MasterRetentionCoordinator:
                 purged["resource_reservations"] = self._state_store.purge_released_reservations(
                     cutoff, self._policy.batch_size
                 )
-            if self._dispatch_outbox is not None:
+            if self._dispatch_outbox is not None and not audit_only:
                 purged["dispatch_outbox"] = self._dispatch_outbox.purge_sent(
                     cutoff, self._policy.batch_size
                 )
-            if self._notification_outbox is not None:
+            if self._notification_outbox is not None and not audit_only:
                 purged["notification_outbox"] = self._notification_outbox.purge_sent(
                     cutoff, self._policy.batch_size
                 )
             if self._audit_store is not None:
-                purged["audit_records"] = self._audit_store.purge_before(
-                    cutoff, self._policy.batch_size
+                purged["audit_records"] = self._purge_audit(
+                    _cutoff(current, self._policy.audit_days)
                 )
             report = RetentionReport(purged)
             if self._metrics_store is not None:
@@ -192,3 +216,21 @@ class MasterRetentionCoordinator:
             if self._metrics_store is not None:
                 self._metrics_store.record_failure(current)
             raise
+
+    def _purge_audit(self, cutoff: datetime) -> int:
+        """Batches, each its own short transaction, until none is due or time is up."""
+        deadline = monotonic() + AUDIT_PURGE_SECONDS
+        total = 0
+        while True:
+            count = self._audit_store.purge_before(cutoff, self._policy.batch_size)
+            total += count
+            self._audit_backlog = count >= self._policy.batch_size
+            if not self._audit_backlog or monotonic() >= deadline:
+                return total
+
+
+def _cutoff(current: datetime, days: int) -> datetime:
+    try:
+        return current.astimezone(timezone.utc) - timedelta(days=days)
+    except OverflowError:  # longer ago than there are dates: nothing is due
+        return datetime.min.replace(tzinfo=timezone.utc)

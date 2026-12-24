@@ -408,3 +408,18 @@ def test_outcome_consumer_runs_on_postgres_bus_end_to_end(tmp_path) -> None:
     application.close()
 
     assert [record.value for record in published] == [b"payload"]
+
+
+def test_audit_retention_is_its_own_setting() -> None:
+    def retention(**values):
+        return MasterSettings.from_environment({**environment(), **values}).retention
+
+    assert (retention().terminal_days, retention().audit_days) == (30, 365)
+    shorter = retention(ARTIO_ORCHESTRA_RETENTION_DAYS="7")
+    assert (shorter.terminal_days, shorter.audit_days) == (7, 365)
+    longer = retention(ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS="2555")
+    assert (longer.terminal_days, longer.audit_days) == (30, 2555)
+    assert retention(ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS="1").audit_days == 1
+    for invalid in ("0", "-5", "1.5", "forever", ""):
+        with pytest.raises(ValueError):
+            retention(ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS=invalid)

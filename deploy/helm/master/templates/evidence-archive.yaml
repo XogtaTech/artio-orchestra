@@ -2,7 +2,9 @@
 The write-once evidence archive: export appends each project's new governance
 records as segments; verify restores every project from its index and
 segments and compares it with the database. Both record their results in the
-Master's /metrics. See docs/retention.md.
+Master's /metrics. export also anchors the operator audit log's chain heads
+in the archive, and audit-log-verify checks the log against them. See
+docs/retention.md.
 */ -}}
 {{- $tag := .Values.master.image.tag | default .Chart.AppVersion }}
 {{- with .Values.master.evidenceArchive }}
@@ -19,12 +21,13 @@ Master's /metrics. See docs/retention.md.
 {{- if and (hasPrefix "s3://" $uri) (lt (int .s3RetentionDays) 1) }}
 {{- fail "master.evidenceArchive.s3RetentionDays is required for an s3:// archive" }}
 {{- end }}
-{{- range $command, $schedule := dict "export" $archive.exportSchedule "verify" $archive.verifySchedule }}
+{{- range $command, $schedule := dict "export" $archive.exportSchedule "verify" $archive.verifySchedule "audit-log-verify" $archive.verifySchedule }}
+{{- $auditLog := eq $command "audit-log-verify" }}
 ---
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: {{ include "artio-orchestra-master.name" $ }}-evidence-archive-{{ $command }}
+  name: {{ include "artio-orchestra-master.name" $ }}-{{ if $auditLog }}{{ $command }}{{ else }}evidence-archive-{{ $command }}{{ end }}
   labels:
     {{- include "artio-orchestra-master.labels" $ | nindent 4 }}
     app.kubernetes.io/component: evidence-archive
@@ -62,9 +65,15 @@ spec:
               image: "{{ $.Values.master.image.repository }}:{{ $tag }}"
               imagePullPolicy: {{ $.Values.master.image.pullPolicy }}
               args:
+                {{- if $auditLog }}
+                - artio-orchestra
+                - audit-log
+                - verify
+                {{- else }}
                 - artio-orchestra
                 - evidence-archive
                 - {{ $command }}
+                {{- end }}
               env:
                 - name: ARTIO_ORCHESTRA_POSTGRES_DSN_FILE
                   value: /var/run/artio-orchestra/secrets/postgres/dsn
@@ -97,7 +106,7 @@ spec:
                 {{- if $file }}
                 - name: evidence-archive
                   mountPath: {{ $archive.mountPath }}
-                  readOnly: {{ eq $command "verify" }}
+                  readOnly: {{ ne $command "export" }}
                 {{- end }}
           volumes:
             {{- include "artio-orchestra-master.postgresDsnVolume" $ | nindent 12 }}

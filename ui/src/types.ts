@@ -182,6 +182,7 @@ export type RunStateRecord = {
  *  PENDING (expected, not yet arrived) or NOT_REQUESTED. */
 export type RunEvidence = {
   evidence: "DELIVERED" | "PENDING" | "NOT_REQUESTED" | string;
+  signature?: "RECORDED" | "NOT_RECORDED" | string;
   agent_id?: string | null;
   native_run_id?: string | null;
   pending: string[];

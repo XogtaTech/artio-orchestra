@@ -137,7 +137,9 @@ Details that follow from the code (`master/src/artio_orchestra_master/auth.py`,
 
 Every mutation, accepted or refused, is written to `operator_audit_records`
 with the authenticated subject, project, method, path and status, and is
-readable per project at `GET /projects/{project_id}/audit`. Under header mode
+readable per project at `GET /projects/{project_id}/audit`. Each project's
+records are hash-chained; `artio-orchestra audit-log verify` checks them
+([retention.md](retention.md#operator-audit-log)). Under header mode
 that subject is whatever the trusted proxy forwarded.
 
 **Production:** use `jwks` with `ARTIO_ORCHESTRA_OIDC_ISSUER` and

@@ -14,7 +14,7 @@ from artio_orchestra_master import (
 )
 from artio_orchestra_cli.dead_letters import kafka_bus_from_environment, process_dead_letters
 from artio_orchestra_cli.demo import seed as seed_hello_world_jobs
-from artio_orchestra_cli import evidence_archive
+from artio_orchestra_cli import audit_log, evidence_archive, signed_bundle
 
 
 SCHEMA_PATHS = {
@@ -210,6 +210,8 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--json", action="store_true", dest="as_json")
 
     evidence_archive.add_parser(commands)
+    audit_log.add_parser(commands)
+    signed_bundle.add_parser(commands)
 
     demo = commands.add_parser("demo", help="Seed runnable hello-world jobs")
     demo_commands = demo.add_subparsers(dest="demo_command", required=True)
@@ -234,9 +236,14 @@ def _parser() -> argparse.ArgumentParser:
 def main(arguments: Optional[Sequence[str]] = None) -> int:
     parsed = _parser().parse_args(arguments)
     secretenv.configure_from_arguments(parsed)
-    if parsed.command == "evidence-archive":
+    self_reporting = {
+        "evidence-archive": evidence_archive,
+        "audit-log": audit_log,
+        "signed-bundle": signed_bundle,
+    }
+    if parsed.command in self_reporting:
         try:
-            return evidence_archive.run(parsed)
+            return self_reporting[parsed.command].run(parsed)
         except Exception as error:
             print("Artio Orchestra command failed: {}".format(error), file=sys.stderr)
             return 1

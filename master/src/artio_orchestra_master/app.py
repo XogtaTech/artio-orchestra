@@ -145,6 +145,7 @@ class MasterSettings:
             ),
             retention=RetentionPolicy(
                 terminal_days=int(values.get("ARTIO_ORCHESTRA_RETENTION_DAYS", "30")),
+                audit_days=int(values.get("ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS", "365")),
                 purge_interval_seconds=float(values.get("ARTIO_ORCHESTRA_RETENTION_PURGE_INTERVAL_SECONDS", "3600")),
                 batch_size=int(values.get("ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE", "1000")),
             ),

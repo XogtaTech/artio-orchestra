@@ -1,0 +1,222 @@
+master:
+  tenantId: xogta
+  # Control pods, and so scheduler replicas. More than one splits scheduling
+  # by Agent between them; see "Scheduler replicas and scheduling units" in
+  # the chart README for how replicas relate to units.
+  replicas: 1
+  # RollingUpdate or Recreate. Empty means RollingUpdate: state is in
+  # PostgreSQL, so a second replica can come up beside the first. A small
+  # cluster with no room for two masters sets Recreate.
+  updateStrategy: ""
+  # The group the pods run with. Secrets are mounted as owner-only files
+  # (defaultMode 0400) and named to the processes by NAME_FILE variables,
+  # because Artio Orchestra refuses a secret in a plain environment variable
+  # by default; the kubelet gives the files this group, which is how the
+  # image's non-root user (uid and gid 10001) reads them.
+  fsGroup: 10001
+  # The Master keeps all of its state in PostgreSQL. The Secret holds the
+  # DSN, mounted into every Master process as a file and named by
+  # ARTIO_ORCHESTRA_POSTGRES_DSN_FILE.
+  postgres:
+    secretName: artio-orchestra-master-postgres
+    secretKey: dsn
+  serviceAccount:
+    create: true
+    name: ""
+    annotations: {}
+  podLabels: {}
+  api:
+    port: 8080
+    heartbeatStaleSeconds: 90
+    console:
+      # Serve the operator console from the Master API pod. Authentication
+      # follows master.auth.mode: jwks/jwt deployments must inject a session
+      # token (window.__ARTIO_ORCHESTRA_API_TOKEN__) via their identity proxy until the
+      # browser OIDC flow ships; header mode works out of the box.
+      enabled: true
+
+  auth:
+    mode: jwks
+    # The role or group whose holders may change settings: target
+    # environments, delegation grants, resource pools and business calendars.
+    # Empty means nobody may, and every settings change refuses — see
+    # docs/AUTHORIZATION.md. Read from the token's roles/groups claim under
+    # jwt and jwks, and from X-Artio-Orchestra-Operator-Roles under header mode.
+    adminRole: ""
+    # Required for the administrator role under mode: header, and it is an
+    # assertion about your ingress: that it strips X-Artio-Orchestra-Operator-Roles from
+    # the client and sets it from an authenticated identity. Without an
+    # ingress that does that, leave this false and use jwt or jwks — the
+    # header is written by whoever is calling.
+    headerRolesTrusted: false
+    # Required under mode: header, which refuses to start without it: the IP
+    # addresses or CIDR networks of the proxies that authenticate callers and
+    # set the X-Artio-Orchestra-* identity headers. A request from any other
+    # address is refused with 401. kubectl port-forward arrives from
+    # 127.0.0.1/32. Ignored under jwt and jwks.
+    trustedProxies: []
+    secretName: artio-orchestra-master-oidc
+    secretKey: hmac-secret
+    issuer: https://identity.example.com/
+    audience: artio-orchestra
+    jwksUrl: https://identity.example.com/.well-known/jwks.json
+    jwksCacheSeconds: 300
+    # The JWKS is fetched at most once per this many seconds, however many
+    # requests carry an unknown key id; within the interval such a token is
+    # refused without a fetch. A rotated key is picked up after it.
+    jwksMinRefreshSeconds: 60
+    # While refreshes fail the last good key set stays in use, but only until
+    # it is this old; then every token is refused until a refresh succeeds.
+    # This is how long a key the identity provider revoked can still be
+    # trusted while its JWKS endpoint is unreachable (at most 604800, 7 days).
+    jwksMaxStaleSeconds: 3600
+  # Native cloud credential exchange: jobs naming oidc-exchange:<profile>
+  # get short-lived AWS, GCP or Azure credentials minted for each run. Off
+  # by default; see docs/design/identity-exchange.md and
+  # deploy/iam/identity-exchange.example.json for the profile format.
+  # The Agent must also enable it (agent.identityExchange.enabled).
+  identityExchange:
+    enabled: false
+    # name -> profile. Each profile names its provider, the environments
+    # (and optionally projects) it applies to, and the role, service account
+    # or application. No secrets: rendered into a ConfigMap.
+    profiles: {}
+    issuer:
+      # The OIDC issuer the clouds trust: https, no trailing slash. Required
+      # when any profile uses token_source "orchestra" (the default). The
+      # discovery document and JWKS must be reachable at this URL by the
+      # cloud; serveDiscovery publishes them from the Master API, or
+      # publish them statically (python -m artio_orchestra_identity.oidc_issuer publish).
+      url: ""
+      serveDiscovery: true
+      # Secret with the RSA signing key (PEM, >= 2048 bits; mounted only into
+      # the scheduler and outcome-consumer) and the public key bundle the API
+      # publishes (current key, plus the next or previous one during rotation).
+      secretName: artio-orchestra-identity-issuer
+      signingKeyKey: signing-key.pem
+      publicKeysKey: public-keys.pem
+  observability:
+    serviceMonitor:
+      enabled: false
+      interval: 30s
+      scrapeTimeout: 10s
+      labels: {}
+  health:
+    workerMaxAgeSeconds: 120
+    # the probe starts a Python interpreter; the kubelet's default of one second is not enough on a small node
+    probeTimeoutSeconds: 5
+  consumerRetry:
+    maxAttempts: 5
+    baseBackoffSeconds: 2
+    maxBackoffSeconds: 300
+  networkPolicy:
+    ingressEnabled: true
+    apiIngressNamespaceSelector: {}
+    egressEnabled: false
+    egressRules: []
+  scheduler:
+    pollSeconds: 15
+    # Lease on each scheduling unit a replica holds, and on its heartbeat:
+    # how long a dead replica's units wait before the others take them.
+    leaderLeaseSeconds: 60
+    maxCatchupDispatches: 100
+    maxCatchupMinutes: 10080
+  # The write-once evidence archive (docs/retention.md): two CronJobs run
+  # `artio-orchestra evidence-archive export` and `verify`. Off by default,
+  # because the archive target is the deployment's: a file:// directory on a
+  # WORM-capable volume (existingClaim, mounted at mountPath) or an
+  # s3://bucket/prefix with Object Lock enabled (s3RetentionDays required,
+  # credentials from the service account's workload identity).
+  evidenceArchive:
+    enabled: false
+    uri: ""
+    s3RetentionDays: 0
+    existingClaim: ""
+    mountPath: /var/lib/artio-orchestra/evidence-archive
+    # Records per segment, and so the most one export holds in memory.
+    pageSize: 1000
+    exportSchedule: "*/15 * * * *"
+    verifySchedule: "30 3 * * *"
+    # verify fails when a project's archive is more than this many records
+    # behind the database (it reports "behind by N" either way); 0 requires
+    # the archive to hold every record.
+    verifyMaxBehind: 10000
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+  notifications:
+    secretName: artio-orchestra-notification-webhooks
+    secretKey: webhooks.json
+    pollSeconds: 5
+    retrySeconds: 60
+    leaseSeconds: 60
+    batchSize: 100
+    timeoutSeconds: 10
+  image:
+    repository: ghcr.io/xogtatech/artio-orchestra-master
+    # Empty means the chart's appVersion: a released chart names the image it
+    # was released with. Set it to run another build.
+    tag: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+# Master/Child transport: kafka (default) or postgres. The postgres bus runs
+# the same MessageBus contract over a durable database for mature workspaces
+# that operate PostgreSQL but not Kafka.
+transport: kafka
+
+bus:
+  postgres:
+    secretName: artio-orchestra-bus-database
+    secretKey: dsn
+    # How long a claimed-but-unacknowledged record stays exclusive before
+    # another replica may reclaim it; also the failover detection window.
+    leaseSeconds: 300
+
+# An optional CA for the PostgreSQL servers the DSNs name (the bus, and the
+# registry or journal). When caSecretName is set, the key caSecretKey of that
+# Secret is mounted at /var/run/artio-orchestra/postgres-ca/ca.crt in every
+# container that holds a DSN; a DSN then verifies the server with
+# sslmode=verify-full&sslrootcert=/var/run/artio-orchestra/postgres-ca/ca.crt.
+postgresTls:
+  caSecretName: ""
+  caSecretKey: ca.crt
+
+kafka:
+  bootstrapServers: kafka.artio-orchestra.internal:9094
+  secretName: artio-orchestra-master-kafka
+
+airflow:
+  # Master Airflow is installed by default; set false to deploy only the Artio Orchestra
+  # control plane (used by the kind smoke, which asserts the Kafka path).
+  enabled: true
+  executor: KubernetesExecutor
+  triggerer:
+    enabled: true
+    replicas: 1
+    persistence:
+      enabled: false
+  postgresql:
+    enabled: false
+  data:
+    metadataConnection:
+      user: airflow
+      pass: ""
+      protocol: postgresql
+      host: postgres.master.internal
+      port: 5432
+      db: airflow_master
+      sslmode: require
+  dags:
+    persistence:
+      enabled: false

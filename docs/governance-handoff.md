@@ -36,6 +36,73 @@ Resolver and database operational failures retain the normal durable retry
 path. Local context, evidence, and spool directory are deleted after collection
 or failed reporting so governed executions do not accumulate temporary files.
 
+## Checking a signature later
+
+With each bundle it accepts, the Master keeps the exact bytes the Agent
+signed, the signature, the key id, and the public key it verified with
+(`governance_signed_bundles`; append-only, and archived like other governance
+records). Replacing a key in `ARTIO_ORCHESTRA_GOVERNANCE_VERIFICATION_KEYS`
+does not affect bundles already accepted.
+
+Export one run's signed bundle to a file, by Orchestra's run id or the
+producer's own:
+
+```sh
+artio-orchestra signed-bundle export --project-id finance --run-id <run id> \
+  --output run.signed-bundle.json
+```
+
+A run accepted on more than one attempt has a bundle for each; the command
+lists them, and `--bundle-sha256` chooses one. Evidence accepted before v1.6.6,
+or registered through the governance API, has no signature on record: the
+command says `signature not recorded` and fails, and the run's
+`evidence.signature` in the API is `NOT_RECORDED`.
+
+Whoever receives the file verifies it with the `artio-orchestra` CLI, offline:
+
+```sh
+artio-orchestra signed-bundle verify run.signed-bundle.json --public-key agent.pem
+artio-orchestra signed-bundle verify run.signed-bundle.json --key-fingerprint sha256:<hex>
+```
+
+It exits 0 if the signature verifies with that key, 1 if it does not, and 2 if
+no key is given. **The key or fingerprint must come from the signer by another
+route, not from the file.** The file carries a copy of the key for
+convenience, but anyone can sign a bundle with a key of their own and embed
+that key. The fingerprint is the SHA-256 of the key's DER encoding, so the
+Agent's operator can publish it from the public PEM:
+
+```sh
+openssl pkey -pubin -in agent.pem -outform DER | openssl dgst -sha256
+```
+
+The file is JSON:
+
+| Field | Content |
+|---|---|
+| `format` | `artio-orchestra-signed-bundle-v1` |
+| `signed_payload` | The bundle as signed: canonical JSON (sorted keys, no spaces, ASCII) as one string. Its bytes are the signed bytes. |
+| `bundle_sha256` | SHA-256 of those bytes, in hexadecimal. |
+| `attestation` | `algorithm` (`Ed25519`), `key_id`, and `signature` in base64. |
+| `public_key` | `pem`, and its `fingerprint` as `sha256:<hex>`. |
+| `recorded` | The Master's own notes: `project_id`, `tenant_id`, `run_id`, `attempt_id`, `correlation_id`, `native_run_id`, `agent_id`, `recorded_at`. |
+
+The signature covers `signed_payload` only. `verify` also requires
+`recorded`'s `project_id`, `native_run_id` and `correlation_id` to be the
+signed bundle's; the other notes and `key_id` are the Master's word, and
+`verify` prints them separately.
+
+No Orchestra software is needed to check a file. With jq and OpenSSL 3:
+
+```sh
+jq -j .signed_payload run.signed-bundle.json > bundle.json
+jq -r .attestation.signature run.signed-bundle.json | base64 -d > bundle.sig
+openssl pkeyutl -verify -pubin -inkey agent.pem -rawin -in bundle.json -sigfile bundle.sig
+```
+
+A signature shows that the holder of the Agent's private key signed those
+bytes. It does not show when: `recorded_at` is the Master's clock.
+
 ## Committed, evidence pending (artio-run exit 3)
 
 artio-run separates a run into its data, its checkpoint and its evidence, and

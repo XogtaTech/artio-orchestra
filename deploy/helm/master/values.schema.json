@@ -538,6 +538,20 @@
           },
           "additionalProperties": false
         },
+        "retention": {
+          "type": "object",
+          "properties": {
+            "days": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "auditDays": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        },
         "networkPolicy": {
           "type": "object",
           "required": [

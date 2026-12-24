@@ -1,5 +1,79 @@
 # Changelog
 
+## Unreleased (v1.6.6)
+
+### Security: an accepted bundle's signature is kept, exported and verifiable offline
+
+The Master verified the Agent's Ed25519 signature on a governance bundle and
+then dropped it, so nobody could check it again later.
+
+- `governance_signed_bundles` (schema component `governance-evidence`, version
+  3) keeps, for each bundle accepted, the exact canonical bytes that were
+  signed, the signature, the algorithm, the key id, and a copy of the public
+  key it verified with and its SHA-256 fingerprint. A later key rotation does
+  not affect it. It is append-only like the other governance records.
+- `artio-orchestra signed-bundle export --project-id P --run-id R --output F`
+  writes one run's signed bundle to a self-contained JSON file
+  (`artio-orchestra-signed-bundle-v1`), and `artio-orchestra signed-bundle
+  verify F --public-key KEY.pem` (or `--key-fingerprint sha256:...`) checks it
+  with no database or network. The key in the file is never enough: `verify`
+  refuses to run without one supplied separately.
+- `evidence-archive export` archives the records as a new kind,
+  `signed_bundle`, and `verify` checks each archived signature. Existing
+  segments are unchanged and still verify. A segment also ends once its
+  records reach 32 MiB, so large bundles do not grow an export's memory.
+- Runs in the API carry `evidence.signature`, `RECORDED` or `NOT_RECORDED`.
+  Evidence accepted before this version, or registered through the API, has
+  no signature on record and is reported as "signature not recorded".
+
+### Security: the operator audit log is tamper-evident
+
+`operator_audit_records` could be edited or deleted without a trace, and the
+retention purge left none either.
+
+- Each project's records form a SHA-256 hash chain (schema component `audit`,
+  version 2). A database trigger numbers and links each record under a lock on
+  the project's chain, so concurrent Master replicas extend one chain. Another
+  trigger refuses to update a record, or to delete one outside the purge.
+- The purge leaves a checkpoint in `operator_audit_checkpoints` (chained, and
+  never purged), so what it removed is distinguishable from a deletion. If
+  what it removes does not verify, the checkpoint says so, and every later
+  verification fails.
+- The log has its own retention setting,
+  `ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS` (chart `master.retention.auditDays`),
+  default 365 days: PCI DSS v4.0.1 requirement 10.5.1 asks for at least 12
+  months. `ARTIO_ORCHESTRA_RETENTION_DAYS` (now also in the chart, as
+  `master.retention.days`) still covers run history and the rest, default 30.
+- The audit purge removed at most 1,000 records an hour, so a site writing
+  more than 24,000 a day never caught up. It now works in batches of 1,000
+  for up to a second and returns after ten seconds while any are overdue. It
+  finds them with an index probe per project, not a scan of the table.
+- `evidence-archive export` anchors each chain's head in the write-once
+  archive, using the project anchor blocks that were already there.
+- `artio-orchestra audit-log verify [--archive-uri U]` replays the chains and
+  compares them with the anchors; the chart runs it beside the evidence
+  archive's `verify` as a third CronJob.
+- `GET /projects/{project_id}/audit` returns each record's `sequence`,
+  `previous_sha256` and `record_sha256`.
+- docs/retention.md says what this does not detect: without the archive,
+  someone with full access to the database can rewrite the whole chain.
+
+### Upgrading
+
+**Operator audit records are kept longer after this upgrade:** 365 days
+instead of the 30 that `ARTIO_ORCHESTRA_RETENTION_DAYS` gave them by default,
+so the audit table grows until it holds a year. docs/retention.md has a
+sizing guide. To keep the earlier behaviour set
+`ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS=30` on the outcome consumer (chart:
+`master.retention.auditDays: 30`), or the value you had set in
+`ARTIO_ORCHESTRA_RETENTION_DAYS`, which no longer affects the audit log.
+
+Both schema changes apply when the first v1.6.6 process starts, and v1.6.5
+processes then refuse to start against the database. Let a running
+`evidence-archive export` finish first. The audit migration locks the audit
+table while it links the existing records as they stand. The service account
+of an `s3://` archive needs `s3:ListBucket` for `audit-log verify`.
+
 ## v1.6.5
 
 ### Security: a sandbox where bubblewrap cannot apply `--disable-userns` is used once a nested user namespace is proven harmless (pentest round 5, R5-1)

@@ -1,5 +1,6 @@
 import json
 import hashlib
+from dataclasses import fields
 from datetime import datetime
 from threading import RLock
 from typing import Any, Dict, List, Optional, Tuple
@@ -12,6 +13,7 @@ from artio_orchestra_core import (
     EvidenceEvent,
     EvidenceStatus,
     OperationType,
+    SignedBundle,
 )
 from artio_orchestra_master.postgres import PostgresConnection
 from artio_orchestra_master.postgres_migrations import migrate_postgres_component
@@ -32,7 +34,13 @@ _ARCHIVE_SOURCES = (
         "(to_jsonb(source) - 'archive_xid' - 'archive_seq')::text",
     ),
     ("openlineage", "governance_openlineage_events", "source.payload_json"),
+    (
+        "signed_bundle",
+        "governance_signed_bundles",
+        "(to_jsonb(source) - 'archive_xid' - 'archive_seq')::text",
+    ),
 )
+_SIGNED_BUNDLE_FIELDS = tuple(field.name for field in fields(SignedBundle))
 _EVIDENCE_LIST_FIELDS = (
     "input_artifact_ids_json",
     "output_artifact_ids_json",
@@ -301,11 +309,54 @@ class PostgresEvidenceStore:
             rows = self._connection.execute(query, tuple(parameters)).fetchall()
         return [json.loads(row["payload_json"]) for row in rows]
 
+    def record_signed_bundle(self, record: SignedBundle) -> None:
+        """Keep an accepted bundle's signature; a repeat of the same one changes nothing."""
+        with self._lock, self._connection:
+            # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query, python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- FP: column names come from the SignedBundle dataclass, values are bound parameters
+            self._connection.execute(
+                "INSERT INTO governance_signed_bundles ({}) VALUES ({}) ON CONFLICT DO NOTHING".format(  # nosec B608 -- FP: column names come from the SignedBundle dataclass, values are bound parameters
+                    ", ".join(_SIGNED_BUNDLE_FIELDS), ", ".join(["%s"] * len(_SIGNED_BUNDLE_FIELDS))
+                ),
+                tuple(getattr(record, name) for name in _SIGNED_BUNDLE_FIELDS),
+            )
+
+    def signed_bundles(self, project_id: str, run_id: str) -> List[SignedBundle]:
+        """The signed bundles accepted for a run, oldest first.
+
+        ``run_id`` is Orchestra's run id or the producer's own
+        (``native_run_id``). Empty when the run has none, which for a run with
+        evidence means its signature was not recorded.
+        """
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT * FROM governance_signed_bundles
+                WHERE project_id = %(project)s AND (run_id = %(run)s OR native_run_id = %(run)s)
+                ORDER BY archive_xid, archive_seq
+                """,
+                {"project": project_id, "run": run_id},
+            ).fetchall()
+        return [SignedBundle.from_record(row) for row in rows]
+
+    def has_evidence(self, project_id: str, run_id: str) -> bool:
+        with self._lock:
+            row = self._connection.execute(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM governance_evidence_events
+                    WHERE project_id = %(project)s
+                      AND (schedule_instance_id = %(run)s OR native_run_id = %(run)s)
+                ) AS present
+                """,
+                {"project": project_id, "run": run_id},
+            ).fetchone()
+        return bool(row["present"])
+
     # Write-once archive export (evidence_archive.EvidenceSegmentExporter).
     #
     # Every governance row carries an archive key, (archive_xid, archive_seq):
     # the id of the transaction that inserted it and a number from one
-    # sequence shared by the three tables. Pages are read in that order. A
+    # sequence shared by the governance tables. Pages are read in that order. A
     # row whose transaction is still open may hold a lower sequence number
     # than rows already committed, so a page never reads at or beyond the
     # horizon, the oldest transaction still running: everything below it has
@@ -394,12 +445,15 @@ class PostgresEvidenceStore:
         limit: int,
         horizon: Optional[int] = None,
         through: Optional[ArchiveKey] = None,
+        maximum_bytes: Optional[int] = None,
     ) -> List[Tuple[ArchiveKey, Dict[str, Any]]]:
         """At most ``limit`` records after ``after`` in archive-key order.
 
         Exactly one bound applies: ``horizon`` (rows of finished transactions
         only, for a new segment) or ``through`` (an inclusive last key, to
-        re-read a segment already planned or written).
+        re-read a segment already planned or written). ``maximum_bytes`` ends
+        the page early, after at least one record, once its records reach that
+        size: a signed bundle can be far larger than the other records.
         """
         if limit < 1:
             raise ValueError("archive page size must be positive")
@@ -429,13 +483,22 @@ class PostgresEvidenceStore:
             "horizon": None if horizon is None else str(horizon),
             "through_xid": None if through is None else str(through[0]),
             "through_seq": None if through is None else through[1],
+            "maximum_bytes": maximum_bytes,
         }
         with self._lock:
             # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- FP: table names and SQL bodies come from the constant _ARCHIVE_SOURCES, fragments are constants, values are bound parameters
             rows = self._connection.execute(
                 """
                 SELECT kind, archive_xid::text AS archive_xid, archive_seq, body
-                FROM ({}) AS page
+                FROM (
+                    SELECT *, sum(octet_length(body)) OVER (
+                        ORDER BY archive_xid, archive_seq
+                        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                    ) AS preceding_bytes
+                    FROM ({}) AS branches
+                ) AS page
+                WHERE %(maximum_bytes)s::bigint IS NULL
+                   OR coalesce(preceding_bytes, 0) < %(maximum_bytes)s::bigint
                 ORDER BY page.archive_xid, page.archive_seq
                 LIMIT %(limit)s
                 """.format(branches),  # nosec B608 -- FP: table names and SQL bodies come from the constant _ARCHIVE_SOURCES, fragments are constants, values are bound parameters

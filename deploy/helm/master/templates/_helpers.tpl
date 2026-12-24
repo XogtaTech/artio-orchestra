@@ -191,3 +191,16 @@ checkov.io/skip2: CKV_K8S_15=Release tags are immutable so IfNotPresent is safe;
 checkov.io/skip3: CKV_K8S_43=Release images are cosign-signed by digest; set image.tag to version@sha256:digest to pin
 checkov.io/skip4: CKV_K8S_35=Only the Kafka SASL username, not a secret, is an env var; passwords, keys and DSNs are mounted files
 {{- end -}}
+
+{{/*
+The retention periods. `helm upgrade --reuse-values` from a chart before
+v1.6.6 brings values without master.retention, so each falls back to the
+default values.yaml documents.
+*/}}
+{{- define "artio-orchestra-master.retentionDays" -}}
+{{- (.Values.master.retention | default dict).days | default 30 | int64 -}}
+{{- end }}
+
+{{- define "artio-orchestra-master.auditRetentionDays" -}}
+{{- (.Values.master.retention | default dict).auditDays | default 365 | int64 -}}
+{{- end }}

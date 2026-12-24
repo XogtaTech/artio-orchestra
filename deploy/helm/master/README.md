@@ -37,14 +37,25 @@ replicas roll and may run more than one; the dispatch ledger's per-slot claims
 keep every due slot to one dispatch whatever the replicas do. Backups follow
 the PostgreSQL chart or managed-service backup policy.
 
+## Retention
+
+| Value | Default | Covers |
+|---|---|---|
+| `master.retention.days` | 30 | Finished runs, consumed events, released reservations, sent dispatches and sent notifications (`ARTIO_ORCHESTRA_RETENTION_DAYS`) |
+| `master.retention.auditDays` | 365 | The operator audit log (`ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS`) |
+
+Both are whole days, at least 1. Size the database for the audit log with the
+guide in docs/retention.md ("Operator audit log").
+
 ## Evidence archive
 
-`master.evidenceArchive.enabled` adds two CronJobs that run
-`artio-orchestra evidence-archive export` (default every 15 minutes) and
-`verify` (default daily) from the Master image, with the Master's DSN Secret and
+`master.evidenceArchive.enabled` adds three CronJobs that run
+`artio-orchestra evidence-archive export` (default every 15 minutes), its
+`verify` (default daily) and `audit-log verify` (on the same schedule as `verify`) from the Master image, with the Master's DSN Secret and
 service account. Set `uri` to an `s3://bucket/prefix` with Object Lock enabled
 (and `s3RetentionDays`, the compliance retention for new segments; the service
-account needs write access through workload identity) or to a `file://` path
+account needs write access, and `s3:ListBucket` for `audit-log verify`, through
+workload identity) or to a `file://` path
 under `mountPath` on the WORM volume named by `existingClaim`. The render fails
 if either target is missing what it needs. Results appear in the Master's
 `/metrics`; see docs/retention.md.
