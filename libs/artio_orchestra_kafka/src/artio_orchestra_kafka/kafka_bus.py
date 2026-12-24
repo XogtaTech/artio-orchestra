@@ -33,7 +33,17 @@ _LOGGER = logging.getLogger(__name__)
 # nothing coordinates two processes that precisely — the host had suspended,
 # and the eviction was reported on wake. A laptop that sleeps is not a failure
 # the services should die of.
-RECOVERABLE_CONSUME_ERRORS = frozenset({"_PARTITION_EOF", "_MAX_POLL_EXCEEDED"})
+#
+# `UNKNOWN_TOPIC_OR_PART` says the topic does not exist yet, or that the broker
+# asked has not heard of it: a process started beside its cluster comes up before
+# its topics do. The client looks for it again and joins when it appears.
+RECOVERABLE_CONSUME_ERRORS = frozenset({
+    "_PARTITION_EOF", "_MAX_POLL_EXCEEDED", "UNKNOWN_TOPIC_OR_PART",
+})
+
+
+class TopicNotAvailable(RuntimeError):
+    """A message was not published because its topic does not exist (yet)."""
 
 
 class KafkaBus:
@@ -78,17 +88,24 @@ class KafkaBus:
             delivered["error"] = error
             delivered["message"] = message
 
-        self._producer.produce(
-            topic=topic,
-            key=key.encode("utf-8"),
-            value=value,
-            on_delivery=on_delivery,
-        )
+        try:
+            self._producer.produce(
+                topic=topic,
+                key=key.encode("utf-8"),
+                value=value,
+                on_delivery=on_delivery,
+            )
+        except Exception as error:
+            if self._is_unknown_topic(error.args[0] if error.args else None):
+                raise TopicNotAvailable("Kafka delivery failed: {}".format(error)) from error
+            raise
         remaining = self._producer.flush()
         if remaining:
             raise TimeoutError("{} Kafka message(s) were not delivered".format(remaining))
         if delivered.get("error") is not None:
-            raise RuntimeError("Kafka delivery failed: {}".format(delivered["error"]))
+            error = delivered["error"]
+            failure = TopicNotAvailable if self._is_unknown_topic(error) else RuntimeError
+            raise failure("Kafka delivery failed: {}".format(error))
         message = delivered.get("message")
         if message is None:
             raise RuntimeError("Kafka producer did not return delivery metadata")
@@ -210,6 +227,11 @@ class KafkaBus:
                 consumer.subscribe([topic])
                 self._consumers[identity] = consumer
             return consumer
+
+    @staticmethod
+    def _is_unknown_topic(error: Any) -> bool:
+        name = getattr(error, "name", None)
+        return callable(name) and name() in ("UNKNOWN_TOPIC_OR_PART", "_UNKNOWN_TOPIC")
 
     @staticmethod
     def _is_recoverable(error: Any) -> bool:

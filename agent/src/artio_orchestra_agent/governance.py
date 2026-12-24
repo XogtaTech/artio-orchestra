@@ -53,6 +53,9 @@ class GovernanceHandoffManager:
         reserved = {context_argument, evidence_argument}
         if any(argument in reserved for argument in plan.args):
             raise ValueError("governance handoff arguments are reserved by Artio Orchestra")
+        evidence_uri = None
+        if specification.get("evidence_uri") is not None:
+            evidence_uri = _durable_uri(specification, "evidence_uri")
         directory = Path(
             mkdtemp(
                 prefix="artio-orchestra-governance-{}-".format(plan.message_id),
@@ -85,9 +88,6 @@ class GovernanceHandoffManager:
             environment=MappingProxyType(environment),
             private_paths=(*plan.private_paths, str(directory)),
         )
-        evidence_uri = None
-        if specification.get("evidence_uri") is not None:
-            evidence_uri = _durable_uri(specification, "evidence_uri")
         return prepared, GovernanceHandoff(context_path, evidence_path, evidence_uri)
 
     def prepare_remote(self, plan: ExecutionPlan) -> bytes:
@@ -233,6 +233,14 @@ def _governance_specification(payload: bytes) -> Optional[Mapping[str, object]]:
     if not isinstance(specification, dict):
         raise ValueError("artio_orchestra_governance must be a JSON object")
     return specification
+
+
+def is_governed(payload: bytes) -> bool:
+    """Whether a dispatch asks for governance, well formed or not."""
+    try:
+        return _governance_specification(payload) is not None
+    except ValueError:
+        return True
 
 
 def _state_for_bundle(run_state: Mapping[str, object], bundle: Mapping[str, object]) -> dict:

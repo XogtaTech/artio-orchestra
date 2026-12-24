@@ -361,3 +361,25 @@ def test_a_partition_that_comes_back_starts_its_account_again() -> None:
     assert consumers[0].commits == []
     bus.acknowledge(again, "agent")
     assert [message.offset() for message, _ in consumers[0].commits] == [4]
+
+
+@pytest.mark.parametrize("raised", (True, False))
+def test_publishing_to_a_topic_that_does_not_exist_is_told_apart(raised) -> None:
+    from artio_orchestra_kafka.kafka_bus import TopicNotAvailable
+
+    class Producer(FakeProducer):
+        def produce(self, topic, key, value, on_delivery):
+            if raised:  # librdkafka remembers that the topic was not there
+                raise RuntimeError(FakeError("_UNKNOWN_TOPIC"))
+            on_delivery(FakeError(self.answer), None)
+
+    producer = Producer()
+    bus = KafkaBus(kafka_config(), producer, lambda properties: FakeConsumer(properties, None))
+    producer.answer = "UNKNOWN_TOPIC_OR_PART"
+    with pytest.raises(TopicNotAvailable):
+        bus.publish("heartbeats", "p", b"")
+    if not raised:
+        producer.answer = "_MSG_TIMED_OUT"  # the broker is unreachable
+        with pytest.raises(RuntimeError) as failure:
+            bus.publish("heartbeats", "p", b"")
+        assert not isinstance(failure.value, TopicNotAvailable)

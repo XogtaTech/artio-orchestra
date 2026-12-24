@@ -4,7 +4,7 @@ from typing import Dict, Mapping, Protocol
 
 from artio_orchestra_core import ExecutionMode, RuntimeType
 
-from artio_orchestra_agent.drivers import DriverResult
+from artio_orchestra_agent.drivers import DriverResult, JobNotStarted
 from artio_orchestra_agent.generic_dag import ExecutionPlan
 from artio_orchestra_agent.governance import GovernanceHandoffManager
 
@@ -80,14 +80,17 @@ class ManagedServiceDriver:
 
     def advance(self, plan: ExecutionPlan):
         if plan.execution_mode is not ExecutionMode.REMOTE:
-            raise ValueError("managed-service driver only accepts REMOTE work")
+            raise JobNotStarted("managed-service driver only accepts REMOTE work")
         try:
             client = self._clients[plan.runtime_type]
         except KeyError as error:
-            raise ValueError(
+            raise JobNotStarted(
                 "no managed-service client for {}".format(plan.runtime_type.value)
             ) from error
-        governance_attributes = self._governance.prepare_remote(plan)
+        try:
+            governance_attributes = self._governance.prepare_remote(plan)
+        except ValueError as error:
+            raise JobNotStarted(str(error)) from error
         governed = governance_attributes != plan.extra_attributes
         execution = self._executions.get(plan.message_id)
         if execution is None and self._execution_store is not None:
@@ -99,12 +102,20 @@ class ManagedServiceDriver:
                 )
                 self._executions[plan.message_id] = execution
         if execution is None:
-            handle = client.submit(
-                plan.target_ref,
-                plan.runtime_identity_ref,
-                governance_attributes,
-                request_id=plan.message_id,
-            )
+            try:
+                handle = client.submit(
+                    plan.target_ref,
+                    plan.runtime_identity_ref,
+                    governance_attributes,
+                    request_id=plan.message_id,
+                )
+            except ValueError as error:
+                # The clients check target_ref before they call the service,
+                # and say what is wrong with a plain ValueError. A subclass is
+                # some library's, and may come from reading a response.
+                if type(error) is not ValueError:
+                    raise
+                raise JobNotStarted(str(error)) from error
             if not handle:
                 raise RuntimeError("managed service returned an empty execution handle")
             if self._execution_store is not None:

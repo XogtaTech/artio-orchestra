@@ -39,6 +39,21 @@ def kafka_config() -> KafkaClientConfig:
     )
 
 
+def wait_for_topics(admin, *topics: str) -> None:
+    """The controller answers before the broker has heard of the topic."""
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        known = admin.list_topics(timeout=10).topics
+        if all(
+            topic in known and known[topic].error is None and known[topic].partitions
+            and all(partition.leader >= 0 for partition in known[topic].partitions.values())
+            for topic in topics
+        ):
+            return
+        time.sleep(0.1)
+    raise AssertionError("Kafka never made the topics available: {}".format(topics))
+
+
 @contextmanager
 def provision_topics(*topics: str):
     from confluent_kafka.admin import AdminClient, NewTopic
@@ -53,6 +68,7 @@ def provision_topics(*topics: str):
             future.result(10)
         except Exception as error:
             raise AssertionError("failed to provision Kafka topic {}: {}".format(topic, error)) from error
+    wait_for_topics(admin, *topics)
     try:
         yield
     finally:
@@ -259,6 +275,7 @@ def test_real_kafka_loses_nothing_when_a_partition_moves_with_a_record_in_hand()
     topic, group = "rebalance-{}".format(uuid4().hex), "group-{}".format(uuid4().hex)
     admin = AdminClient(kafka_config().common_properties())
     admin.create_topics([NewTopic(topic, num_partitions=2, replication_factor=1)])[topic].result(10)
+    wait_for_topics(admin, topic)
     first, second = _bus(), _bus()
     try:
         from confluent_kafka import Producer
@@ -316,3 +333,24 @@ def test_real_kafka_idle_wait_outlasts_max_poll_interval_on_every_topic(caplog) 
             assert "recoverable error" not in caplog.text
         finally:
             bus.close()
+
+
+def test_real_kafka_a_process_started_before_its_topics_reads_them_when_they_appear(caplog) -> None:
+    topics = ["later-{}-{}".format(name, uuid4().hex) for name in ("a", "b")]
+    bus = _bus()
+    try:
+        deadline = time.monotonic() + 15
+        while "recoverable error" not in caplog.text and time.monotonic() < deadline:
+            for topic in topics:
+                assert bus.poll(topic, "group-" + topic) is None
+        assert "UNKNOWN_TOPIC_OR_PART" in caplog.text  # it has been told, and is still here
+        with provision_topics(*topics):
+            writer = _bus()
+            for topic in topics:
+                writer.publish(topic, "p", b"first")
+                record = poll_required(bus, topic, "group-" + topic)
+                assert record.value == b"first"
+                bus.acknowledge(record, "group-" + topic)
+            writer.close()
+    finally:
+        bus.close()
