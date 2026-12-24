@@ -1,11 +1,23 @@
 # Changelog
 
-## Unreleased (v1.6.7)
+## v1.6.7
 
 ### Fixed: the PostgreSQL transport could lose a message
 
-Kafka mode is not affected. With `ARTIO_ORCHESTRA_TRANSPORT=postgres`, a
-consumer group could commit past a message it had never received, and the
+**Who is affected:** installations that run on the PostgreSQL transport
+(`ARTIO_ORCHESTRA_TRANSPORT=postgres`, chart `transport: postgres`), in every
+version before this one. Kafka, the default, is not affected.
+
+**Upgrade the Master first, then the Agents.** The Master installs a trigger
+that covers every publisher, earlier versions included. A consumer is fixed
+once its own process is upgraded: until then an Agent of an earlier version can
+still pass over a message in the second and third way below. Then look for
+messages already lost: docs/retention.md ("Finding a message an earlier version
+passed over") has read-only queries, and how to deliver one now. They stay
+findable, because no message is purged until one retention period after the
+upgrade.
+
+A consumer group could commit past a message it had never received, and the
 message was never delivered: a job that did not run, or a run whose outcome
 the Master never saw. Three ways, all reproduced on PostgreSQL 17:
 
@@ -21,15 +33,6 @@ Now a trigger on `artio_orchestra_bus_messages` numbers a topic's messages in
 the order they commit, and a group commits only up to its first message that is
 not acknowledged. Replicas of a group claim one at a time, which also stops two
 of them receiving one message at once.
-
-- **Upgrade the Master first.** It creates the trigger, which covers every
-  publisher, earlier versions included. A consumer is fixed once its own
-  process is upgraded: until then an Agent of an earlier version can still
-  pass over a message in the second and third way.
-- docs/retention.md ("Finding a message an earlier version passed over") has
-  read-only queries for messages already lost and how to deliver one now.
-  They stay findable: no message is purged until one retention period after
-  the upgrade.
 
 ### Fixed: the retention purge keeps up with a busy installation
 
