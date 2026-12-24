@@ -72,6 +72,7 @@
         "observability",
         "health",
         "consumerRetry",
+        "retention",
         "networkPolicy",
         "scheduler",
         "notifications",
@@ -534,6 +535,24 @@
             "maxBackoffSeconds": {
               "type": "number",
               "exclusiveMinimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "retention": {
+          "type": "object",
+          "required": [
+            "days",
+            "auditDays"
+          ],
+          "properties": {
+            "days": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "auditDays": {
+              "type": "integer",
+              "minimum": 1
             }
           },
           "additionalProperties": false

@@ -37,6 +37,16 @@ replicas roll and may run more than one; the dispatch ledger's per-slot claims
 keep every due slot to one dispatch whatever the replicas do. Backups follow
 the PostgreSQL chart or managed-service backup policy.
 
+## Retention
+
+| Value | Default | Covers |
+|---|---|---|
+| `master.retention.days` | 30 | Finished runs, consumed events, released reservations, sent dispatches and sent notifications (`ARTIO_ORCHESTRA_RETENTION_DAYS`) |
+| `master.retention.auditDays` | 365 | The operator audit log (`ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS`) |
+
+Both are whole days, at least 1. Size the database for the audit log with the
+guide in docs/retention.md ("Operator audit log").
+
 ## Evidence archive
 
 `master.evidenceArchive.enabled` adds three CronJobs that run

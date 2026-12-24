@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import yaml
+
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
 CHART_ROOT = REPOSITORY_ROOT / "deploy/helm/master"
@@ -277,3 +279,19 @@ def test_evidence_archive_runs_as_hardened_cronjobs_off_by_default() -> None:
     assert "existingClaim is required for a file:// archive" in template
     archive = schema["properties"]["master"]["properties"]["evidenceArchive"]
     assert archive["properties"]["pageSize"]["minimum"] == 1
+
+
+def test_chart_sets_run_history_and_audit_retention_separately() -> None:
+    values = yaml.safe_load(read("values.yaml"))
+    schema = json.loads(read("values.schema.json"))["properties"]["master"]
+    outcome, control = read("templates/outcome-consumer.yaml"), read("templates/control-plane.yaml")
+
+    assert values["master"]["retention"] == {"days": 30, "auditDays": 365}
+    for setting in ("days", "auditDays"):
+        assert schema["properties"]["retention"]["properties"][setting] == {"type": "integer", "minimum": 1}
+    run_history = "ARTIO_ORCHESTRA_RETENTION_DAYS\n              value: {{ .Values.master.retention.days | int64 | quote }}"
+    assert outcome.count(run_history) == 1
+    assert control.count(run_history) == 2  # scheduler and notification delivery
+    # The outcome consumer is the process that purges the audit log.
+    assert ("ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS\n              "
+            "value: {{ .Values.master.retention.auditDays | int64 | quote }}") in outcome

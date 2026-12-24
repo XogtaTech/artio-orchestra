@@ -19,7 +19,9 @@ The scheduled cleanup loops cover these domains:
 - Sent notification outbox rows.
 - Operator audit records, each purge leaving a checkpoint (see [Operator audit log](#operator-audit-log)).
 
-`ARTIO_ORCHESTRA_RETENTION_DAYS` controls the default age, `ARTIO_ORCHESTRA_RETENTION_PURGE_INTERVAL_SECONDS` controls the cleanup interval, and `ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE` bounds each store operation. Defaults are 30 days, one hour, and 1000 rows. The operator audit log has no separate setting: set `ARTIO_ORCHESTRA_RETENTION_DAYS` on the outcome consumer to the longest period you must keep it for.
+`ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS` (default 365) controls the age of operator audit records and nothing else. `ARTIO_ORCHESTRA_RETENTION_DAYS` controls the age of everything else in the list, `ARTIO_ORCHESTRA_RETENTION_PURGE_INTERVAL_SECONDS` controls the cleanup interval, and `ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE` bounds each store operation. Defaults are 30 days, one hour, and 1000 rows. Both ages are whole days, at least 1.
+
+The Master chart sets them from `master.retention.days` and `master.retention.auditDays`. The outcome consumer purges the audit log, so outside the chart set `ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS` there. An Agent reads `ARTIO_ORCHESTRA_RETENTION_DAYS` from its own environment for its execution journal.
 
 ## Live Projections
 
@@ -111,11 +113,33 @@ The archive is a cold evidence tier, not an operational backup. Database backup 
 
 ## Operator audit log
 
-`operator_audit_records` holds one row for every mutation the Master API accepted or refused. The log is kept for `ARTIO_ORCHESTRA_RETENTION_DAYS` (default 30) and then purged, so it is an operational record with a bounded life. The WORM archive holds the chain's digests, not the records: raise the retention period if you must be able to produce the records themselves for longer.
+`operator_audit_records` holds one row for every mutation the Master API accepted or refused. The log is kept for `ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS` and then purged. The default, 365 days, is the 12 months of audit log history PCI DSS v4.0.1 requirement 10.5.1 asks for as a minimum; set it to what your site must keep and its database can hold. The WORM archive holds the chain's digests, not the records: raise the retention period if you must be able to produce the records themselves for longer.
+
+**Sizing.** Plan for the records your site writes in a day, times the days you keep them, times **1,000 bytes**:
+
+```text
+audit log bytes = records per day x ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS x 1,000
+```
+
+| Records per day | 30 days | 365 days | 2,555 days (7 years) |
+|---|---|---|---|
+| 1,000 | 30 MB | 365 MB | 2.6 GB |
+| 10,000 | 300 MB | 3.7 GB | 26 GB |
+| 100,000 | 3 GB | 37 GB | 256 GB |
+
+A record measured 680 bytes on PostgreSQL 17: 410 in the table and 270 in its three indexes, over one million records with UUID request ids, 70-character paths and 21-character operator names. The hash chain is about 225 of the 680. The other 320 bytes are headroom for space that purged records occupy until autovacuum frees it, and for longer names: each extra character of a path, operator or request id adds about one byte, and of a project id about two. Purge checkpoints are negligible, one row per batch purged. Backups and write-ahead log are extra.
+
+To count what your site writes in a day, and what a record takes there:
+
+```sql
+SELECT count(*) FROM operator_audit_records
+WHERE occurred_at >= to_char(now() AT TIME ZONE 'utc' - interval '1 day', 'YYYY-MM-DD"T"HH24:MI:SS');
+SELECT pg_total_relation_size('operator_audit_records') / greatest(count(*), 1) FROM operator_audit_records;
+```
 
 **The chain.** Each project's records are numbered from 1 and linked: `record_sha256` is the SHA-256 of the previous record's digest followed by `operator-audit-record-v1`, the project, the number, `audit_id`, `request_id`, `occurred_at`, `operator_id`, `method`, `path` and `status_code`, each written as `<length in UTF-8 bytes>:<value>`. The first record's predecessor is 64 zeros. A database trigger does this at insert, holding a lock on the project's row in `operator_audit_chains`, so any number of API replicas extend one chain; projects do not wait for each other. A second trigger refuses to update a record or to delete one that no purge checkpoint covers.
 
-**Purges.** The retention purge removes a project's oldest records in chain order and first writes a row to `operator_audit_checkpoints`: the range and number of records removed, the last one's digest, the cutoff and the time. The remaining records continue from that digest. Checkpoints are linked to each other and are never purged. A purge verifies what it removes; if something does not verify, the purge still runs, the checkpoint records it, and every later verification reports it.
+**Purges.** Each run removes overdue records in batches of `ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE`, each its own transaction, for up to one second; while any remain, the next run follows ten seconds later instead of after the full interval. A shortened retention period therefore drains by itself. The purge removes a project's oldest records in chain order and first writes a row to `operator_audit_checkpoints`: the range and number of records removed, the last one's digest, the cutoff and the time. The remaining records continue from that digest. Checkpoints are linked to each other and are never purged. A purge verifies what it removes; if something does not verify, the purge still runs, the checkpoint records it, and every later verification reports it.
 
 **Anchors.** `evidence-archive export` writes each chain's head (last record and last checkpoint) to the write-once archive when it has moved:
 
@@ -144,7 +168,7 @@ What it does not detect:
 
 - **A rewrite by a database administrator, if there is no archive.** They can disable the triggers and recompute every digest. Only the anchors, held where they cannot change them, show it. A `file://` archive is as strong as the volume's own write-once guarantee.
 - **Changes to records written since the last anchor,** by the same person: the exposure is one export interval (15 minutes by default).
-- **A forged purge.** Someone who can write to the database can add a checkpoint and delete the records it covers. `audit-log verify` prints the last checkpoint's cutoff and time; compare them with your retention setting.
+- **A forged purge.** Someone who can write to the database can add a checkpoint and delete the records it covers. `audit-log verify` prints the last checkpoint's cutoff and time; compare them with `ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS`.
 - **Anything before the upgrade that added the chain.** Records already present are linked as they stood then; `audit-log verify` says up to which number.
 - **A false record.** The chain shows a record has not changed since it was written, not that it was true.
 

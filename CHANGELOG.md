@@ -29,7 +29,7 @@ then dropped it, so nobody could check it again later.
 ### Security: the operator audit log is tamper-evident
 
 `operator_audit_records` could be edited or deleted without a trace, and the
-retention purge (default 30 days) left none either.
+retention purge left none either.
 
 - Each project's records form a SHA-256 hash chain (schema component `audit`,
   version 2). A database trigger numbers and links each record under a lock on
@@ -39,6 +39,15 @@ retention purge (default 30 days) left none either.
   never purged), so what it removed is distinguishable from a deletion. If
   what it removes does not verify, the checkpoint says so, and every later
   verification fails.
+- The log has its own retention setting,
+  `ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS` (chart `master.retention.auditDays`),
+  default 365 days: PCI DSS v4.0.1 requirement 10.5.1 asks for at least 12
+  months. `ARTIO_ORCHESTRA_RETENTION_DAYS` (now also in the chart, as
+  `master.retention.days`) still covers run history and the rest, default 30.
+- The audit purge removed at most 1,000 records an hour, so a site writing
+  more than 24,000 a day never caught up. It now works in batches of 1,000
+  for up to a second and returns after ten seconds while any are overdue. It
+  finds them with an index probe per project, not a scan of the table.
 - `evidence-archive export` anchors each chain's head in the write-once
   archive, using the project anchor blocks that were already there.
 - `artio-orchestra audit-log verify [--archive-uri U]` replays the chains and
@@ -50,6 +59,14 @@ retention purge (default 30 days) left none either.
   someone with full access to the database can rewrite the whole chain.
 
 ### Upgrading
+
+**Operator audit records are kept longer after this upgrade:** 365 days
+instead of the 30 that `ARTIO_ORCHESTRA_RETENTION_DAYS` gave them by default,
+so the audit table grows until it holds a year. docs/retention.md has a
+sizing guide. To keep the earlier behaviour set
+`ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS=30` on the outcome consumer (chart:
+`master.retention.auditDays: 30`), or the value you had set in
+`ARTIO_ORCHESTRA_RETENTION_DAYS`, which no longer affects the audit log.
 
 Both schema changes apply when the first v1.6.6 process starts, and v1.6.5
 processes then refuse to start against the database. Let a running

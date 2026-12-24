@@ -52,6 +52,10 @@ spec:
               value: {{ .Values.master.consumerRetry.baseBackoffSeconds | quote }}
             - name: ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_SECONDS
               value: {{ .Values.master.consumerRetry.maxBackoffSeconds | quote }}
+            - name: ARTIO_ORCHESTRA_RETENTION_DAYS
+              value: {{ .Values.master.retention.days | int64 | quote }}
+            - name: ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS
+              value: {{ .Values.master.retention.auditDays | int64 | quote }}
             - name: ARTIO_ORCHESTRA_TRANSPORT
               value: {{ .Values.transport | quote }}
             {{- include "artio-orchestra-master.identityExchangeDispatchEnv" . | nindent 12 }}

@@ -1,6 +1,8 @@
 import hashlib
 import json
 import re
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from contextlib import contextmanager
@@ -22,6 +24,7 @@ _ARCHIVE_LOCK = "artio-orchestra-evidence-archive"
 _ANCHOR_FIELDS = frozenset((
     "algorithm", "anchored_at", "block_hash", "heads", "previous_anchor", "project_id", "sequence",
 ))
+_ANCHOR_READERS = 16
 _ANCHOR_NAME = re.compile(r"/blocks/([0-9]{20})-sha256-[0-9a-f]{64}\.json$")
 
 
@@ -912,13 +915,23 @@ class AnchorReader:
         self, project_id: str, numbers: Sequence[Tuple[int, str]]
     ) -> Iterator[Mapping[str, Any]]:
         """The blocks themselves, newest first, each checked and followed by its predecessor."""
+        with ThreadPoolExecutor(_ANCHOR_READERS) as readers:
+            yield from self._linked(project_id, numbers, readers)
+
+    def _linked(self, project_id, numbers, readers) -> Iterator[Mapping[str, Any]]:
+        ready = deque()  # blocks read ahead: a year of them is one small object each
         wanted = None  # the hashes the blocks one number up name as their predecessor
         position = 0
         while position < len(numbers):
             number = numbers[position][0]
             documents = []
             while position < len(numbers) and numbers[position][0] == number:
-                documents.append(self._read(project_id, *numbers[position]))
+                if not ready:
+                    ready.extend(readers.map(
+                        lambda item: self._read(project_id, *item),
+                        numbers[position:position + _ANCHOR_READERS],
+                    ))
+                documents.append(ready.popleft())
                 position += 1
             if wanted is not None:
                 if wanted[0] != number:

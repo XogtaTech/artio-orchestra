@@ -18,7 +18,7 @@ writes each chain's head to the write-once archive as anchor blocks, and
 
 import hashlib
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from threading import RLock
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
@@ -107,16 +107,6 @@ class AuditVerification:
     anchored_through: Optional[int] = None
     anchors: Optional[int] = None
     error: Optional[str] = None
-
-
-@dataclass
-class _Chain:
-    """What verification learned from the database, for the anchors to be held against."""
-
-    last_sequence: int
-    purged_through: int
-    digests: Dict[int, str] = field(default_factory=dict)
-    checkpoints: Dict[int, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -212,16 +202,27 @@ class PostgresAuditStore:
             raise ValueError("retention purge limit must be positive")
         cutoff = before.astimezone(timezone.utc)
         with self._lock:
+            # One index probe per project for its oldest record, however large
+            # the log: starting after the last purge also skips the index
+            # entries of rows already deleted.
             rows = self._connection.execute(
                 """
-                SELECT DISTINCT project_id FROM (
-                    SELECT project_id FROM operator_audit_records
-                    WHERE occurred_at < %s
-                    ORDER BY occurred_at ASC, audit_id ASC
-                    LIMIT %s
-                ) AS oldest ORDER BY project_id
+                SELECT chains.project_id
+                FROM operator_audit_chains AS chains
+                LEFT JOIN LATERAL (
+                    SELECT last_sequence FROM operator_audit_checkpoints
+                    WHERE project_id = chains.project_id ORDER BY checkpoint DESC LIMIT 1
+                ) AS purged ON true
+                CROSS JOIN LATERAL (
+                    SELECT occurred_at FROM operator_audit_records
+                    WHERE project_id = chains.project_id
+                      AND chain_sequence > coalesce(purged.last_sequence, 0)
+                    ORDER BY chain_sequence LIMIT 1
+                ) AS oldest
+                WHERE oldest.occurred_at COLLATE "C" < %s
+                ORDER BY oldest.occurred_at COLLATE "C", chains.project_id
                 """,
-                (cutoff.isoformat(), limit),
+                (cutoff.isoformat(),),
             ).fetchall()
             purged = 0
             for row in rows:
@@ -344,14 +345,12 @@ class PostgresAuditStore:
             blocks = None if anchors is None else list(anchors.numbers(anchor_id(project_id)))
             with self._lock, self._connection:
                 self._connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                chain = self._replay(project_id, found)
-                if anchors is not None:
-                    self._compare_anchors(project_id, chain, anchors, blocks, found)
+                self._replay(project_id, found, anchors, blocks)
         except Exception as failure:  # the verification result is the report
             error = "{}: {}".format(type(failure).__name__, failure)
         return AuditVerification(project_id=project_id, ok=error is None, error=error, **found)
 
-    def _replay(self, project_id: str, found: Dict[str, Any]) -> _Chain:
+    def _replay(self, project_id: str, found: Dict[str, Any], anchors, blocks) -> None:
         head = self._connection.execute(
             "SELECT * FROM operator_audit_chains WHERE project_id = %s", (project_id,)
         ).fetchone()
@@ -359,10 +358,15 @@ class PostgresAuditStore:
             raise AuditChainError("the project has no audit chain")
         found["last_sequence"], found["last_sha256"] = head["last_sequence"], head["last_sha256"]
         found["adopted_through"] = head["adopted_through"]
-        chain = _Chain(last_sequence=head["last_sequence"], purged_through=0)
-        sequence, digest = self._replay_checkpoints(project_id, chain, found)
-        chain.purged_through = sequence
-        chain.digests[sequence] = digest
+        checkpoints: Dict[int, str] = {}
+        sequence, digest = self._replay_checkpoints(project_id, checkpoints, found)
+        # What the archive says of the records still here, by record number.
+        anchored: Dict[int, Tuple[str, str]] = {}
+        if anchors is not None:
+            anchored = self._read_anchors(project_id, sequence, checkpoints, anchors, blocks, found)
+        disagrees = None
+        if sequence in anchored and anchored.pop(sequence)[0] != digest:
+            disagrees = sequence
         found["records"] = 0
         after = 0
         while True:
@@ -385,17 +389,24 @@ class PostgresAuditStore:
                 if row["previous_sha256"] != digest or row["record_sha256"] != _row_digest(row):
                     raise AuditChainError("record {} has been altered".format(row["chain_sequence"]))
                 sequence, digest = row["chain_sequence"], row["record_sha256"]
-                chain.digests[sequence] = digest
                 found["records"] += 1
+                claim = anchored.pop(sequence, None)
+                if claim is not None and claim[0] != digest and disagrees is None:
+                    disagrees = sequence
             after = sequence
         if sequence < head["last_sequence"]:
             raise AuditChainError(_missing(sequence + 1, head["last_sequence"]))
         if (sequence, digest) != (head["last_sequence"], head["last_sha256"]):
             raise AuditChainError("the chain's head does not match its last record")
-        return chain
+        if disagrees is None and anchored:  # records the archive has and the log does not
+            disagrees = min(anchored)
+        if disagrees is not None:
+            raise AuditChainError(
+                "record {} is not the one anchored in the archive: the log was rewritten, or "
+                "restored from an earlier backup".format(disagrees))
 
     def _replay_checkpoints(
-        self, project_id: str, chain: _Chain, found: Dict[str, Any]
+        self, project_id: str, digests: Dict[int, str], found: Dict[str, Any]
     ) -> Tuple[int, str]:
         sequence, digest = 0, GENESIS_SHA256
         number, chained_to = 0, GENESIS_SHA256
@@ -420,7 +431,7 @@ class PostgresAuditStore:
             if not row["intact"] and damaged is None:
                 damaged = "records {} to {} did not verify when they were purged at {}".format(
                     row["first_sequence"], row["last_sequence"], row["purged_at"])
-            chained_to = chain.checkpoints[number] = row["checkpoint_sha256"]
+            chained_to = digests[number] = row["checkpoint_sha256"]
             sequence, digest = row["last_sequence"], row["last_sha256"]
             found["checkpoints"] = number
             found["purged_through"] = sequence
@@ -433,33 +444,42 @@ class PostgresAuditStore:
             raise AuditChainError(damaged)
         return sequence, digest
 
-    def _compare_anchors(
-        self, project_id: str, chain: _Chain, anchors, blocks: List[Tuple[int, str]], found: Dict[str, Any]
-    ) -> None:
-        """Hold the chain against its anchors, newest first, as far back as records remain."""
+    @staticmethod
+    def _read_anchors(
+        project_id: str, purged_through: int, checkpoints: Mapping[int, str], anchors,
+        blocks: List[Tuple[int, str]], found: Dict[str, Any],
+    ) -> Dict[int, Tuple[str, str]]:
+        """The anchored digest of each record not purged, newest block first.
+
+        Every block back to the last purge is read: a block written after a
+        rewrite agrees with the rewritten log, and only older ones do not.
+        """
+        records: Dict[int, Tuple[str, str]] = {}
         found["anchors"] = found["anchored_through"] = 0
         for block in anchors.blocks(anchor_id(project_id), blocks):
-            oldest = chain.last_sequence
+            passed_the_purge = False
             for stream_id, value in block["heads"].items():
-                stream, _, number = stream_id.rpartition(".")
-                number = int(number)
+                stream, _, text = stream_id.rpartition(".")
+                number = int(text)
+                claim = (value, str(block["anchored_at"]))
                 if stream == PURGE_STREAM:
-                    if chain.checkpoints.get(number) != value:
+                    if checkpoints.get(number) != value:
                         raise AuditChainError(
                             "purge checkpoint {} is not the one anchored at {}".format(
-                                number, block["anchored_at"]))
+                                number, claim[1]))
                 elif stream == RECORD_STREAM:
-                    oldest = min(oldest, number)
-                    if number >= chain.purged_through and chain.digests.get(number) != value:
-                        raise AuditChainError(
-                            "record {} is not the one anchored at {}: the log was rewritten, or "
-                            "restored from an earlier backup".format(number, block["anchored_at"]))
+                    passed_the_purge = number <= purged_through
                     found["anchored_through"] = max(found["anchored_through"], number)
+                    if number >= purged_through and records.setdefault(number, claim)[0] != value:
+                        raise AuditChainError(
+                            "record {} was anchored twice with different contents, at {} and "
+                            "{}".format(number, records[number][1], claim[1]))
                 else:
                     raise AuditChainError("anchor names an unknown stream {!r}".format(stream_id))
             found["anchors"] += 1
-            if oldest <= chain.purged_through:
+            if passed_the_purge:
                 break
+        return records
 
     def close(self) -> None:
         with self._lock:

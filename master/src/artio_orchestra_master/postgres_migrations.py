@@ -135,9 +135,9 @@ AUDIT_CHAIN_SCHEMA: Tuple[str, ...] = (
     CREATE OR REPLACE FUNCTION operator_audit_guard() RETURNS TRIGGER
     LANGUAGE plpgsql SET search_path FROM CURRENT AS $guard$
     BEGIN
-        IF TG_OP = 'DELETE' AND EXISTS (
-            SELECT 1 FROM operator_audit_checkpoints
-            WHERE project_id = OLD.project_id AND last_sequence >= OLD.chain_sequence
+        IF TG_OP = 'DELETE' AND OLD.chain_sequence <= (
+            SELECT last_sequence FROM operator_audit_checkpoints
+            WHERE project_id = OLD.project_id ORDER BY checkpoint DESC LIMIT 1
         ) THEN
             RETURN OLD;
         END IF;
