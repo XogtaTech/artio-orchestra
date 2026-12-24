@@ -711,6 +711,11 @@ def test_an_unisolated_job_cannot_read_the_agents_proc_files(tmp_path):
 def test_the_agent_removes_its_settings_from_its_environment_once_read(monkeypatch):
     from artio_orchestra_agent import app as agent_app
 
+    # main() clears these from this process too. Setting each lets monkeypatch
+    # put it back: without the test database's name, every later test that
+    # needs one was skipped.
+    for name in [name for name in os.environ if name.startswith("ARTIO_")]:
+        monkeypatch.setenv(name, os.environ[name])
     for name, value in AGENT_SECRETS.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("ARTIO_ORCHESTRA_AGENT_ID", "agent-a")
