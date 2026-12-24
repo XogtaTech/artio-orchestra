@@ -424,7 +424,11 @@ class PostgresSchedulerStateStore:
         return self._run_from_row(row)
 
     def purge_runs(self, before: datetime, limit: int = 1000) -> int:
-        """Remove finished runs, each with its attempts; returns the runs."""
+        """Remove finished runs, each with its attempts; returns the runs.
+
+        A committed-pending run is not finished, however old: its evidence is
+        delivered to this row, and until then the jobs that depend on it wait.
+        """
         if before.tzinfo is None:
             raise ValueError("retention cutoff must be timezone-aware")
         if limit < 1:
@@ -437,6 +441,7 @@ class PostgresSchedulerStateStore:
                     WHERE ctid = ANY (ARRAY(
                         SELECT ctid FROM scheduler_runs
                         WHERE ended_at IS NOT NULL AND ended_at < %s
+                          AND status <> 'COMMITTED_PENDING'
                         ORDER BY ended_at ASC, run_id ASC
                         LIMIT %s
                         FOR UPDATE SKIP LOCKED
@@ -473,7 +478,9 @@ class PostgresSchedulerStateStore:
                 DELETE FROM scheduler_run_attempts
                 WHERE ctid = ANY (ARRAY(
                     SELECT a.ctid FROM scheduler_run_attempts a
-                    WHERE a.updated_at < LEAST(%s, (SELECT min(ended_at) FROM scheduler_runs))
+                    WHERE a.updated_at < LEAST(%s, (
+                        SELECT min(ended_at) FROM scheduler_runs WHERE status <> 'COMMITTED_PENDING'
+                    ))
                       AND NOT EXISTS (
                           SELECT 1 FROM scheduler_runs r
                           WHERE r.project_id = a.project_id AND r.run_id = a.schedule_instance_id

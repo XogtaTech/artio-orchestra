@@ -91,17 +91,6 @@ class PostgresManagedResultStore:
             row = cursor.fetchone()
         return decode_result(row[0]) if row is not None else None
 
-    def pop(self, handle: str) -> Optional[DriverResult]:
-        result = self.peek(handle)
-        if result is not None:
-            connection = self._connection_or_reconnect()
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    "DELETE FROM agent_managed_results WHERE handle = %s",
-                    (handle,),
-                )
-        return result
-
     def purge_completed(self, before: datetime, limit: int = 1000) -> int:
         """Remove old results that no execution still under way names.
 

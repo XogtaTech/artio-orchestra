@@ -1,6 +1,7 @@
 """What a purge must not take, for the tables where age alone does not decide
 (docs/retention.md, "When a row may go")."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -9,18 +10,28 @@ from pathlib import Path
 import psycopg
 import pytest
 
+from artio_orchestra_agent import (
+    DriverRegistry,
+    DriverResult,
+    LocalCommandDriver,
+    ManagedServiceDriver,
+    OutcomeReporter,
+    WorkConsumer,
+)
+from artio_orchestra_agent import evidence as evidence_cli
 from artio_orchestra_agent.cancellation import CancellationConsumer
-from artio_orchestra_agent.drivers import DriverResult
 from artio_orchestra_agent.managed_aws_clients import LambdaManagedClient
 from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
 from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
 from artio_orchestra_core import ContractCodec, OutcomeStatus, RuntimeType
-from artio_orchestra_kafka import ConsumerRetryCoordinator, ConsumerRetrySettings, TopicNames
+from artio_orchestra_kafka import ConsumerRetryCoordinator, ConsumerRetrySettings, InMemoryBus, TopicNames
 from artio_orchestra_kafka.postgres_bus import PostgresBus
 from artio_orchestra_kafka.postgres_retry import PostgresConsumerRetryStore
 from artio_orchestra_master.app import MasterSettings, OutcomeConsumerApplication
 from artio_orchestra_master.state_store import PostgresSchedulerStateStore
+from tests.integration.test_remote_orchestration import remote_work
 from tests.unit.test_cancellation import command
+from tests.unit.test_committed_pending import SIGNER, Master, committed_pending_run, headers, signed_bundle
 from tests.unit.test_scheduler_state_store import outcome
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -88,6 +99,32 @@ def test_processes_starting_together_upgrade_the_attempts_table_once(postgres_ds
             list(pool.map(PostgresSchedulerStateStore, [postgres_dsn] * 6))
         assert connection.execute(
             "SELECT to_regclass('idx_scheduler_run_attempts_updated_at') IS NOT NULL").fetchone()[0]
+
+
+def test_a_committed_pending_run_waits_for_its_evidence_however_old(postgres_dsn, tmp_path) -> None:
+    master = Master(postgres_dsn)
+    pending = committed_pending_run(master, tmp_path)
+    master.states.record_outcome(outcome(OutcomeStatus.SUCCESS, OLD, run_id="finished"))
+    # Orphans newer than the pending run are not held up by it.
+    later = pending.ended_at + timedelta(days=1)
+    master.states.record_outcome(outcome(OutcomeStatus.SUCCESS, later, run_id="orphan"))
+    with psycopg.connect(postgres_dsn) as connection:
+        connection.execute("DELETE FROM scheduler_runs WHERE run_id = 'orphan'")
+
+    assert master.states.purge_runs(FAR) == 1
+    master.states.purge_orphaned_attempts(FAR)
+    assert ("orphan", 0) not in _attempts(postgres_dsn)
+
+    bundle_path = tmp_path / "retried.json"
+    bundle_path.write_text(json.dumps(signed_bundle(pending.envelope.correlation_id)))
+    response = master.client.post(
+        "/projects/finance/runs/{}/evidence".format(pending.run_id),
+        headers=headers(), json=evidence_cli.signed_submission(bundle_path, SIGNER))
+    assert response.status_code == 202, response.text
+    master.deliver_queued()
+    assert master.run(pending.run_id)["status"] == "SUCCESS"
+    assert master.states.current_state().outcomes[("finance", pending.job_id)] is OutcomeStatus.SUCCESS
+    assert master.states.purge_runs(FAR) == 1
 
 
 # --- artio_orchestra_bus_messages
@@ -201,6 +238,45 @@ def test_an_agent_back_after_the_retention_period_still_delivers_its_result(post
     # A new Agent process, with nothing in memory, reads it by the journal's handle.
     restarted = LambdaManagedClient(client=None, result_store=PostgresManagedResultStore(postgres_dsn))
     assert restarted.fetch_result(executions.get("waiting").remote_handle).outputs == {"payload": "ok"}
+
+
+def test_a_result_outlives_an_agent_that_stops_before_reporting_it(postgres_dsn) -> None:
+    codec, bus, invocations = ContractCodec(ROOT), InMemoryBus(), []
+    work = remote_work()
+    work = replace(work, launch_spec=replace(
+        work.launch_spec, runtime_type=RuntimeType.LAMBDA, target_ref={"function_name": "ledger"}))
+    bus.publish(TopicNames.work("xogta", "finance"), "finance", codec.encode(work))
+
+    class Lambda:
+        def invoke(self, **request):
+            invocations.append(request)
+            return {"StatusCode": 200, "Payload": b"42", "ResponseMetadata": {"RequestId": "r-1"}}
+
+    class Stops(OutcomeReporter):
+        def final(self, *_):
+            raise SystemExit("the Agent was stopped")
+
+    def agent(reporter):
+        """A new Agent process: only the database carries over."""
+        executions = PostgresExecutionStore(postgres_dsn)
+        remote = ManagedServiceDriver(
+            {RuntimeType.LAMBDA: LambdaManagedClient(Lambda(), PostgresManagedResultStore(postgres_dsn))}, executions)
+        drivers = DriverRegistry()
+        drivers.register(remote.runtime_types, remote)
+        return WorkConsumer(
+            "finance-agent-a", "xogta", "finance", bus, codec, LocalCommandDriver(),
+            reporter("finance-agent-a", bus, codec, tenant_id="xogta"),
+            driver_registry=drivers, execution_store=executions)
+
+    results = PostgresManagedResultStore(postgres_dsn)
+    for _ in range(2):  # once after the call itself, once after reading the stored result
+        with pytest.raises(SystemExit):
+            agent(Stops).process_once()
+        assert results.purge_completed(FAR) == 0
+    final = agent(OutcomeReporter).process_once()
+    assert (final.status, final.outputs["payload"]) == (OutcomeStatus.SUCCESS, "42")
+    assert len(invocations) == 1
+    assert results.purge_completed(FAR) == 1  # reported and journalled, so done with
 
 
 # --- agent_consumer_retries
