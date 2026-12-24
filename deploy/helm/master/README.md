@@ -37,6 +37,23 @@ replicas roll and may run more than one; the dispatch ledger's per-slot claims
 keep every due slot to one dispatch whatever the replicas do. Backups follow
 the PostgreSQL chart or managed-service backup policy.
 
+## Evidence keys
+
+The Master refuses a governed run's evidence until it has the public key of the
+Agent that signed it. Key ids are Agent ids unless an Agent is set otherwise:
+
+```sh
+helm upgrade <release> deploy/helm/master --reuse-values \
+  --set-file master.governance.verificationKeys.finance-agent=agent.pem
+```
+
+| Value | Default | |
+|---|---|---|
+| `master.governance.verificationKeys` | `{}` | Key id to public key PEM. Rendered into a ConfigMap; a change restarts the outcome consumer (`ARTIO_ORCHESTRA_GOVERNANCE_VERIFICATION_KEYS`) |
+| `master.governance.sourceKeys` | `{}` | Agent id to the key id it is trusted under, where they differ (`ARTIO_ORCHESTRA_GOVERNANCE_SOURCE_KEYS`) |
+
+See docs/governance-handoff.md.
+
 ## Retention
 
 | Value | Default | Covers |
