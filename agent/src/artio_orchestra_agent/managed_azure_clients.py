@@ -68,19 +68,16 @@ class AzureFunctionManagedClient:
 
     def fetch_result(self, handle: str) -> DriverResult:
         _azure_function_handle(handle)
-        result = self._results.pop(handle, None)
-        if result is None:
-            if self._result_store is not None:
-                result = self._result_store.pop(handle)
-            if result is None:
-                raise ValueError("unknown Azure Functions execution handle")
+        # The stored copy stays: until the outcome is reported and the journal
+        # says so, an Agent that stops here must be able to read it again. The
+        # retention purge removes it once the execution is over.
+        result = self._result(handle)
+        self._results.pop(handle, None)
         return result
 
     def cancel(self, handle: str) -> None:
         _azure_function_handle(handle)
         self._results.pop(handle, None)
-        if self._result_store is not None:
-            self._result_store.pop(handle)
 
     def _result(self, handle: str) -> DriverResult:
         _azure_function_handle(handle)

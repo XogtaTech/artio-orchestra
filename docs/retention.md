@@ -40,10 +40,10 @@ Age alone does not make these rows safe to delete:
 
 | Table | Deleted when, besides being older than the retention period | Why that is safe | Purged by |
 |---|---|---|---|
-| `scheduler_run_attempts` | Its run is purged, in the same transaction | Attempts are read only as part of their run. A run with a retry under way has no end time and stays, with all its attempts. The evidence archive, signed bundles and `reconstruct` read the governance tables, not these. | Scheduler, outcome consumer |
+| `scheduler_run_attempts` | Its run is purged, in the same transaction | Attempts are read only as part of their run. A run with a retry under way has no end time and stays, with all its attempts. So does a `COMMITTED_PENDING` run, at any age, until its evidence is delivered: the evidence is delivered to that row, and the jobs that depend on the run wait for it. The evidence archive, signed bundles and `reconstruct` read the governance tables, not these. | Scheduler, outcome consumer |
 | `scheduler_run_attempts` without a run | Left by versions before v1.6.7, which purged only the run | An attempt is written in its run's transaction, so it is never waiting for one | Scheduler, outcome consumer |
 | `artio_orchestra_bus_messages` | Every consumer group known for its topic has committed it | A pending, claimed or redeliverable message is above its group's committed offset. Duplicates are recognised by message id in other tables, not from the bus. | Outcome consumer, on the PostgreSQL transport. An Agent's role may not delete messages. |
-| `agent_managed_results` | No execution still under way has its handle | A result is read by the handle in the journal until the execution completes, and never after | Agent |
+| `agent_managed_results` | No execution still under way has its handle | A result is read by the handle in the journal until the outcome is reported and the execution completes, and never after. Reading it does not delete it, so an Agent that stops before reporting can read it again. | Agent |
 | `agent_consumer_retries` | Its record is acknowledged (`COMPLETED`), which includes a poison message once it is in the dead letters | An acknowledged record is not redelivered. `RETRYING` and `EXHAUSTED` rows stay whatever their age: without its row a poison message would start its attempts again. | Agent |
 
 On the PostgreSQL transport this means:

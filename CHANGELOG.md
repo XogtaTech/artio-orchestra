@@ -80,6 +80,17 @@ safe.
   you set `ARTIO_ORCHESTRA_RETENTION_DAYS` through `agent.extraEnvFrom`, move
   it to `agent.retention.days`: the chart's value now wins.
 
+### Fixed: a run waiting for evidence, and a result not yet reported, are kept
+
+- A `COMMITTED_PENDING` run was purged like a finished one once past
+  `ARTIO_ORCHESTRA_RETENTION_DAYS`. Its evidence could then no longer be
+  delivered, and the jobs that depend on it waited for good. It now stays
+  until its evidence is delivered.
+- An Agent deleted a Lambda or Azure Functions result when it read it from its
+  journal database, before reporting the outcome. If it stopped in between,
+  or an error interrupted the run, the result was lost and the run failed.
+  The result now stays until the execution completes, and the purge removes it.
+
 ## v1.6.6
 
 ### Security: an accepted bundle's signature is kept, exported and verifiable offline
