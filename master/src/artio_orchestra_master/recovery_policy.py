@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Tuple
 
 from artio_orchestra_core import ActionEvent, ActionType, JobAction, Outcome, OutcomeStatus
+from artio_orchestra_master import run_evidence
 
 
 @dataclass(frozen=True)
@@ -82,8 +83,8 @@ class RecoveryPolicy:
         return json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":")).encode("utf-8")
 
     def actions_for(self, outcome: Outcome) -> Tuple[JobAction, ...]:
-        if outcome.status is OutcomeStatus.COMMITTED_PENDING:
-            # The rows committed: never restarted, never compensated, whatever
+        if outcome.status is OutcomeStatus.COMMITTED_PENDING or run_evidence.may_have_committed(outcome):
+            # The rows committed, or may have: never restarted, never compensated, whatever
             # the exit code or error matchers say. The escalation channels
             # are told, because something is still pending.
             return tuple(

@@ -244,6 +244,32 @@ class PostgresSchedulerStateStore:
                 return False
             return self._record_outcome(outcome, evidence)
 
+    def record_evidence_rejection(
+        self, project_id: str, run_id: str, correlation_id: str, reason: str
+    ) -> bool:
+        """Say on a committed-pending run why its delivered evidence was
+        refused. Nothing else of the run changes."""
+        with self._lock, self._connection:
+            row = self._connection.execute(
+                """
+                SELECT evidence_json FROM scheduler_runs
+                WHERE project_id = %s AND run_id = %s AND correlation_id = %s
+                  AND status = 'COMMITTED_PENDING'
+                FOR UPDATE
+                """,
+                (project_id, run_id, correlation_id),
+            ).fetchone()
+            if row is None:
+                return False
+            evidence = json.loads(row["evidence_json"]) if row["evidence_json"] else {}
+            evidence["evidence"] = "REJECTED"
+            evidence["run_state"] = {**(evidence.get("run_state") or {}), "evidence_error": reason[:4096]}
+            self._connection.execute(
+                "UPDATE scheduler_runs SET evidence_json = %s WHERE project_id = %s AND run_id = %s",
+                (json.dumps(evidence, sort_keys=True), project_id, run_id),
+            )
+            return True
+
     def _record_outcome(self, outcome: Outcome, evidence: Optional[Mapping[str, Any]]) -> bool:
         project_id = outcome.envelope.project_id
         observed_at = (outcome.ended_at or outcome.started_at or outcome.envelope.timestamp)

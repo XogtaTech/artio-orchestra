@@ -1008,12 +1008,13 @@ function RunEvidenceSummary({ run, evidence }: { run: Run; evidence: RunEvidence
   return <div className="run-evidence">
     <div className="run-evidence-line">
       <span className="eyebrow">Evidence</span>
-      <span className={`status-text ${evidence.evidence === "DELIVERED" ? "success" : evidence.evidence === "PENDING" ? "warning" : "muted"}`}>{pretty(evidence.evidence)}</span>
+      <span className={`status-text ${evidence.evidence === "DELIVERED" ? "success" : evidence.evidence === "PENDING" ? "warning" : evidence.evidence === "REJECTED" || evidence.evidence === "MISSING" ? "error" : "muted"}`}>{pretty(evidence.evidence)}</span>
       {evidence.native_run_id && <small>artio-run {evidence.native_run_id}</small>}
       {(delivery?.data ?? state?.data) && <span>Data {pretty(delivery?.data ?? state?.data ?? "")}</span>}
       {(delivery?.checkpoint ?? state?.checkpoint) && <span>Checkpoint {pretty(delivery?.checkpoint ?? state?.checkpoint ?? "")}</span>}
       {resend && <strong className="status-text warning">Rows must not be resent</strong>}
     </div>
+    {(evidence.evidence === "REJECTED" || evidence.evidence === "MISSING") && state?.evidence_error && <p className="run-evidence-note">Evidence {evidence.evidence === "REJECTED" ? "refused" : "missing"}: {state.evidence_error}</p>}
     {run.status === "COMMITTED_PENDING" && <p className="run-evidence-note">Rows committed · pending: {evidence.pending.length ? evidence.pending.join(", ") : "unknown"}. Do not rerun this window; deliver what is pending (artio-run evidence retry, then submit the bundle) and the run succeeds.</p>}
     {run.status === "COMMITTED_PENDING" && state?.guidance && <p className="run-evidence-note">{state.guidance}</p>}
     {evidence.dq.length > 0 && <ul className="dq-list" aria-label="Data quality">

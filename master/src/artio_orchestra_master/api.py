@@ -614,7 +614,9 @@ class RunStateView(BaseModel):
 
 class RunEvidenceView(BaseModel):
     """A run's evidence. ``evidence`` is DELIVERED (Orchestra holds the signed
-    bundle), PENDING (it is expected and has not arrived) or NOT_REQUESTED.
+    bundle), PENDING (it is expected and has not arrived), REJECTED (it was
+    refused; ``run_state.evidence_error`` says why), MISSING (a failed run left
+    none) or NOT_REQUESTED.
     ``signature`` is RECORDED when the bundle's signature was kept and can be
     checked again (``artio-orchestra signed-bundle export``)."""
     evidence: str

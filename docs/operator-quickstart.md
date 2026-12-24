@@ -67,10 +67,13 @@ auth -X POST "$MASTER/projects/$PROJECT/jobs" \
   }'
 ```
 
-## 3. Schedule it (or just run it now)
+## 3. Schedule it, and run it now
 
 A schedule routes the job through a Child Airflow with a time or event
 trigger; dependencies, calendars, SLA guards, and resources attach here.
+Every job needs one, because the routing is in it: "run now" on a job without
+a schedule is refused (409). For a job that only ever runs when asked, give it
+a time that never comes, such as `"cron": "0 0 30 2 *"`.
 
 Business calendars come as rule-generated presets — all Canadian federal and
 provincial/territorial calendars, US federal, England & Wales banking,
@@ -93,7 +96,7 @@ auth -X POST "$MASTER/projects/$PROJECT/jobs/daily-ledger/schedule" \
     "misfire_policy": "SKIP"
   }'
 
-# Or run immediately without a schedule:
+# Run it now, whatever the schedule says:
 auth -X POST "$MASTER/projects/$PROJECT/jobs/daily-ledger/runs"
 ```
 
@@ -138,6 +141,10 @@ guidance. Rebuild the bundle with `artio-run evidence retry` and submit it
 (`python -m artio_orchestra_agent.evidence submit`); the run then succeeds.
 See [governance-handoff.md](governance-handoff.md#committed-evidence-pending-artio-run-exit-3).
 
+**Evidence `REJECTED`**: the Master refused the run's evidence, and
+`run_state.evidence_error` says why. Fix the cause, then replay the run's dead
+letter (below); the run then succeeds.
+
 **Job never started** — check what the scheduler is waiting on. Blocked
 gates include job-disabled, dependencies, events, resources, and SLA
 windows; the console's Overview surfaces schedule state per job.
@@ -148,10 +155,21 @@ dead-letter topic with capped backoff first:
 ```sh
 artio-orchestra dead-letter inspect --tenant-id xogta --limit 10 --json
 artio-orchestra dead-letter replay --tenant-id xogta --limit 10 --json
+artio-orchestra dead-letter replay --tenant-id xogta --dead-letter-id <id>
 ```
 
-`replay` republishes inspected records back to their source topics; run it
-after fixing the underlying cause.
+`replay` republishes records back to their source topics; run it after fixing
+the underlying cause. It reads the bus the Master's own variables name, so the
+outcome consumer's pod is a place to run it from:
+
+```sh
+kubectl exec -n artio-orchestra deploy/artio-orchestra-master-outcome-consumer -- \
+  artio-orchestra dead-letter inspect --tenant-id xogta
+```
+
+`--dead-letter-id` replays that one and leaves the rest. It is for the
+PostgreSQL transport, where `inspect` only reads. Kafka reads the topic in
+order: each command goes on from where it last stopped.
 
 (Quarantine visibility in the console itself is a known gap; the CLI is the
 interface today.)

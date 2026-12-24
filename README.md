@@ -153,9 +153,9 @@ read a process's environment can read it.
 | Secret | Read by |
 | --- | --- |
 | `ARTIO_ORCHESTRA_POSTGRES_DSN` | Master API, scheduler, outcome consumer, notification delivery, `artio-orchestra environment`, the scheduler benchmark |
-| `ARTIO_ORCHESTRA_BUS_DATABASE` | Master and Agent on the postgres transport |
+| `ARTIO_ORCHESTRA_BUS_DATABASE` | Master, Agent and `artio-orchestra dead-letter` on the postgres transport |
 | `ARTIO_ORCHESTRA_JOURNAL_DATABASE` | Agent |
-| `ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD` | Master, Agent, `artio-orchestra dead-letter` |
+| `ARTIO_ORCHESTRA_KAFKA_SASL_PASSWORD` | Master, Agent and `artio-orchestra dead-letter` on Kafka |
 | `ARTIO_ORCHESTRA_OIDC_HMAC_SECRET` | Master API under `ARTIO_ORCHESTRA_AUTH_MODE=jwt` |
 | `ARTIO_ORCHESTRA_NOTIFICATION_WEBHOOKS` | notification delivery (Slack URLs and PagerDuty routing keys) |
 | `ARTIO_ORCHESTRA_LIVECHECK_VAULT_TOKEN` | `ci/livecheck_credentials.py` |

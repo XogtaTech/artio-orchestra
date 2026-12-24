@@ -52,6 +52,8 @@ class DriverResult:
     metrics: Dict[str, float] = field(default_factory=dict)
     error: Optional[str] = None
     governance_handoff: Optional[GovernanceHandoff] = None
+    #: The Agent stopped the job (its timeout): the exit code is not its own.
+    interrupted: bool = False
     preemption: Optional[PreemptionNotice] = None
 
 
@@ -402,8 +404,15 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
                 execution.timeout_seconds is not None
                 and monotonic() - execution.started_at >= execution.timeout_seconds
             ):
-                self.cancel(plan.message_id)
-                return DriverResult(exit_code=1, error="local execution timed out")
+                self._cancelled.add(plan.message_id)
+                self._processes.pop(plan.message_id, None)
+                stdout, _ = self._stop(execution)
+                # Its handoff goes with it, so that a governed job stopped
+                # while it was committing is not taken for one that failed.
+                return DriverResult(
+                    exit_code=1, error="local execution timed out", outputs={"stdout": stdout or ""},
+                    governance_handoff=execution.governance_handoff, interrupted=True,
+                )
             return None
         return self._finish(plan.message_id, execution)
 
@@ -456,6 +465,11 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
             return
         if execution.governance_handoff is not None:
             execution.governance_handoff.cleanup()
+        self._stop(execution)
+
+    @staticmethod
+    def _stop(execution: _LocalProcess) -> tuple:
+        """End the job's process group; returns what it had written."""
         try:
             if execution.process.poll() is None:
                 killpg(execution.process.pid, SIGTERM)
@@ -465,7 +479,8 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
                     killpg(execution.process.pid, SIGKILL)
                     execution.process.wait()
         finally:
-            execution.collect()
+            captured = execution.collect()
+        return captured
 
     def _finish(self, message_id: str, execution: _LocalProcess) -> DriverResult:
         stdout, stderr = execution.collect()

@@ -52,11 +52,7 @@ class OutcomeConsumer:
         if self._retries is not None:
             retry = self._retries.prepare(record, self._consumer_group)
             if retry is not None and retry.status == "EXHAUSTED":
-                self._dead_letters.quarantine(
-                    record,
-                    self._consumer_group,
-                    self._retries.exhausted_error(retry),
-                )
+                self._give_up(record, self._retries.exhausted_error(retry))
                 self._retries.succeeded(record, self._consumer_group)
                 return None
         try:
@@ -67,13 +63,20 @@ class OutcomeConsumer:
             retry = self._retries.failed(record, self._consumer_group, error)
             if retry.status != "EXHAUSTED":
                 raise
-            self._dead_letters.quarantine(
-                record,
-                self._consumer_group,
-                self._retries.exhausted_error(retry),
-            )
+            self._give_up(record, self._retries.exhausted_error(retry))
             self._retries.succeeded(record, self._consumer_group)
             return None
+
+    def _give_up(self, record, error: Exception) -> None:
+        """Dead-letter an outcome that failed every attempt. One that carries
+        evidence still ends its run."""
+        try:
+            outcome = self._codec.decode_outcome(record.value)
+        except (ContractDecodeError, ValueError):
+            outcome = None
+        if outcome is not None and run_evidence.EVIDENCE_KEY in run_evidence.attributes(outcome):
+            self._record_rejected(outcome, error)
+        self._dead_letters.quarantine(record, self._consumer_group, error)
 
     def _process_record(self, record) -> Optional[Outcome]:
         try:
@@ -93,18 +96,59 @@ class OutcomeConsumer:
             try:
                 bundle = self._import(outcome)
             except GovernanceEvidenceRejected as error:
+                self._record_rejected(outcome, error)
                 self._dead_letters.quarantine(record, self._consumer_group, error)
                 if self._retries is not None:
                     self._retries.succeeded(record, self._consumer_group)
                 return None
+        recorded = self._record(outcome, bundle)
+        return self._after_record(record, outcome, recorded)
+
+    def _record(self, outcome: Outcome, bundle=None) -> bool:
         evidence = run_evidence.summary(outcome, bundle)
         if self._state_sink is None:
-            recorded = True
-        elif evidence is None:
-            recorded = self._state_sink.record_outcome(outcome)
-        else:
-            recorded = self._state_sink.record_outcome(outcome, evidence=evidence)
-        return self._after_record(record, outcome, recorded)
+            return True
+        if evidence is None:
+            return self._state_sink.record_outcome(outcome)
+        return self._state_sink.record_outcome(outcome, evidence=evidence)
+
+    def _record_rejected(self, outcome: Outcome, reason: Exception) -> None:
+        """End the run of an outcome whose evidence is refused.
+
+        The dead letter holds the outcome for whoever fixes the cause; without
+        this the run would stay RUNNING, and its job blocked, until then. It
+        comes before the dead letter, which acknowledges the outcome. A run
+        this dispatch has ended already is left as it is, but for the reason
+        when it is still waiting for evidence.
+        """
+        if outcome.envelope.message_type is not MessageType.OUTCOME_FINAL:
+            return
+        run = self._run(outcome)
+        if (
+            run is not None
+            and run.correlation_id == outcome.envelope.correlation_id
+            and run.status is not OutcomeStatus.RUNNING
+        ):
+            self._state_sink.record_evidence_rejection(
+                outcome.envelope.project_id, outcome.run_id, run.correlation_id, str(reason),
+            )
+            return
+        refused = run_evidence.rejected(outcome, str(reason))
+        if self._record(refused):
+            if self._trends is not None:
+                self._trends.record_outcome(refused)
+            if self._action_executor is not None:
+                self._action_executor.execute(refused)
+
+    def _run(self, outcome: Outcome):
+        """The run an outcome is for, when the state sink has it."""
+        get_run = getattr(self._state_sink, "get_run", None)
+        if get_run is None:
+            return None
+        try:
+            return get_run(outcome.envelope.project_id, outcome.run_id)
+        except KeyError:
+            return None
 
     def _after_record(self, record, outcome: Outcome, recorded: bool) -> Outcome:
         if self._trends is not None:
@@ -142,15 +186,10 @@ class OutcomeConsumer:
             or outcome.envelope.message_type is not MessageType.OUTCOME_FINAL
         ):
             return None
-        get_run = getattr(self._state_sink, "get_run", None)
-        if get_run is None:
-            return None
-        try:
-            run = get_run(outcome.envelope.project_id, outcome.run_id)
-        except KeyError:
-            return None
+        run = self._run(outcome)
         if (
-            run.status is not OutcomeStatus.COMMITTED_PENDING
+            run is None
+            or run.status is not OutcomeStatus.COMMITTED_PENDING
             or run.correlation_id != outcome.envelope.correlation_id
             or (run.evidence or {}).get("attempt_id") not in (None, outcome.attempt_id)
         ):
@@ -166,6 +205,11 @@ class OutcomeConsumer:
         become SUCCESS, its success actions run and its dependants are free.
         """
         def refuse(reason) -> None:
+            # The run waits on, and says why. Not for a bundle that is not its.
+            if isinstance(reason, GovernanceEvidenceRejected):
+                self._state_sink.record_evidence_rejection(
+                    outcome.envelope.project_id, outcome.run_id, run.correlation_id, str(reason),
+                )
             self._dead_letters.quarantine(record, self._consumer_group, reason)
             if self._retries is not None:
                 self._retries.succeeded(record, self._consumer_group)
@@ -175,14 +219,18 @@ class OutcomeConsumer:
             return None
         inline = run_evidence.attributes(outcome).get(run_evidence.EVIDENCE_KEY)
         bundle_value = inline.get("bundle") if isinstance(inline, dict) else None
+        # The run's own outcome, replayed after the cause of its refusal was
+        # fixed, may name its bundle by URI, as it did the first time.
+        replayed = (run.evidence or {}).get("evidence") == run_evidence.EVIDENCE_REJECTED
         try:
-            if bundle_value is None:
+            if bundle_value is None and not replayed:
                 raise run_evidence.BundleDoesNotBelongToRun(
                     "a committed-pending run takes its evidence as an inline bundle"
                 )
-            run_evidence.check_bundle_for_run(
-                bundle_value, outcome.envelope.project_id, run.correlation_id, run.evidence,
-            )
+            if bundle_value is not None:
+                run_evidence.check_bundle_for_run(
+                    bundle_value, outcome.envelope.project_id, run.correlation_id, run.evidence,
+                )
             bundle = self._import(outcome)
             if bundle is None:
                 raise GovernanceEvidenceRejected("the outcome carries no evidence bundle")

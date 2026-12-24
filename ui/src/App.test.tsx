@@ -164,6 +164,10 @@ describe("Artio Orchestra dashboard", () => {
         evidence: "PENDING", agent_id: "agent-a", native_run_id: "r-41", pending: ["evidence"], dq: [], delivery: null,
         run_state: { native_run_id: "r-41", data: "committed", checkpoint: "published", evidence: "failed", rows_must_not_be_resent: true, guidance: "The rows of this run are in the destination. Do not run this window again or resend its rows.", pending: ["evidence"] },
       } },
+      { ...base, run_id: "run-refused", correlation_id: "dispatch-3", status: "FAILED", exit_code: 1, evidence: {
+        evidence: "REJECTED", agent_id: "agent-a", native_run_id: null, pending: [], dq: [], delivery: null,
+        run_state: { evidence: "rejected", evidence_error: "unknown dataset: finance/ledger", pending: [] },
+      } },
       { ...base, run_id: "run-delivered", correlation_id: "dispatch-2", status: "SUCCESS", evidence: {
         evidence: "DELIVERED", agent_id: "agent-a", native_run_id: "r-42", pending: [], run_state: null,
         delivery: { data: "committed", checkpoint: "published", rows_must_not_be_resent: true },
@@ -189,6 +193,10 @@ describe("Artio Orchestra dashboard", () => {
     expect(screen.getByText(/Rows committed · pending: evidence/)).toBeInTheDocument();
     expect(screen.getByText(/Do not run this window again or resend its rows/)).toBeInTheDocument();
     expect(screen.getByText("Rows must not be resent")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "FAILED" } });
+    await waitFor(() => expect(screen.getByText("run-refused")).toBeInTheDocument());
+    expect(screen.getByText("Evidence refused: unknown dataset: finance/ledger")).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "SUCCESS" } });
     await waitFor(() => expect(screen.getByText("run-delivered")).toBeInTheDocument());

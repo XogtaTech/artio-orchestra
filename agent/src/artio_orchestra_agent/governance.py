@@ -176,6 +176,12 @@ class GovernanceEvidenceCollector:
         finally:
             handoff.cleanup()
 
+    @staticmethod
+    def without_evidence(run_state: Mapping[str, object], producer_attributes: bytes) -> bytes:
+        """The extra attributes of a run whose evidence could not be taken:
+        why, and nothing signed."""
+        return _payload({RUN_STATE_KEY: dict(run_state)}, producer_attributes)
+
     def attest(
         self,
         bundle: Mapping[str, object],

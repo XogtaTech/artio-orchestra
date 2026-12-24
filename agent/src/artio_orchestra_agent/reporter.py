@@ -22,8 +22,8 @@ from artio_orchestra_agent.run_state import (
     COMMITTED_PENDING_EXIT_CODE,
     committed_report,
     run_state,
+    without_evidence,
 )
-
 
 
 LOGGER = logging.getLogger(__name__)
@@ -103,21 +103,40 @@ class OutcomeReporter:
         result: DriverResult,
     ) -> Outcome:
         committed, state = committed_pending(result, started_at)
-        evidence_attributes = self._governance.collect(
-            result.governance_handoff,
-            result.extra_attributes,
-            committed_pending=committed,
-            run_state=state,
-        )
+        try:
+            evidence_attributes = self._governance.collect(
+                result.governance_handoff,
+                result.extra_attributes,
+                committed_pending=committed,
+                run_state=state,
+            )
+        except Exception as error:
+            if result.governance_handoff is None:
+                raise
+            # The job is over. To raise here would leave its run RUNNING and
+            # deliver the dispatch again, which runs the job again. So the run
+            # ends, never as a success, and says why its evidence is missing.
+            # Only this Agent's own refusals are quoted: another library's
+            # error can carry a URL or a credential.
+            reason = str(error) if isinstance(error, ValueError) else type(error).__name__
+            committed, state = without_evidence(
+                result.exit_code, result.interrupted or result.exit_code < 0 or result.exit_code > 128,
+                result.outputs.get("stdout"), result.error, started_at, reason,
+            )
+            LOGGER.error(
+                "dispatch %s for job %s left no evidence that can be signed: %s",
+                work.envelope.message_id, work.job_id, reason,
+            )
+            evidence_attributes = self._governance.without_evidence(state, result.extra_attributes)
         result = replace(
             result,
             extra_attributes=with_egress_proxy_attribute(evidence_attributes, self._egress_proxy),
             governance_handoff=None,
         )
-        if result.exit_code == 0:
-            status = OutcomeStatus.SUCCESS
-        elif committed:
+        if committed:
             status = OutcomeStatus.COMMITTED_PENDING
+        elif result.exit_code == 0:
+            status = OutcomeStatus.SUCCESS
         else:
             status = OutcomeStatus.FAILED
         return self._publish(

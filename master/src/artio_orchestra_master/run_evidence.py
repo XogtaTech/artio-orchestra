@@ -17,7 +17,9 @@ and the bundle's own ``delivery`` and ``dq`` sections.
 """
 
 import json
+from dataclasses import replace
 from typing import Any, Dict, List, Mapping, Optional
+from uuid import NAMESPACE_URL, uuid5
 
 from artio_orchestra_core import Outcome, OutcomeStatus
 
@@ -28,6 +30,10 @@ RUN_STATE_KEY = "artio_orchestra_run_state"
 EVIDENCE_DELIVERED = "DELIVERED"
 EVIDENCE_PENDING = "PENDING"
 EVIDENCE_NOT_REQUESTED = "NOT_REQUESTED"
+#: It arrived and the Master refused it; ``run_state.evidence_error`` says why.
+EVIDENCE_REJECTED = "REJECTED"
+#: The run failed and left none.
+EVIDENCE_MISSING = "MISSING"
 
 #: Whether Orchestra kept the bundle's signature (governance_signed_bundles).
 #: A run recorded before it did has no field, which reads as not recorded.
@@ -89,6 +95,42 @@ def run_state(outcome: Outcome) -> Optional[Dict[str, Any]]:
     return out
 
 
+def may_have_committed(outcome: Outcome) -> bool:
+    """A failed run whose Agent could not show that it left no rows behind.
+    Nothing runs it, or anything that compensates for it, by itself."""
+    return (
+        outcome.status is OutcomeStatus.FAILED
+        and (run_state(outcome) or {}).get("rows_must_not_be_resent") is True
+    )
+
+
+def rejected(outcome: Outcome, reason: str) -> Outcome:
+    """What is recorded when an outcome's evidence is refused: the run ended,
+    and its evidence did not hold.
+
+    A success is not one without its evidence, so it is committed-pending, as
+    it is when the evidence never arrives. A failure is still a failure. The
+    message id is another than the refused outcome's, which is delivered under
+    its own when it is replayed.
+    """
+    state = dict(run_state(outcome) or {})
+    succeeded = outcome.status in (OutcomeStatus.SUCCESS, OutcomeStatus.COMMITTED_PENDING)
+    state.update({"evidence": "rejected", "evidence_error": reason[:_MAXIMUM_TEXT], "bundle_received": True})
+    if succeeded:
+        state.setdefault("rows_must_not_be_resent", True)
+        state["pending"] = [item for item in state.get("pending", []) if item != "evidence"] + ["evidence"]
+    return replace(
+        outcome,
+        status=OutcomeStatus.COMMITTED_PENDING if succeeded else outcome.status,
+        envelope=replace(
+            outcome.envelope,
+            message_id=str(uuid5(NAMESPACE_URL, "artio-orchestra-evidence-rejected:{}:{}".format(
+                outcome.envelope.message_id, reason))),
+            extra_attributes=json.dumps({RUN_STATE_KEY: state}, sort_keys=True).encode("utf-8"),
+        ),
+    )
+
+
 def summary(outcome: Outcome, bundle: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
     """What is recorded about a final outcome's evidence; None for an outcome
     that has nothing to say about it (an ungoverned job that did not report a
@@ -102,6 +144,8 @@ def summary(outcome: Outcome, bundle: Optional[Mapping[str, Any]]) -> Optional[D
     record: Dict[str, Any] = {
         "evidence": (
             EVIDENCE_DELIVERED if bundle is not None
+            else EVIDENCE_REJECTED if state is not None and state.get("evidence") == "rejected"
+            else EVIDENCE_MISSING if governed and outcome.status is OutcomeStatus.FAILED
             else EVIDENCE_PENDING if governed
             else EVIDENCE_NOT_REQUESTED
         ),
@@ -118,7 +162,7 @@ def summary(outcome: Outcome, bundle: Optional[Mapping[str, Any]]) -> Optional[D
         record["run_state"] = state
         record["native_run_id"] = state.get("native_run_id")
         record["pending"] = list(state.get("pending", []))
-        if governed and bundle is None and "evidence" not in record["pending"]:
+        if record["evidence"] == EVIDENCE_PENDING and "evidence" not in record["pending"]:
             record["pending"].append("evidence")
     if bundle is not None:
         record.update(bundle_sections(bundle))
