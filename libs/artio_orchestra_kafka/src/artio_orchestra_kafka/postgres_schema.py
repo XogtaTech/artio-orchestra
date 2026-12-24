@@ -115,8 +115,17 @@ AGENT_JOURNAL = (
 )
 
 
-# Processes that start together create the same objects one after the other.
-SCHEMA_LOCK = "SELECT pg_advisory_xact_lock(hashtext('artio-orchestra-bus-schema'))"
+def run_ddl(cursor, statements: Iterable[str]) -> None:
+    """Run idempotent DDL in one transaction, one process at a time.
+
+    ``IF NOT EXISTS`` does not cover two processes creating the same object at
+    once: the second fails on PostgreSQL's catalog. The processes of a release
+    start together, so the DDL runs under a lock, held for the one transaction
+    that a string of several statements is.
+    """
+    cursor.execute(";\n".join(
+        ("SELECT pg_advisory_xact_lock(hashtext('artio-orchestra-bus-schema'))", *statements)
+    ))
 
 
 def relations_present(cursor, relations: Sequence[str]) -> bool:
@@ -130,18 +139,9 @@ def relations_present(cursor, relations: Sequence[str]) -> bool:
 
 
 def ensure_relations(cursor, relations: Sequence[str], statements: Iterable[str]) -> None:
-    """Run the idempotent DDL only when one of its relations is missing.
-
-    ``IF NOT EXISTS`` does not cover two processes creating the same object at
-    once: the second fails on PostgreSQL's catalog. The processes of a release
-    start together, so the DDL runs under a lock, held for the one transaction
-    that a string of several statements is.
-    """
-    if relations_present(cursor, relations):
-        return
-    cursor.execute(";\n".join(
-        (SCHEMA_LOCK, *statements)
-    ))
+    """Run the idempotent DDL only when one of its relations is missing."""
+    if not relations_present(cursor, relations):
+        run_ddl(cursor, statements)
 
 
 def ensure_journal_index(cursor, name: str) -> None:

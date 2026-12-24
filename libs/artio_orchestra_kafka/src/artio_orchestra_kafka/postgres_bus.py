@@ -17,7 +17,7 @@ from typing import Optional
 from psycopg.errors import InsufficientPrivilege
 
 from artio_orchestra_kafka.bus import BusRecord
-from artio_orchestra_kafka.postgres_schema import AGENT_JOURNAL, SCHEMA_LOCK, ensure_relations
+from artio_orchestra_kafka.postgres_schema import AGENT_JOURNAL, ensure_relations, run_ddl
 
 LOGGER = logging.getLogger(__name__)
 
@@ -162,7 +162,7 @@ class PostgresBus:
         if cursor.fetchone() is not None:
             return
         try:
-            cursor.execute(SCHEMA_LOCK + ";" + _ORDERED)
+            run_ddl(cursor, (_ORDERED,))
         except InsufficientPrivilege:
             LOGGER.warning(
                 "trigger %s is missing and this role may not create it: until a Master of this "
