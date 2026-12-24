@@ -31,8 +31,8 @@ the Master never saw. Three ways, all reproduced on PostgreSQL 17:
 
 Now a trigger on `artio_orchestra_bus_messages` numbers a topic's messages in
 the order they commit, and a group commits only up to its first message that is
-not acknowledged. Replicas of a group claim one at a time, which also stops two
-of them receiving one message at once.
+not acknowledged. Replicas of a group claim one at a time. Before, two replicas
+of an Agent could also receive one dispatch at once, and both ran the job.
 
 ### Fixed: the retention purge keeps up with a busy installation
 
