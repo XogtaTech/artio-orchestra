@@ -34,13 +34,14 @@ the order they commit, and a group commits only up to its first message that is
 not acknowledged. Replicas of a group claim one at a time. Before, two replicas
 of an Agent could also receive one dispatch at once, and both ran the job.
 
-### Fixed: the PostgreSQL transport held a busy process back
+### Fixed: a quiet topic held a busy process back
 
-- The outcome consumer recorded about five outcomes a second at most. After
-  each one it polled for heartbeats, found none, and paused 0.2 seconds. The
-  pause now comes only after a round in which no topic had anything. The same
-  held for the Agent, which polls for cancellations before each dispatch. An
-  idle process asks as seldom as before. Kafka mode is unchanged.
+- The outcome consumer polls for heartbeats after every outcome, and waited
+  for one: 1 second on Kafka, 0.2 on the PostgreSQL transport. That held it to
+  about one outcome a second on Kafka and five on PostgreSQL. The Agent waited
+  the same way for cancellations before each dispatch. Both now wait only after
+  a round in which no topic had anything, and on Kafka on all of the loop's
+  topics at once. An idle process asks as seldom as before.
 
 ### Fixed: Agents of one project no longer dead-letter each other's dispatches
 
