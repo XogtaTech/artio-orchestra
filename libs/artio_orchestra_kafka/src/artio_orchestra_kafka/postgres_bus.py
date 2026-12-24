@@ -8,13 +8,18 @@ are otherwise unchanged.
 """
 
 import json
+import logging
 import threading
 import time
 import uuid
 from typing import Optional
 
+from psycopg.errors import InsufficientPrivilege
+
 from artio_orchestra_kafka.bus import BusRecord
-from artio_orchestra_kafka.postgres_schema import AGENT_JOURNAL, ensure_relations
+from artio_orchestra_kafka.postgres_schema import AGENT_JOURNAL, SCHEMA_LOCK, ensure_relations
+
+LOGGER = logging.getLogger(__name__)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS artio_orchestra_bus_messages (
@@ -52,6 +57,38 @@ CREATE TABLE IF NOT EXISTS artio_orchestra_bus_leases (
 )
 """
 
+# Offsets of a topic become visible in order. BIGSERIAL alone does not give
+# that: a number is taken before its transaction commits, so a consumer could
+# read and commit offset 11 while 10 was still uncommitted, and never see 10.
+# The trigger holds a lock per topic from taking the number until the commit,
+# and takes the number under it. Being in the database, it covers every
+# writer, an earlier version's process included. Its comment is the time it
+# was installed, which the retention purge reads.
+_ORDERED_TRIGGER = "artio_orchestra_bus_publish_in_order"
+_ORDERED = """
+CREATE OR REPLACE FUNCTION artio_orchestra_bus_publish_in_order() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('artio-orchestra-bus-topic:' || NEW.topic, 0));
+    NEW.offset_id := nextval(format('%I.%I', TG_TABLE_SCHEMA, 'artio_orchestra_bus_messages_offset_id_seq'));
+    RETURN NEW;
+END
+$$;
+CREATE OR REPLACE TRIGGER artio_orchestra_bus_publish_in_order
+BEFORE INSERT ON artio_orchestra_bus_messages
+FOR EACH ROW EXECUTE FUNCTION artio_orchestra_bus_publish_in_order();
+DO $$ BEGIN
+    EXECUTE format(
+        'COMMENT ON TRIGGER artio_orchestra_bus_publish_in_order ON artio_orchestra_bus_messages IS %L',
+        to_char(clock_timestamp() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'));
+END $$
+"""
+
+# When the trigger was installed; no row if it was not.
+_ORDERED_SINCE = """
+SELECT obj_description(oid, 'pg_trigger')::timestamptz FROM pg_trigger
+WHERE tgrelid = to_regclass('artio_orchestra_bus_messages') AND tgname = %s
+"""
 
 _RELATIONS = (
     "artio_orchestra_bus_messages",
@@ -114,9 +151,34 @@ class PostgresBus:
             connection = self._connection_or_reconnect()
             with connection.cursor() as cursor:
                 ensure_relations(cursor, _RELATIONS, (_SCHEMA, _INDEX, _OFFSETS, _LEASES))
+                self._ensure_order(cursor)
                 if self._agent_journal:
                     for relation, statement in AGENT_JOURNAL:
                         ensure_relations(cursor, (relation,), (statement,))
+
+    @staticmethod
+    def _ensure_order(cursor) -> None:
+        cursor.execute(_ORDERED_SINCE, (_ORDERED_TRIGGER,))
+        if cursor.fetchone() is not None:
+            return
+        try:
+            cursor.execute(SCHEMA_LOCK + ";" + _ORDERED)
+        except InsufficientPrivilege:
+            LOGGER.warning(
+                "trigger %s is missing and this role may not create it: until a Master of this "
+                "version has started, a message can be passed over when two processes publish to "
+                "one topic at the same moment", _ORDERED_TRIGGER,
+            )
+
+    @staticmethod
+    def _lock_group(cursor, topic: str, consumer_group: str) -> None:
+        """One replica of a group at a time claims or commits, to the end of the
+        transaction. The next statement sees all that the previous holder did."""
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended("
+            "'artio-orchestra-bus-group:' || %s || '/' || %s, 0))",
+            (topic, consumer_group),
+        )
 
     def publish(self, topic: str, key: str, value: bytes) -> BusRecord:
         if not topic or not key or not isinstance(value, bytes):
@@ -144,22 +206,23 @@ class PostgresBus:
         """Claim the next record for this consumer group.
 
         Competing replicas never receive the same record while its lease is
-        alive: the claim uses ``FOR UPDATE SKIP LOCKED`` so concurrent polls
-        hand out distinct records, and a crashed replica's leases expire so
-        its records redeliver (at-least-once) after ``lease_seconds``.
+        alive: they claim one at a time, under the group's lock, so each sees
+        the leases of the others. A crashed replica's leases expire, so its
+        records redeliver (at-least-once) after ``lease_seconds``.
         """
         if not topic or not consumer_group:
             raise ValueError("topic and consumer_group are required")
         with self._lock:
             connection = self._connection_or_reconnect()
             try:
-                with connection.cursor() as cursor:
+                with connection.transaction(), connection.cursor() as cursor:
+                    self._lock_group(cursor, topic, consumer_group)
                     cursor.execute(
                         """
                         WITH candidate AS (
                             SELECT m.offset_id, m.topic, m.key, m.payload
                             FROM artio_orchestra_bus_messages m
-                            WHERE m.topic = %s
+                            WHERE m.topic >= %s AND m.topic <= %s
                               AND m.offset_id > COALESCE((
                                     SELECT committed_offset FROM artio_orchestra_bus_offsets
                                     WHERE topic = %s AND consumer_group = %s
@@ -171,9 +234,9 @@ class PostgresBus:
                                       AND l.offset_id = m.offset_id
                                       AND l.lease_expires_at > now()
                               )
-                            ORDER BY m.offset_id
+                            -- As in the purge: read the (topic, offset_id) index.
+                            ORDER BY m.topic, m.offset_id
                             LIMIT 1
-                            FOR UPDATE OF m SKIP LOCKED
                         ), claim AS (
                             INSERT INTO artio_orchestra_bus_leases (
                                 topic, consumer_group, offset_id, owner,
@@ -186,7 +249,15 @@ class PostgresBus:
                                 owner = EXCLUDED.owner,
                                 leased_at = now(),
                                 lease_expires_at = EXCLUDED.lease_expires_at
+                            -- An earlier version claims without the lock.
+                            WHERE artio_orchestra_bus_leases.lease_expires_at <= now()
                             RETURNING offset_id
+                        ), known AS (
+                            -- Register the group at its first poll, so lag is
+                            -- visible before its first acknowledgement.
+                            INSERT INTO artio_orchestra_bus_offsets (topic, consumer_group, committed_offset)
+                            VALUES (%s, %s, 0)
+                            ON CONFLICT (topic, consumer_group) DO NOTHING
                         )
                         SELECT cl.offset_id, m.topic, m.key, m.payload
                         FROM claim cl
@@ -195,24 +266,17 @@ class PostgresBus:
                         (
                             topic,
                             topic,
+                            topic,
                             consumer_group,
                             consumer_group,
                             consumer_group,
                             self._owner,
                             self._lease_seconds,
+                            topic,
+                            consumer_group,
                         ),
                     )
                     row = cursor.fetchone()
-                    # Register the group at first delivery so lag is visible
-                    # before its first acknowledgement.
-                    cursor.execute(
-                        """
-                        INSERT INTO artio_orchestra_bus_offsets (topic, consumer_group, committed_offset)
-                        VALUES (%s, %s, 0)
-                        ON CONFLICT (topic, consumer_group) DO NOTHING
-                        """,
-                        (topic, consumer_group),
-                    )
             except Exception:
                 if not connection.closed:
                     connection.rollback()
@@ -233,107 +297,76 @@ class PostgresBus:
     def acknowledge(self, record: BusRecord, consumer_group: str) -> None:
         """Commit the record's offset and release its processing lease.
 
-        Offsets commit as a contiguous prefix: a completion cannot jump over
-        a record another replica still holds a lease on. Such stragglers pin
-        the committed offset until they are reclaimed (after lease expiry)
-        and acknowledged, preserving at-least-once delivery.
+        The committed offset never passes a message the group has not
+        acknowledged: one another replica holds, one whose lease expired, or
+        one nobody has claimed yet. Such a message holds the commit back until
+        it is delivered and acknowledged (at-least-once).
         """
         if not record.topic or not consumer_group:
             raise ValueError("record topic and consumer_group are required")
+        group = (record.topic, consumer_group)
         with self._lock:
             connection = self._connection_or_reconnect()
             try:
-                with connection.cursor() as cursor:
+                with connection.transaction(), connection.cursor() as cursor:
+                    self._lock_group(cursor, *group)
                     # Mark this record done rather than merely releasing it:
                     # if a straggler below it pins the committed offset, a
                     # released record is unleased and above the commit, which
                     # is exactly what poll hands out next — the same record,
                     # again, forever. An acknowledged record keeps a lease
-                    # owned by "acked" with no expiry; poll skips it, the
-                    # commit ignores it as a blocker, and the commit that
-                    # finally passes it deletes it with everything below.
+                    # owned by "acked" with no expiry; poll skips it, and the
+                    # commit that finally passes it deletes it with everything
+                    # below.
                     cursor.execute(
                         """
+                        WITH known AS (
+                            INSERT INTO artio_orchestra_bus_offsets (topic, consumer_group, committed_offset)
+                            VALUES (%s, %s, 0)
+                            ON CONFLICT (topic, consumer_group) DO NOTHING
+                        )
                         INSERT INTO artio_orchestra_bus_leases (
                             topic, consumer_group, offset_id, owner, lease_expires_at
-                        ) VALUES (%s, %s, %s, 'acked', 'infinity')
-                        ON CONFLICT (topic, consumer_group, offset_id) DO UPDATE SET
-                            owner = 'acked', leased_at = now(), lease_expires_at = 'infinity'
-                        """,
-                        (record.topic, consumer_group, record.offset),
-                    )
-                    cursor.execute(
-                        """
-                        SELECT COALESCE((
+                        )
+                        SELECT %s, %s, %s, 'acked', 'infinity'
+                        WHERE %s > COALESCE((
                             SELECT committed_offset FROM artio_orchestra_bus_offsets
                             WHERE topic = %s AND consumer_group = %s
                         ), 0)
+                        ON CONFLICT (topic, consumer_group, offset_id) DO UPDATE SET
+                            owner = 'acked', leased_at = now(), lease_expires_at = 'infinity'
                         """,
-                        (record.topic, consumer_group),
+                        (*group, *group, record.offset, record.offset, *group),
                     )
-                    (committed,) = cursor.fetchone()
-                    if record.offset > committed:
-                        cursor.execute(
-                            """
-                            SELECT count(*) FROM artio_orchestra_bus_leases
-                            WHERE topic = %s AND consumer_group = %s
-                              AND offset_id > %s AND offset_id < %s
-                              AND owner <> 'acked'
-                            """,
-                            (record.topic, consumer_group, committed, record.offset),
-                        )
-                        (blocking,) = cursor.fetchone()
-                        if not blocking:
-                            cursor.execute(
-                                """
-                                INSERT INTO artio_orchestra_bus_offsets (topic, consumer_group, committed_offset)
-                                VALUES (%s, %s, %s)
-                                ON CONFLICT (topic, consumer_group) DO UPDATE SET
-                                    committed_offset = EXCLUDED.committed_offset
-                                WHERE EXCLUDED.committed_offset > artio_orchestra_bus_offsets.committed_offset
-                                """,
-                                (record.topic, consumer_group, record.offset),
-                            )
-                            # Roll forward over records acknowledged early:
-                            # the furthest acked offset with no unacknowledged
-                            # message between it and this one. Without this
-                            # the commit waits for a later acknowledgement to
-                            # pass them, and a quiet topic reports lag that
-                            # nothing will ever deliver.
-                            cursor.execute(
-                                """
-                                SELECT max(l.offset_id) FROM artio_orchestra_bus_leases l
-                                WHERE l.topic = %s AND l.consumer_group = %s
-                                  AND l.owner = 'acked' AND l.offset_id > %s
-                                  AND NOT EXISTS (
-                                    SELECT 1 FROM artio_orchestra_bus_messages m
-                                    WHERE m.topic = l.topic
-                                      AND m.offset_id > %s AND m.offset_id < l.offset_id
-                                      AND NOT EXISTS (
-                                        SELECT 1 FROM artio_orchestra_bus_leases a
-                                        WHERE a.topic = m.topic AND a.consumer_group = l.consumer_group
-                                          AND a.offset_id = m.offset_id AND a.owner = 'acked'))
-                                """,
-                                (record.topic, consumer_group, record.offset, record.offset),
-                            )
-                            (ahead,) = cursor.fetchone()
-                            upto = max(record.offset, ahead or 0)
-                            if upto > record.offset:
-                                cursor.execute(
-                                    """
-                                    UPDATE artio_orchestra_bus_offsets SET committed_offset = %s
-                                    WHERE topic = %s AND consumer_group = %s AND committed_offset < %s
-                                    """,
-                                    (upto, record.topic, consumer_group, upto),
-                                )
-                            cursor.execute(
-                                """
-                                DELETE FROM artio_orchestra_bus_leases
+                    if cursor.rowcount == 0:
+                        return  # committed already
+                    # Commit up to the last acknowledged record before the
+                    # first message that is not.
+                    cursor.execute(
+                        """
+                        WITH waiting AS (
+                            SELECT m.offset_id FROM artio_orchestra_bus_messages m
+                            WHERE m.topic >= %s AND m.topic <= %s AND m.offset_id > (
+                                SELECT committed_offset FROM artio_orchestra_bus_offsets
                                 WHERE topic = %s AND consumer_group = %s
-                                  AND offset_id <= %s
-                                """,
-                                (record.topic, consumer_group, upto),
+                            ) AND NOT EXISTS (
+                                SELECT 1 FROM artio_orchestra_bus_leases l
+                                WHERE l.topic = m.topic AND l.consumer_group = %s
+                                  AND l.offset_id = m.offset_id AND l.owner = 'acked'
                             )
+                            ORDER BY m.topic, m.offset_id LIMIT 1
+                        ), done AS (
+                            DELETE FROM artio_orchestra_bus_leases
+                            WHERE topic = %s AND consumer_group = %s
+                              AND offset_id < COALESCE((SELECT offset_id FROM waiting), 9223372036854775807)
+                            RETURNING offset_id, owner
+                        )
+                        UPDATE artio_orchestra_bus_offsets o SET committed_offset = upto.committed
+                        FROM (SELECT max(offset_id) AS committed FROM done WHERE owner = 'acked') AS upto
+                        WHERE o.topic = %s AND o.consumer_group = %s AND upto.committed > o.committed_offset
+                        """,
+                        (record.topic, record.topic, *group, consumer_group, *group, *group),
+                    )
             except Exception:
                 if not connection.closed:
                     connection.rollback()
@@ -372,6 +405,11 @@ class PostgresBus:
         pins its topic. A topic no group reads, such as the dead letters,
         keeps everything. A topic's messages go in offset order, so one stays
         while an earlier one is still inside the retention period.
+
+        Nothing goes until one retention period after messages began to be
+        published in order. Before that a message could be passed over and
+        never delivered; the wait leaves those where an operator can find them
+        (docs/retention.md).
         """
         if limit < 1:
             raise ValueError("retention purge limit must be positive")
@@ -380,6 +418,10 @@ class PostgresBus:
             connection = self._connection_or_reconnect()
             try:
                 with connection.cursor() as cursor:
+                    cursor.execute(_ORDERED_SINCE, (_ORDERED_TRIGGER,))
+                    since = cursor.fetchone()
+                    if since is None or since[0] is None or before < since[0]:
+                        return 0
                     # One index probe per topic for its oldest consumed message.
                     # The topic is given as a range, and sorted by, so that
                     # PostgreSQL reads the (topic, offset_id) index: for an

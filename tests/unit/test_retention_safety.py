@@ -149,6 +149,13 @@ def test_consumed_messages_go_by_age_in_batches_across_topics(postgres_dsn) -> N
         connection.execute(
             "UPDATE artio_orchestra_bus_messages SET published_at = %s WHERE payload NOT IN ('a3', 'b3')", (OLD,))
 
+    # Messages from before they were published in order wait one more retention
+    # period, so that an operator can look for one that was passed over.
+    assert bus.purge_consumed_before(CUTOFF) == 0
+    with psycopg.connect(postgres_dsn) as connection:
+        connection.execute(
+            "COMMENT ON TRIGGER artio_orchestra_bus_publish_in_order ON artio_orchestra_bus_messages "
+            "IS '2026-06-01T00:00:00Z'")
     assert [bus.purge_consumed_before(CUTOFF, limit=3) for _ in range(3)] == [3, 1, 0]
     assert _values(postgres_dsn) == [b"a3", b"b3"]
     with pytest.raises(ValueError, match="positive"):

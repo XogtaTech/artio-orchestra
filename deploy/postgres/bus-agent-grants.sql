@@ -16,10 +16,11 @@ REVOKE ALL ON ALL TABLES IN SCHEMA public FROM :"agent_role";
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM :"agent_role";
 REVOKE CREATE ON SCHEMA public FROM :"agent_role";
 GRANT USAGE ON SCHEMA public TO :"agent_role";
--- Publish (outcomes, heartbeats) and read. Claiming a record locks its row
--- (SELECT ... FOR UPDATE SKIP LOCKED), which PostgreSQL allows only to a role
--- that may update at least one column; published_at is the one granted, so
--- a topic, key or payload cannot be rewritten.
+-- Publish (outcomes, heartbeats) and read. The sequence is for the trigger
+-- that numbers a message as it is published. An Agent before v1.6.7 locks a
+-- record's row to claim it, which PostgreSQL allows only to a role that may
+-- update at least one column; published_at is the one granted, so a topic, key
+-- or payload cannot be rewritten.
 GRANT SELECT, INSERT ON artio_orchestra_bus_messages TO :"agent_role";
 GRANT UPDATE (published_at) ON artio_orchestra_bus_messages TO :"agent_role";
 GRANT USAGE ON SEQUENCE artio_orchestra_bus_messages_offset_id_seq TO :"agent_role";

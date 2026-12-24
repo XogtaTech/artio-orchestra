@@ -115,6 +115,10 @@ AGENT_JOURNAL = (
 )
 
 
+# Processes that start together create the same objects one after the other.
+SCHEMA_LOCK = "SELECT pg_advisory_xact_lock(hashtext('artio-orchestra-bus-schema'))"
+
+
 def relations_present(cursor, relations: Sequence[str]) -> bool:
     """True when every named relation (table or index) is visible."""
     cursor.execute(
@@ -136,7 +140,7 @@ def ensure_relations(cursor, relations: Sequence[str], statements: Iterable[str]
     if relations_present(cursor, relations):
         return
     cursor.execute(";\n".join(
-        ("SELECT pg_advisory_xact_lock(hashtext('artio-orchestra-bus-schema'))", *statements)
+        (SCHEMA_LOCK, *statements)
     ))
 
 
