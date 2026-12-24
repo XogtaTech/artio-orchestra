@@ -22,7 +22,8 @@ Current mappings:
 - one quantitative resource -> global T5 requirement
 - one shared/exclusive control resource -> launch pool and lock mode
 - notify, rerun, add-event, and same-export run `IfActions` -> standard post-run actions
-- `RerunLimit` -> retries
+- `RerunLimit` above 0 -> `recovery_policy.restart`, which retries once; the
+  job's `warnings` say so
 
 Top-level jobs without triggers return `schedule=None`. Unsupported job/action
 types, cyclic schedules, unknown profiles, multiple resources of either kind,

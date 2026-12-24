@@ -15,7 +15,6 @@ function job(jobId: string, name = jobId): Job {
     },
     dependencies: [],
     priority: 0,
-    retries: 0,
     extra_attributes_base64: "",
     enabled: true,
     version: 1,

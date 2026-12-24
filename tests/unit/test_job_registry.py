@@ -39,7 +39,6 @@ def job(job_id: str, dependencies=()) -> JobDefinition:
         dependencies=tuple(dependencies),
         priority=50,
         timeout_seconds=600,
-        retries=2,
         extra_attributes=b'\x00\xff{"job_owned":true}',
     )
 

@@ -107,7 +107,8 @@ def test_imports_folder_command_job_with_events_resources_and_actions() -> None:
     ]
     assert imported.job.launch_spec.resources.pool == "ledger-close"
     assert imported.job.launch_spec.resources.lock_mode is LockMode.EXCLUSIVE
-    assert imported.job.retries == 2
+    assert imported.job.recovery_policy.restart is True
+    assert "RerunLimit is 2" in imported.warnings[0] and "once" in imported.warnings[0]
     assert imported.job.dependencies == ()
 
     assert imported.schedule is not None

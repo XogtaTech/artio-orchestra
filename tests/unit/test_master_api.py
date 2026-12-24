@@ -194,7 +194,6 @@ def job_payload(job_id, dependencies=(), priority=50):
         "dependencies": list(dependencies),
         "priority": priority,
         "timeout_seconds": 600,
-        "retries": 2,
         "extra_attributes_base64": b64encode(b'\x00\xff{"owner":"job"}').decode("ascii"),
     }
 
@@ -1341,3 +1340,36 @@ def test_calendar_presets_list_and_seed_into_project() -> None:
         json={"years": [1999]},
     )
     assert invalid_year.status_code == 422
+
+
+def test_retries_is_refused_and_says_what_to_use(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    client = TestClient(create_api(registry, PostgresScheduleStore(registry, postgres_dsn)))
+    client.post("/projects/finance/environments", json=payload(), headers=headers())
+    refused = client.post("/projects/finance/jobs", json={**job_payload("daily-ledger"), "retries": 2}, headers=headers())
+    assert refused.status_code == 422
+    assert "recovery_policy.restart" in refused.json()["detail"][0]["msg"]
+    created = client.post("/projects/finance/jobs", json={**job_payload("daily-ledger"), "retries": 0}, headers=headers())
+    assert created.status_code == 201, created.text
+    assert "retries" not in created.json()
+
+
+def test_run_now_is_refused_for_a_job_that_waits_for_a_file(postgres_dsn) -> None:
+    registry = PostgresEnvironmentRegistry(postgres_dsn)
+    requests = PostgresRunRequestStore(postgres_dsn)
+    client = TestClient(create_api(registry, PostgresScheduleStore(registry, postgres_dsn), run_requests=requests))
+    client.post("/projects/finance/environments", json=payload(), headers=headers())
+    client.post("/projects/finance/jobs", json=job_payload("daily-ledger"), headers=headers())
+    schedule = {
+        "tenant_id": "xogta", "child_airflow_ref": "finance-child", "environment_name": "production",
+        "local_trigger_details": {"watch_path": "/landing/ledger", "file_pattern": "*.ctl"},
+    }
+    created = client.put(
+        "/projects/finance/jobs/daily-ledger/schedule?expected_version=0", json=schedule, headers=headers())
+    if created.status_code not in (200, 201):
+        created = client.post("/projects/finance/jobs/daily-ledger/schedule", json=schedule, headers=headers())
+    assert created.status_code in (200, 201), created.text
+    refused = client.post("/projects/finance/jobs/daily-ledger/runs", headers=headers())
+    assert refused.status_code == 409
+    assert "runs when a file arrives in /landing/ledger" in refused.json()["detail"]
+    assert requests.pending() == []

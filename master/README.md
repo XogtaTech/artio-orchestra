@@ -82,8 +82,9 @@ handler failures release the claim so Kafka retry can execute them again.
 Success/failure derive from outcome status, while late and SLA-breach events use
 actual run timestamps against schedule guards. `SET_SIGNAL` is the first concrete
 handler. `RERUN` dispatches one fresh work item through the standard Dispatcher
-with deterministic message and correlation IDs across outcome redelivery; rerun
-outcomes cannot recursively rerun. `FORCE_DOWNSTREAM` creates one deterministic
+with deterministic message and correlation IDs across outcome redelivery, through
+the dispatch outbox. A run is retried once: an outcome whose attempt number is not
+0, or whose dispatch is recorded as a rerun, does not rerun. `FORCE_DOWNSTREAM` creates one deterministic
 run request for an existing same-project target, allowing the scheduler to apply
 activation, concurrency, and resource guards before dispatch. Notify remains an
 explicit handler port rather than a hidden no-op. `NOTIFY` persists one

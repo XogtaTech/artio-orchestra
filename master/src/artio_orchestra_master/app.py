@@ -332,6 +332,8 @@ class OutcomeConsumerApplication:
             metrics = storage.retention_metrics()
             datasets = storage.datasets()
             evidence = storage.evidence()
+            dispatch_outbox = storage.dispatch_outbox()
+            self._owned_closeables.append(dispatch_outbox)
             workload_meter = _workload_meter(settings)
             self._owned_closeables.append(workload_meter)
             if trend_store is None:
@@ -344,13 +346,17 @@ class OutcomeConsumerApplication:
                 self._bus,
                 codec,
                 identity_broker=identity_broker or _identity_broker(),
+                # A retry goes out as every dispatch does: recorded once under
+                # its id, and sent by the scheduler.
+                outbox=dispatch_outbox,
                 workload_meter=workload_meter,
             )
             action_executor = PostRunActionExecutor(
                 schedules,
                 executions,
                 self._state_store,
-                rerun_dispatcher=RerunDispatcher(schedules, dispatcher),
+                rerun_dispatcher=RerunDispatcher(
+                    schedules, dispatcher, dispatch_outbox, codec, states=self._state_store),
                 downstream_enqueuer=ForceDownstreamEnqueuer(run_requests),
                 notification_enqueuer=NotificationEnqueuer(notifications),
             )

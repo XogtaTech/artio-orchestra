@@ -140,7 +140,7 @@ compatible**. `schemas/` is the source of truth.
 
 **③ standard fields:** child project details (`project_id`, `child_airflow_ref`,
 `environment`); job-needed details (`job_id`, `job_type`, `priority`,
-`dependencies`, `timeout`, `retries`); the launch-spec (§10); the trigger (§9).
+`dependencies`, `timeout`); the launch-spec (§10); the trigger (§9).
 
 **④ standard fields:** job details (`job_id`, `run_id`, `project_id`); job outcomes
 (`status`, `started_at`, `ended_at`, `duration`, `error`, `metrics`); downstream

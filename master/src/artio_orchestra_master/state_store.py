@@ -190,6 +190,11 @@ class PostgresSchedulerStateStore:
                 (message_id, project_id, job_id, normalized),
             )
 
+    def forget_dispatch(self, message_id: str) -> None:
+        """Give back the slot of a dispatch that was not made after all."""
+        with self._lock, self._connection:
+            self._connection.execute("DELETE FROM scheduler_inflight WHERE message_id = %s", (message_id,))
+
     def inflight(self, project_id: str, job_id: str) -> int:
         """How many of the job's dispatches have no final outcome yet:
         dispatched and not started, or running."""

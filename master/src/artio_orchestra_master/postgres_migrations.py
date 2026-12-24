@@ -624,6 +624,7 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
             UNIQUE (project_id, rerun_correlation_id)
         )
         """,
+        "CREATE INDEX IF NOT EXISTS idx_post_run_action_reruns_message ON post_run_action_reruns (project_id, rerun_message_id)",
     ),
     "notifications": (
         """
@@ -842,6 +843,7 @@ COMPONENT_VERSIONS["registry"] = 2
 # behind; every statement is idempotent, so a bump re-applies the list and
 # a database created before a table or column existed gains it.
 COMPONENT_VERSIONS["scheduler-state"] = 7   # scheduler_inflight; scheduler_job_outcomes.outputs_json; scheduler_event_consumptions; scheduler_runs.evidence_json; scheduler_runs.egress_proxy; idx_scheduler_run_attempts_updated_at
+COMPONENT_VERSIONS["post-run-actions"] = 2  # idx_post_run_action_reruns_message
 COMPONENT_VERSIONS["scheduler-leader"] = 2  # scheduler_replicas
 COMPONENT_VERSIONS["run-requests"] = 4      # run_requests.parameters; run_requests.claimed_at; idx_run_requests_settled
 COMPONENT_VERSIONS["dispatch-ledger"] = 3   # scheduler_skipped_slots; indexes on slot

@@ -142,7 +142,6 @@ def author(base_url: str, project_id: str, operator_id: str) -> None:
             },
             "dependencies": [],
             "priority": 0,
-            "retries": 0,
             "timeout_seconds": 120,
             "extra_attributes_base64": "",
             "enabled": True,

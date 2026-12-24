@@ -240,7 +240,7 @@ class PostgresEnvironmentRegistry:
                 """
                 UPDATE job_definitions
                 SET name = %s, job_type = %s, target_environment_ref = %s,
-                    launch_spec_json = %s, priority = %s, timeout_seconds = %s, retries = %s,
+                    launch_spec_json = %s, priority = %s, timeout_seconds = %s, retries = 0,
                     recovery_policy = %s, extra_attributes = %s, enabled = %s, version = version + 1
                 WHERE project_id = %s AND job_id = %s AND version = %s
                 """,
@@ -251,7 +251,6 @@ class PostgresEnvironmentRegistry:
                     self._launch_to_json(job.launch_spec),
                     job.priority,
                     job.timeout_seconds,
-                    job.retries,
                     job.recovery_policy.to_bytes(),
                     job.extra_attributes,
                     int(job.enabled),
@@ -305,7 +304,6 @@ class PostgresEnvironmentRegistry:
             dependencies=tuple(item["depends_on_job_id"] for item in dependencies),
             priority=row["priority"],
             timeout_seconds=row["timeout_seconds"],
-            retries=row["retries"],
             recovery_policy=RecoveryPolicy.from_bytes(bytes(row["recovery_policy"])),
             extra_attributes=bytes(row["extra_attributes"]),
             enabled=bool(row["enabled"]),
@@ -408,7 +406,7 @@ class PostgresEnvironmentRegistry:
                 self._launch_to_json(job.launch_spec),
                 job.priority,
                 job.timeout_seconds,
-                job.retries,
+                0,  # retries: a column of earlier versions
                 job.recovery_policy.to_bytes(),
                 job.extra_attributes,
                 int(job.enabled),

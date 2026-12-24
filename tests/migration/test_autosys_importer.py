@@ -55,7 +55,9 @@ def test_imports_command_schedule_dependencies_and_guards() -> None:
         "load_rates",
         "daily_close",
     )
-    assert (imported.job.retries, imported.job.timeout_seconds) == (3, 2700)
+    assert imported.job.timeout_seconds == 2700
+    assert imported.job.recovery_policy.restart is True
+    assert "n_retrys is 3" in imported.warnings[0] and "once" in imported.warnings[0]
     assert imported.schedule is not None
     assert imported.schedule.group_id == "daily_close"
     assert imported.schedule.dependency_logic is DependencyLogic.ALL

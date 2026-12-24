@@ -80,6 +80,8 @@ class LocalConditionEvaluator:
         if event not in {"arrival", "modify", "delete"}:
             raise ValueError("unsupported file-watch event: {}".format(event))
         signature = self._signature(watch_path, pattern, min_size)
+        if details.get("action_type") == "RERUN":
+            return self._retry_ready(plan, watch_path, event, signature)
         current = self._watches.get(plan.message_id)
         if current is None:
             current = _WatchState(at, signature, at, False)
@@ -110,8 +112,26 @@ class LocalConditionEvaluator:
             released = new
         else:
             released = signature
-        released_paths = tuple(str(watch_path / name) for name, _, _ in released)
-        if _is_marker_watch(details):
+        self._release(plan, watch_path, signature, tuple(str(watch_path / name) for name, _, _ in released))
+        return True
+
+    def _retry_ready(self, plan: ExecutionPlan, watch_path: Path, event: str, signature) -> bool:
+        """A retry does not wait for a file: it runs on the one that released
+        the attempt that failed, which that attempt left where it was."""
+        released = self._released.get(plan.trigger_context.details.get("origin_correlation_id", ""))
+        if released is None:
+            # Another Agent process had it. The files here are the ones, unless
+            # a run of this process has taken them since.
+            seen = self._baseline.get((getattr(plan, "project_id", ""), getattr(plan, "job_id", "")), ())
+            released = tuple(str(watch_path / entry[0]) for entry in signature if entry not in seen)
+        if event != "delete" and (not released or not all(Path(path).is_file() for path in released)):
+            raise ValueError("the file that released the failed attempt is no longer in {}".format(watch_path))
+        self._release(plan, watch_path, signature, released)
+        return True
+
+    def _release(self, plan: ExecutionPlan, watch_path: Path, signature, released_paths: Tuple[str, ...]) -> None:
+        details = plan.trigger_context.details
+        if _is_marker_watch(details) and released_paths:
             # Read now, before the run is released: a marker that cannot be
             # trusted stops the release rather than the run starting without
             # (or with the wrong) parameters.
@@ -123,9 +143,8 @@ class LocalConditionEvaluator:
                     "control file {} refused: {}".format(released_paths[0], error)
                 ) from None
             self._marker_parameters[plan.message_id] = parameters
-        self._baseline[key] = signature
+        self._baseline[(getattr(plan, "project_id", ""), getattr(plan, "job_id", ""))] = signature
         self._released[plan.message_id] = released_paths
-        return True
 
     def released_files(self, plan: ExecutionPlan) -> Tuple[str, ...]:
         """The files that released this dispatch, for the job's environment."""

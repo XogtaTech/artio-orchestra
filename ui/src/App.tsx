@@ -705,7 +705,6 @@ function JobForm({ environments, onCreate }: { environments: Environment[]; onCr
         dependencies: [],
         priority: Number(values.get("priority")),
         timeout_seconds: timeout ? Number(timeout) : undefined,
-        retries: Number(values.get("retries")),
         extra_attributes_base64: extraAttributes,
         enabled: true,
       });
@@ -726,7 +725,6 @@ function JobForm({ environments, onCreate }: { environments: Environment[]; onCr
       <label>Target environment<select name="target_environment_ref" required key={runtime}><option value="">{compatibleEnvironments.length ? "Select environment" : `No ${definition.environmentKind === "K8S_CLUSTER" ? "Kubernetes" : "cloud project"} environments`}</option>{compatibleEnvironments.map((value) => <option value={value.environment_id} key={value.environment_id}>{value.name}</option>)}</select></label>
       {definition.mode === "LOCAL_POD" ? <><label>Container image<input name="image" required placeholder="registry.example/jobs:latest" /></label><label className="span-two">Command<input name="command" required placeholder="python -m jobs.daily_ledger" /></label></> : definition.fields.map((field) => <label className={field.multiline ? "span-two" : undefined} key={field.name}>{field.label}{field.multiline ? <textarea name={field.name} required={field.required} rows={4} placeholder={field.placeholder} /> : <input name={field.name} required={field.required} placeholder={field.placeholder} />}</label>)}
       <label>Priority<input name="priority" type="number" defaultValue="0" /></label>
-      <label>Retries<input name="retries" type="number" min="0" defaultValue="0" /></label>
       <label>Timeout seconds<input name="timeout_seconds" type="number" min="1" placeholder="900" /></label>
     </div>
     <details className="disclosure">

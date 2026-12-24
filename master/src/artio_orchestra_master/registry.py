@@ -49,7 +49,6 @@ class JobDefinition:
     dependencies: Tuple[str, ...] = ()
     priority: int = 0
     timeout_seconds: Optional[int] = None
-    retries: int = 0
     recovery_policy: RecoveryPolicy = field(default_factory=RecoveryPolicy)
     extra_attributes: bytes = b""
     enabled: bool = True
@@ -63,8 +62,6 @@ class JobDefinition:
             raise ValueError("job cannot depend on itself")
         if len(set(self.dependencies)) != len(self.dependencies):
             raise ValueError("job dependencies must be unique")
-        if self.retries < 0:
-            raise ValueError("retries cannot be negative")
         if self.timeout_seconds is not None and self.timeout_seconds < 1:
             raise ValueError("timeout_seconds must be positive")
         if not isinstance(self.extra_attributes, bytes):

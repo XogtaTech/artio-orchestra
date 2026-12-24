@@ -14,7 +14,7 @@ describe("Artio Orchestra dashboard", () => {
       [],
       [],
       [{ environment_id: "finance-prod", name: "Finance", kind: "K8S_CLUSTER", project_id: "finance", region: "us-east-1", runtime_identity_ref: "irsa:finance", serving_agents: ["agent-a"], endpoints: { airflow_ui: "https://airflow.finance.example" }, version: 1 }],
-      [{ job_id: "daily-ledger", name: "Daily ledger", project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "PYTHON", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 50, retries: 1, extra_attributes_base64: "", enabled: true, version: 1 }],
+      [{ job_id: "daily-ledger", name: "Daily ledger", project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "PYTHON", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 50, extra_attributes_base64: "", enabled: true, version: 1 }],
       [{ project_id: "finance", job_id: "daily-ledger", version: 1, tenant_id: "xogta", child_airflow_ref: "finance-child", environment_name: "production", time_trigger: { time_zone: "UTC", cron: "0 9 * * 1-5", run_times: [] }, dependencies: [], dependency_logic: "ALL", local_trigger_details: {}, actions: [], misfire_policy: "SKIP" }],
       [{ request_id: "request-1", project_id: "finance", job_id: "daily-ledger", requested_by: "operator@example.com", requested_at: "2026-07-31T12:59:00Z", status: "PENDING" }],
       [{ project_id: "finance", job_id: "daily-ledger", run_id: "run-1", correlation_id: "dispatch-1", status: "SUCCESS", started_at: "2026-07-31T13:00:00Z", ended_at: "2026-07-31T13:00:01Z", duration_ms: 1000, exit_code: 0, metrics: {}, outputs: {}, artifact_refs: [], produced_datasets: [], downstream_signals: [], updated_at: "2026-07-31T13:00:01Z" }],
@@ -109,8 +109,8 @@ describe("Artio Orchestra dashboard", () => {
       { environment_id: "finance-gcp", name: "Finance analytics", kind: "CLOUD_PROJECT", project_id: "finance", region: "us-central1", runtime_identity_ref: "gke-wi:finance", serving_agents: ["agent-b"], endpoints: {}, version: 1 },
     ];
     const jobs = [
-      { job_id: "daily-ledger", name: "Daily ledger", project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "PYTHON", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 50, retries: 1, extra_attributes_base64: "", enabled: true, version: 1 },
-      { job_id: "ledger-rollup", name: "Ledger rollup", project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "DATAFLOW", target_environment_ref: "finance-gcp", execution_mode: "REMOTE" }, dependencies: [], priority: 10, retries: 0, extra_attributes_base64: "", enabled: true, version: 1 },
+      { job_id: "daily-ledger", name: "Daily ledger", project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "PYTHON", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 50, extra_attributes_base64: "", enabled: true, version: 1 },
+      { job_id: "ledger-rollup", name: "Ledger rollup", project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "DATAFLOW", target_environment_ref: "finance-gcp", execution_mode: "REMOTE" }, dependencies: [], priority: 10, extra_attributes_base64: "", enabled: true, version: 1 },
     ];
     const run = (runId: string, jobId: string, status: string) => ({ project_id: "finance", job_id: jobId, run_id: runId, correlation_id: `dispatch-${runId}`, status, started_at: "2026-07-31T13:00:00Z", ended_at: "2026-07-31T13:00:02Z", duration_ms: 2000, exit_code: status === "FAILED" ? 1 : 0, metrics: {}, outputs: {}, artifact_refs: [], produced_datasets: [], downstream_signals: [], updated_at: "2026-07-31T13:00:02Z" });
     const runs = [run("run-1", "daily-ledger", "SUCCESS"), run("run-2", "daily-ledger", "FAILED"), run("run-3", "ledger-rollup", "RUNNING"), run("run-4", "retired-job", "SUCCESS"), run("run-5", "daily-ledger", "RUNNING")];
@@ -156,7 +156,7 @@ describe("Artio Orchestra dashboard", () => {
       { environment_id: "finance-prod", name: "Finance production", kind: "K8S_CLUSTER", project_id: "finance", region: "us-east-1", runtime_identity_ref: "irsa:finance", serving_agents: ["agent-a"], endpoints: {}, version: 1 },
     ];
     const jobs = [
-      { job_id: "daily-ledger", name: "Daily ledger", project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "SHELL", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 50, retries: 3, extra_attributes_base64: "", enabled: true, version: 1 },
+      { job_id: "daily-ledger", name: "Daily ledger", project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "SHELL", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 50, extra_attributes_base64: "", enabled: true, version: 1 },
     ];
     const base = { project_id: "finance", job_id: "daily-ledger", started_at: "2026-12-20T09:00:00Z", ended_at: "2026-12-20T09:30:00Z", duration_ms: 1800000, exit_code: 3, metrics: {}, outputs: {}, artifact_refs: [], produced_datasets: [], downstream_signals: [], updated_at: "2026-12-20T09:30:00Z" };
     const runs = [
@@ -325,7 +325,7 @@ describe("Artio Orchestra dashboard", () => {
     const environments = [
       { environment_id: "finance-prod", name: "Finance", kind: "K8S_CLUSTER", project_id: "finance", region: "us-east-1", runtime_identity_ref: "irsa:finance", serving_agents: ["agent-a"], endpoints: {}, version: 1 },
     ];
-    const job = (jobId: string, name: string) => ({ job_id: jobId, name, project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "PYTHON", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 0, retries: 0, extra_attributes_base64: "", enabled: true, version: 1 });
+    const job = (jobId: string, name: string) => ({ job_id: jobId, name, project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "PYTHON", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 0, extra_attributes_base64: "", enabled: true, version: 1 });
     const jobs = [job("daily-ledger", "Daily ledger"), job("fx-rates", "FX rates"), job("rollup", "Rollup")];
     let created: Record<string, unknown> | undefined;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -375,7 +375,7 @@ describe("Artio Orchestra dashboard", () => {
     const environments = [
       { environment_id: "finance-prod", name: "Finance", kind: "K8S_CLUSTER", project_id: "finance", region: "us-east-1", runtime_identity_ref: "irsa:finance", serving_agents: ["agent-a"], endpoints: {}, version: 1 },
     ];
-    const jobs = [{ job_id: "rollup", name: "Rollup", project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "PYTHON", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 0, retries: 0, extra_attributes_base64: "", enabled: true, version: 1 }];
+    const jobs = [{ job_id: "rollup", name: "Rollup", project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "PYTHON", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 0, extra_attributes_base64: "", enabled: true, version: 1 }];
     let created: Record<string, unknown> | undefined;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       if (init?.method === "POST") {
@@ -419,7 +419,7 @@ describe("Artio Orchestra dashboard", () => {
     const environments = [
       { environment_id: "finance-prod", name: "Finance", kind: "K8S_CLUSTER", project_id: "finance", region: "us-east-1", runtime_identity_ref: "irsa:finance", serving_agents: ["agent-a"], endpoints: {}, version: 1 },
     ];
-    const job = (jobId: string, name: string) => ({ job_id: jobId, name, project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "PYTHON", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 0, retries: 0, extra_attributes_base64: "", enabled: true, version: 1 });
+    const job = (jobId: string, name: string) => ({ job_id: jobId, name, project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "PYTHON", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 0, extra_attributes_base64: "", enabled: true, version: 1 });
     const jobs = [job("daily-ledger", "Daily ledger"), job("fx-rates", "FX rates")];
     let created: Record<string, unknown> | undefined;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -456,7 +456,7 @@ describe("Artio Orchestra dashboard", () => {
   });
 
   it("renders two levels of lineage around the selected job", async () => {
-    const job = (jobId: string, name: string) => ({ job_id: jobId, name, project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "PYTHON", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 0, retries: 0, extra_attributes_base64: "", enabled: true, version: 1 });
+    const job = (jobId: string, name: string) => ({ job_id: jobId, name, project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "PYTHON", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 0, extra_attributes_base64: "", enabled: true, version: 1 });
     const jobs = [job("extract", "Extract"), job("stage", "Stage"), job("rollup", "Rollup"), job("publish", "Publish"), job("archive", "Archive")];
     const dep = (jobId: string, upstream: string) => ({ project_id: "finance", job_id: jobId, version: 1, tenant_id: "xogta", child_airflow_ref: "finance-child", environment_name: "production", misfire_policy: "SKIP", dependencies: [{ condition: "SUCCESS", job_id: upstream, cross_project: false, exit_codes: [] }] });
     const schedules = [dep("stage", "extract"), dep("rollup", "stage"), dep("publish", "rollup"), dep("archive", "publish")];
@@ -519,8 +519,8 @@ describe("Artio Orchestra dashboard", () => {
 describe("runs filtering", () => {
   it("narrows run history by job and search text", async () => {
     const jobs = [
-      { job_id: "daily-ledger", name: "Daily ledger", project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "PYTHON", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 50, retries: 1, extra_attributes_base64: "", enabled: true, version: 1 },
-      { job_id: "ledger-rollup", name: "Ledger rollup", project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "DATAFLOW", target_environment_ref: "finance-prod", execution_mode: "REMOTE" }, dependencies: [], priority: 10, retries: 0, extra_attributes_base64: "", enabled: true, version: 1 },
+      { job_id: "daily-ledger", name: "Daily ledger", project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "PYTHON", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" }, dependencies: [], priority: 50, extra_attributes_base64: "", enabled: true, version: 1 },
+      { job_id: "ledger-rollup", name: "Ledger rollup", project_id: "finance", job_type: "batch", launch_spec: { runtime_type: "DATAFLOW", target_environment_ref: "finance-prod", execution_mode: "REMOTE" }, dependencies: [], priority: 10, extra_attributes_base64: "", enabled: true, version: 1 },
     ];
     const run = (runId: string, jobId: string) => ({ project_id: "finance", job_id: jobId, run_id: runId, correlation_id: `dispatch-${runId}`, status: "SUCCESS", started_at: "2026-07-31T13:00:00Z", ended_at: "2026-07-31T13:00:02Z", duration_ms: 2000, exit_code: 0, metrics: {}, outputs: {}, artifact_refs: [], produced_datasets: [], downstream_signals: [], updated_at: "2026-07-31T13:00:02Z" });
     const runs = [run("run-ledger-1", "daily-ledger"), run("run-rollup-1", "ledger-rollup"), run("run-ledger-2", "daily-ledger")];

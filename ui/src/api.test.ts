@@ -133,7 +133,6 @@ describe("Artio Orchestra API client", () => {
       dependencies: [],
       priority: 50,
       timeout_seconds: 900,
-      retries: 2,
       extra_attributes_base64: "",
       enabled: true,
     };
@@ -231,7 +230,7 @@ describe("Artio Orchestra API client", () => {
     const job = {
       job_id: "daily-ledger", name: "Daily ledger", project_id: "finance", job_type: "batch",
       launch_spec: { runtime_type: "PYTHON", target_environment_ref: "finance-prod", execution_mode: "LOCAL_POD" as const, image: "ledger:1", command: ["python", "main.py"] },
-      dependencies: [], priority: 3, retries: 1, extra_attributes_base64: "", enabled: true, version: 4,
+      dependencies: [], priority: 3, extra_attributes_base64: "", enabled: true, version: 4,
     };
 
     await setJobEnabled("finance", "operator@example.com", job, false);

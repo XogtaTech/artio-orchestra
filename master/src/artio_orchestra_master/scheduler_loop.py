@@ -1,3 +1,4 @@
+import logging
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from threading import RLock
@@ -14,6 +15,8 @@ from artio_orchestra_master.dispatch_outbox import DuplicateDispatchError
 from artio_orchestra_master.postgres import PostgresConnection
 from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 from artio_orchestra_master.scheduler_partitions import FALLBACK_UNIT
+
+LOGGER = logging.getLogger(__name__)
 
 
 class ScheduleSource(Protocol):
@@ -400,6 +403,14 @@ class ManualRunProcessor:
             try:
                 scheduled = self._schedules.get(request.project_id, request.job_id)
                 if not scheduled.job.enabled:
+                    self._requests.reject(request.request_id)
+                    continue
+                if scheduled.local_trigger_details.get("watch_path"):
+                    # The API refuses these; a FORCE_DOWNSTREAM action or a
+                    # compensating job can still name one.
+                    LOGGER.warning(
+                        "run request %s for job %s/%s is rejected: the job runs when a file arrives",
+                        request.request_id, request.project_id, request.job_id)
                     self._requests.reject(request.request_id)
                     continue
                 if scheduled.dependencies and self._states is None:
