@@ -2,8 +2,8 @@ apiVersion: v2
 name: artio-orchestra-agent
 description: Artio Orchestra child agent and its Apache Airflow execution plane
 type: application
-version: 1.6.5
-appVersion: "1.6.5"
+version: 1.6.6
+appVersion: "1.6.6"
 dependencies:
   - name: airflow
     version: 1.22.0

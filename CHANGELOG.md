@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (v1.6.6)
+## v1.6.6
 
 ### Security: an accepted bundle's signature is kept, exported and verifiable offline
 
