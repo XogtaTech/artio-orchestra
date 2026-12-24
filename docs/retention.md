@@ -42,7 +42,7 @@ Age alone does not make these rows safe to delete:
 |---|---|---|---|
 | `scheduler_run_attempts` | Its run is purged, in the same transaction | Attempts are read only as part of their run. A run with a retry under way has no end time and stays, with all its attempts. The evidence archive, signed bundles and `reconstruct` read the governance tables, not these. | Scheduler, outcome consumer |
 | `scheduler_run_attempts` without a run | Left by versions before v1.6.7, which purged only the run | An attempt is written in its run's transaction, so it is never waiting for one | Scheduler, outcome consumer |
-| `artio_orchestra_bus_messages` | Every consumer group known for its topic has committed it | A pending, claimed or redeliverable message is above its group's committed offset, which never passes a message the group has not acknowledged. Duplicates are recognised by message id in other tables, not from the bus. | Outcome consumer, on the PostgreSQL transport. An Agent's role may not delete messages. |
+| `artio_orchestra_bus_messages` | Every consumer group known for its topic has committed it | A pending, claimed or redeliverable message is above its group's committed offset. Duplicates are recognised by message id in other tables, not from the bus. | Outcome consumer, on the PostgreSQL transport. An Agent's role may not delete messages. |
 | `agent_managed_results` | No execution still under way has its handle | A result is read by the handle in the journal until the execution completes, and never after | Agent |
 | `agent_consumer_retries` | Its record is acknowledged (`COMPLETED`), which includes a poison message once it is in the dead letters | An acknowledged record is not redelivered. `RETRYING` and `EXHAUSTED` rows stay whatever their age: without its row a poison message would start its attempts again. | Agent |
 
@@ -54,7 +54,7 @@ On the PostgreSQL transport this means:
 
 ### Finding a message an earlier version passed over
 
-On the PostgreSQL transport, versions before v1.6.7 could commit a consumer group past a message it had never received, when two processes published to one topic at the same moment or two replicas or groups polled it at the same moment. The message was then never delivered. It is still in the bus database, because no version before v1.6.7 purged it, and v1.6.7 purges no message until one retention period (30 days by default) after a Master of that version first started. Look within that time.
+On the PostgreSQL transport, versions before v1.6.7 could commit a consumer group past a message it had never received, when two processes published to one topic at the same moment or two replicas or groups polled it at the same moment. The message was then never delivered. A committed offset no longer passes a message its group has not acknowledged. The lost message is still in the bus database, because no version before v1.6.7 purged it, and v1.6.7 purges no message until one retention period (30 days by default) after a Master of that version first started. Look within that time.
 
 These queries only read. In the bus database, the dispatches an Agent's group committed past that have no outcome and no dead letter:
 
