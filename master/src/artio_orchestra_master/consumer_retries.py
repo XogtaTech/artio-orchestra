@@ -88,6 +88,29 @@ class PostgresConsumerRetryStore:
                 ),
             )
 
+    def purge_completed(self, before: datetime, limit: int = 1000) -> int:
+        """Remove the history of records acknowledged long ago. RETRYING and
+        EXHAUSTED rows stay whatever their age: their record is not
+        acknowledged, and a redelivery must not start its attempts again."""
+        if before.tzinfo is None:
+            raise ValueError("retention cutoff must be timezone-aware")
+        if limit < 1:
+            raise ValueError("retention purge limit must be positive")
+        with self._lock, self._connection:
+            return self._connection.execute(
+                """
+                DELETE FROM consumer_retries
+                WHERE ctid = ANY (ARRAY(
+                    SELECT ctid FROM consumer_retries
+                    WHERE status = 'COMPLETED' AND updated_at < %s
+                    ORDER BY updated_at ASC
+                    LIMIT %s
+                    FOR UPDATE SKIP LOCKED
+                ))
+                """,
+                (before.astimezone(timezone.utc).isoformat(), limit),
+            ).rowcount
+
     def close(self) -> None:
         self._connection.close()
 

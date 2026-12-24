@@ -232,6 +232,29 @@ class PostgresRunRequestStore:
                 raise KeyError("unknown run request")
             raise ValueError("run request cannot be cancelled from {}".format(row[0]))
 
+    def purge_settled(self, before: datetime, limit: int = 1000) -> int:
+        """Remove requests dispatched, rejected or cancelled long ago. One
+        still to dispatch stays whatever its age."""
+        if before.tzinfo is None:
+            raise ValueError("retention cutoff must be timezone-aware")
+        if limit < 1:
+            raise ValueError("retention purge limit must be positive")
+        with self._lock, self._connection:
+            return self._connection.execute(
+                """
+                DELETE FROM run_requests
+                WHERE ctid = ANY (ARRAY(
+                    SELECT ctid FROM run_requests
+                    WHERE status IN ('DISPATCHED', 'REJECTED', 'CANCELLED')
+                      AND COALESCE(dispatched_at, requested_at) < %s
+                    ORDER BY COALESCE(dispatched_at, requested_at) ASC
+                    LIMIT %s
+                    FOR UPDATE SKIP LOCKED
+                ))
+                """,
+                (before.astimezone(timezone.utc).isoformat(), limit),
+            ).rowcount
+
     def close(self) -> None:
         self._connection.close()
 

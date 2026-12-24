@@ -362,6 +362,7 @@ class OutcomeConsumerApplication:
                 # Kafka expires its own messages; an Agent's role may not
                 # delete them from the bus database.
                 message_bus=self._bus if settings.transport == "postgres" else None,
+                consumer_retries=retry_store,
             )
             self._owned_closeables.extend((heartbeats, notifications, run_requests, executions, schedules, registry, audits, metrics, datasets, evidence))
             heartbeat_consumer = heartbeat_consumer or HeartbeatConsumer(
@@ -484,6 +485,8 @@ class SchedulerApplication:
                 state_store=states,
                 dispatch_outbox=outbox,
                 metrics_store=metrics,
+                dispatch_ledger=ledger,
+                run_requests=run_requests,
             )
             # Every replica takes a fair share of the scheduling units; one
             # replica alone holds them all and schedules exactly as a single

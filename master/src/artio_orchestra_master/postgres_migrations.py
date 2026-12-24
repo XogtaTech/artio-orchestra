@@ -394,6 +394,8 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
             PRIMARY KEY (project_id, job_id)
         )
         """,
+        "CREATE INDEX IF NOT EXISTS idx_scheduler_dispatches_slot ON scheduler_dispatches (slot)",
+        "CREATE INDEX IF NOT EXISTS idx_scheduler_skipped_slots_slot ON scheduler_skipped_slots (slot)",
     ),
     "scheduler-state": (
         """
@@ -570,6 +572,7 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
         """
         ALTER TABLE run_requests ADD COLUMN IF NOT EXISTS claimed_at TEXT
         """,
+        "CREATE INDEX IF NOT EXISTS idx_run_requests_settled ON run_requests (COALESCE(dispatched_at, requested_at)) WHERE status IN ('DISPATCHED', 'REJECTED', 'CANCELLED')",
     ),
     "audit": (
         """
@@ -722,6 +725,7 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
             PRIMARY KEY (consumer_group, topic, partition_id, offset_id)
         )
         """,
+        "CREATE INDEX IF NOT EXISTS idx_consumer_retries_completed_at ON consumer_retries (updated_at) WHERE status = 'COMPLETED'",
     ),
     "run-trends": (
         """
@@ -839,8 +843,9 @@ COMPONENT_VERSIONS["registry"] = 2
 # a database created before a table or column existed gains it.
 COMPONENT_VERSIONS["scheduler-state"] = 7   # scheduler_inflight; scheduler_job_outcomes.outputs_json; scheduler_event_consumptions; scheduler_runs.evidence_json; scheduler_runs.egress_proxy; idx_scheduler_run_attempts_updated_at
 COMPONENT_VERSIONS["scheduler-leader"] = 2  # scheduler_replicas
-COMPONENT_VERSIONS["run-requests"] = 3      # run_requests.parameters; run_requests.claimed_at
-COMPONENT_VERSIONS["dispatch-ledger"] = 2   # scheduler_skipped_slots
+COMPONENT_VERSIONS["run-requests"] = 4      # run_requests.parameters; run_requests.claimed_at; idx_run_requests_settled
+COMPONENT_VERSIONS["dispatch-ledger"] = 3   # scheduler_skipped_slots; indexes on slot
+COMPONENT_VERSIONS["consumer-retries"] = 2  # idx_consumer_retries_completed_at
 COMPONENT_VERSIONS["governance-evidence"] = 3  # archive_xid, archive_seq and their indexes; governance_signed_bundles
 COMPONENT_VERSIONS["audit"] = 2                # operator_audit_records hash chain, operator_audit_chains, operator_audit_checkpoints
 COMPONENT_VERSIONS["evidence-archive"] = 2     # evidence_archive_segments replaces evidence_archives
@@ -869,34 +874,7 @@ def migrate_postgres(
             """
         )
         for component in COMPONENT_ORDER:
-            supported_version = COMPONENT_VERSIONS[component]
-            row = connection.execute(
-                "SELECT version FROM artio_orchestra_schema_versions WHERE component = %s",
-                (component,),
-            ).fetchone()
-            if row is not None and int(row[0]) > supported_version:
-                raise PostgresMigrationError(
-                    "{} schema version {} is newer than supported version {}".format(
-                        component, row[0], supported_version
-                    )
-                )
-            if row is not None and int(row[0]) == supported_version:
-                continue
-            statements = (
-                REGISTRY_SCHEMA if component == "registry" else COMPONENT_SCHEMAS[component]
-            )
-            for statement in statements:
-                connection.execute(statement)
-            connection.execute(
-                """
-                INSERT INTO artio_orchestra_schema_versions (component, version)
-                VALUES (%s, %s)
-                ON CONFLICT(component) DO UPDATE SET
-                    version = EXCLUDED.version,
-                    updated_at = CURRENT_TIMESTAMP
-                """,
-                (component, supported_version),
-            )
+            _migrate(connection, component)
     return COMPONENT_ORDER
 
 
@@ -919,28 +897,43 @@ def migrate_postgres_component(
             )
             """
         )
-        row = connection.execute(
-            "SELECT version FROM artio_orchestra_schema_versions WHERE component = %s",
-            (component,),
-        ).fetchone()
-        supported_version = COMPONENT_VERSIONS[component]
-        if row is not None and int(row[0]) > supported_version:
-            raise PostgresMigrationError(
-                "{} schema version {} is newer than supported version {}".format(
-                    component, row[0], supported_version
-                )
+        _migrate(connection, component)
+
+
+def _migrate(connection: Any, component: str) -> None:
+    if _is_current(connection, component):
+        return
+    # The processes of a release start together, and IF NOT EXISTS does not
+    # cover two of them creating one index at once: the second fails. So one
+    # upgrades, and the others look again when it has finished.
+    connection.execute("LOCK TABLE artio_orchestra_schema_versions IN SHARE ROW EXCLUSIVE MODE")
+    if _is_current(connection, component):
+        return
+    statements = REGISTRY_SCHEMA if component == "registry" else COMPONENT_SCHEMAS[component]
+    for statement in statements:
+        connection.execute(statement)
+    connection.execute(
+        """
+        INSERT INTO artio_orchestra_schema_versions (component, version)
+        VALUES (%s, %s)
+        ON CONFLICT(component) DO UPDATE SET
+            version = EXCLUDED.version,
+            updated_at = CURRENT_TIMESTAMP
+        """,
+        (component, COMPONENT_VERSIONS[component]),
+    )
+
+
+def _is_current(connection: Any, component: str) -> bool:
+    supported_version = COMPONENT_VERSIONS[component]
+    row = connection.execute(
+        "SELECT version FROM artio_orchestra_schema_versions WHERE component = %s",
+        (component,),
+    ).fetchone()
+    if row is not None and int(row[0]) > supported_version:
+        raise PostgresMigrationError(
+            "{} schema version {} is newer than supported version {}".format(
+                component, row[0], supported_version
             )
-        if row is not None and int(row[0]) == supported_version:
-            return
-        for statement in COMPONENT_SCHEMAS[component]:
-            connection.execute(statement)
-        connection.execute(
-            """
-            INSERT INTO artio_orchestra_schema_versions (component, version)
-            VALUES (%s, %s)
-            ON CONFLICT(component) DO UPDATE SET
-                version = EXCLUDED.version,
-                updated_at = CURRENT_TIMESTAMP
-            """,
-            (component, supported_version),
         )
+    return row is not None and int(row[0]) == supported_version
