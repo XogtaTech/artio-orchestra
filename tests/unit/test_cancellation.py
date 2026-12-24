@@ -192,5 +192,5 @@ def test_cancellation_consumer_quarantines_after_retry_exhaustion(postgres_dsn) 
     assert dead_letter.error_type == "ConsumerRetriesExhausted"
     assert retry_store.get(
         source, "artio-orchestra-agent-finance-agent-a-control"
-    ).status == "EXHAUSTED"
+    ).status == "COMPLETED"  # in the dead letters, so done with
     assert bus.poll(source.topic, "artio-orchestra-agent-finance-agent-a-control") is None

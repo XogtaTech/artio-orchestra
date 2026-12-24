@@ -20,6 +20,7 @@ from psycopg.conninfo import make_conninfo
 from artio_orchestra_core import RuntimeType
 from artio_orchestra_kafka.postgres_bus import PostgresBus
 from artio_orchestra_kafka.postgres_retry import PostgresConsumerRetryStore
+from artio_orchestra_kafka.retry import ConsumerRetrySettings
 
 DSN = os.environ.get("ARTIO_ORCHESTRA_TEST_POSTGRES_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="ARTIO_ORCHESTRA_TEST_POSTGRES_DSN is not configured")
@@ -115,6 +116,11 @@ def test_agent_role_takes_work_and_reports_but_cannot_administer(bus_database) -
         agent.acknowledge(record, "agent-a")
         assert agent.lag(work, "agent-a") == 0
         assert journal.purge_completed(datetime(2100, 1, 1, tzinfo=timezone.utc)) == 1
+        results.put("h-2", DriverResult(exit_code=0, outputs={}, error=None))
+        assert results.purge_completed(datetime(2100, 1, 1, tzinfo=timezone.utc)) == 1
+        retries.record_failure(record, "agent-a", RuntimeError("no"), NOW, ConsumerRetrySettings())
+        retries.complete(record, "agent-a", NOW)
+        assert retries.purge_completed(datetime(2100, 1, 1, tzinfo=timezone.utc)) == 1
         # The token replay cache: record a delivery, purge an expired one.
         tokens.claim("jti-old", "m-0", NOW, now=NOW - timedelta(hours=1))
         tokens.claim("jti-1", "m-1", NOW + timedelta(hours=1), now=NOW)
@@ -123,6 +129,10 @@ def test_agent_role_takes_work_and_reports_but_cannot_administer(bus_database) -
         outcome = master.poll(outcomes, "master")
         assert outcome is not None and outcome.value == b"succeeded"
         master.acknowledge(outcome, "master")
+        # Consumed messages are the Master's to purge, not the Agent's.
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            agent.purge_consumed_before(datetime(2100, 1, 1, tzinfo=timezone.utc))
+        assert master.purge_consumed_before(datetime(2100, 1, 1, tzinfo=timezone.utc)) == 2
 
         refused = [
             "CREATE TABLE intruder (a int)",

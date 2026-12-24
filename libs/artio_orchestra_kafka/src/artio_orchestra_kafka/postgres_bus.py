@@ -363,32 +363,70 @@ class PostgresBus:
                 raise
         return int(count)
 
-    def purge_consumed_before(self, before) -> int:
-        """Delete consumed messages older than the cutoff.
+    def purge_consumed_before(self, before, limit: int = 1000) -> int:
+        """Delete at most ``limit`` messages older than the cutoff that every
+        consumer group known for their topic has committed.
 
-        A message is only removed when every group known for its topic has
-        committed beyond it, so an idle consumer group pins its history.
+        A record that is pending, claimed or awaiting redelivery is above its
+        group's committed offset, so it stays however old it is; an idle group
+        pins its topic. A topic no group reads, such as the dead letters,
+        keeps everything. A topic's messages go in offset order, so one stays
+        while an earlier one is still inside the retention period.
         """
+        if limit < 1:
+            raise ValueError("retention purge limit must be positive")
+        deleted = 0
         with self._lock:
             connection = self._connection_or_reconnect()
             try:
                 with connection.cursor() as cursor:
+                    # One index probe per topic for its oldest consumed message.
+                    # The topic is given as a range, and sorted by, so that
+                    # PostgreSQL reads the (topic, offset_id) index: for an
+                    # equality it may walk the primary key instead, through
+                    # every other topic's messages.
                     cursor.execute(
                         """
-                        DELETE FROM artio_orchestra_bus_messages m
-                        USING artio_orchestra_bus_offsets o
-                        WHERE o.topic = m.topic
-                          AND o.committed_offset >= m.offset_id
-                          AND m.published_at < %s
-                          AND NOT EXISTS (
-                              SELECT 1 FROM artio_orchestra_bus_offsets other
-                              WHERE other.topic = m.topic
-                                AND other.committed_offset < m.offset_id
-                          )
+                        SELECT consumed.topic
+                        FROM (
+                            SELECT topic, min(committed_offset) AS upto
+                            FROM artio_orchestra_bus_offsets GROUP BY topic
+                        ) AS consumed
+                        CROSS JOIN LATERAL (
+                            SELECT m.published_at FROM artio_orchestra_bus_messages m
+                            WHERE m.topic >= consumed.topic AND m.topic <= consumed.topic
+                              AND m.offset_id <= consumed.upto
+                            ORDER BY m.topic, m.offset_id LIMIT 1
+                        ) AS oldest
+                        WHERE oldest.published_at < %s
+                        ORDER BY oldest.published_at
                         """,
                         (before,),
                     )
-                    deleted = cursor.rowcount
+                    for (topic,) in cursor.fetchall():
+                        if deleted >= limit:
+                            break
+                        cursor.execute(
+                            """
+                            DELETE FROM artio_orchestra_bus_messages
+                            WHERE offset_id = ANY (ARRAY(
+                                SELECT head.offset_id FROM (
+                                    SELECT m.offset_id, m.published_at
+                                    FROM artio_orchestra_bus_messages m
+                                    WHERE m.topic >= %s AND m.topic <= %s AND m.offset_id <= (
+                                        SELECT min(committed_offset)
+                                        FROM artio_orchestra_bus_offsets WHERE topic = %s
+                                    )
+                                    ORDER BY m.topic, m.offset_id
+                                    LIMIT %s
+                                    FOR UPDATE SKIP LOCKED
+                                ) AS head
+                                WHERE head.published_at < %s
+                            ))
+                            """,
+                            (topic, topic, topic, limit - deleted, before),
+                        )
+                        deleted += cursor.rowcount
             except Exception:
                 if not connection.closed:
                     connection.rollback()

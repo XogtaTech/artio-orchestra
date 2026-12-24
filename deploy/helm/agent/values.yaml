@@ -8,6 +8,17 @@ agent:
     maxAttempts: 5
     baseBackoffSeconds: 2
     maxBackoffSeconds: 300
+  # How long this Agent keeps its journal in PostgreSQL: completed executions,
+  # the retry history of acknowledged records and managed-runtime results
+  # (docs/retention.md).
+  retention:
+    # Whole days.
+    days: 30
+    # A purge removes this many rows from a table in one transaction, for up
+    # to a second a run. Runs are this many seconds apart, or ten while rows
+    # are overdue.
+    batchSize: 1000
+    purgeIntervalSeconds: 3600
   airflowVersion: "3.2.2"
   genericDagVersion: "1.0.0"
   health:

@@ -99,6 +99,24 @@
           "type": "number",
           "exclusiveMinimum": 0
         },
+        "retention": {
+          "type": "object",
+          "properties": {
+            "days": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "batchSize": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "purgeIntervalSeconds": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
+        },
         "consumerRetry": {
           "type": "object",
           "required": [

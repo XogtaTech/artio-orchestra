@@ -28,6 +28,29 @@ execution journal.
   `master.retention.purgeIntervalSeconds` (default 3600).
   `helm upgrade --reuse-values` from an earlier chart uses these defaults.
 
+### Fixed: four tables that were never purged
+
+docs/retention.md ("When a row may go") gives the rule for each and why it is
+safe.
+
+- `scheduler_run_attempts`: a run's attempts now go with it. Attempts left
+  behind by earlier versions are removed once older than the retention period.
+  `scheduler-state` schema version 7 adds the index for this, so v1.6.6
+  processes refuse to start against an upgraded database.
+- `artio_orchestra_bus_messages` (PostgreSQL transport): the outcome consumer
+  removes old messages that every consumer group has committed. Unread and
+  claimed messages stay, and so do dead letters.
+- `agent_managed_results`: the Agent removes old results that no execution
+  still under way needs.
+- `agent_consumer_retries`: the Agent removes the retry history of
+  acknowledged records. A poison message's row is now marked `COMPLETED` once
+  the message is in the dead letters; until then it stays, so its attempts are
+  not started again. `EXHAUSTED` rows from earlier versions stay.
+- The Agent chart has `agent.retention.days` (30), `batchSize` (1000) and
+  `purgeIntervalSeconds` (3600), and `helm upgrade --reuse-values` works. If
+  you set `ARTIO_ORCHESTRA_RETENTION_DAYS` through `agent.extraEnvFrom`, move
+  it to `agent.retention.days`: the chart's value now wins.
+
 ## v1.6.6
 
 ### Security: an accepted bundle's signature is kept, exported and verifiable offline

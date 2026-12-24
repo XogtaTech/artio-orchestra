@@ -155,7 +155,7 @@ def test_agent_quarantines_work_after_retry_budget_is_exhausted(postgres_dsn) ->
     assert dead_letter.payload == codec.encode(resolved)
     assert dead_letter.error_type == "ConsumerRetriesExhausted"
     source = bus.poll(TopicNames.work("xogta", "finance"), "inspection")
-    assert retry_store.get(source, "artio-orchestra-agent-finance-agent-a").status == "EXHAUSTED"
+    assert retry_store.get(source, "artio-orchestra-agent-finance-agent-a").status == "COMPLETED"
     assert bus.poll(source.topic, "artio-orchestra-agent-finance-agent-a") is None
 
 

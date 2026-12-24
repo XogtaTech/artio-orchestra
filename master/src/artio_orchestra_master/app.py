@@ -359,6 +359,9 @@ class OutcomeConsumerApplication:
                 state_store=self._state_store,
                 audit_store=audits,
                 metrics_store=metrics,
+                # Kafka expires its own messages; an Agent's role may not
+                # delete them from the bus database.
+                message_bus=self._bus if settings.transport == "postgres" else None,
             )
             self._owned_closeables.extend((heartbeats, notifications, run_requests, executions, schedules, registry, audits, metrics, datasets, evidence))
             heartbeat_consumer = heartbeat_consumer or HeartbeatConsumer(

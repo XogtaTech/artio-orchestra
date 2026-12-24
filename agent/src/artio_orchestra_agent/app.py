@@ -7,11 +7,13 @@ import signal
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from artio_orchestra_core import ContractCodec, Ed25519BundleSigner, secretenv
 from artio_orchestra_core.health import mark_ready
+from artio_orchestra_core.retention import BACKLOG_INTERVAL_SECONDS, drain
 from artio_orchestra_kafka import (
     ConsumerRetryCoordinator,
     ConsumerRetrySettings,
@@ -48,11 +50,6 @@ from artio_orchestra_core.observability import configure_json_logging
 
 
 LOGGER = logging.getLogger("artio_orchestra_agent.app")
-
-# As the Master's retention does: a purge works in batches for up to a second,
-# and comes back after ten while completed executions are still overdue.
-PURGE_SECONDS = 1.0
-BACKLOG_INTERVAL_SECONDS = 10.0
 
 
 def local_driver_for(
@@ -307,6 +304,7 @@ class AgentApplication:
             warn_egress_proxy(settings.egress_proxy, "the Agent (and the jobs that inherit its environment)")
         self._bus = bus or _bus_for(settings)
         self._owned_closeables = []
+        retry_store = result_store = None
         if consumer is None:
             # First, so the isolation verdict (and a refusal under
             # ARTIO_ORCHESTRA_LOCAL_ISOLATION=required) comes before anything
@@ -419,7 +417,17 @@ class AgentApplication:
         self._consumer = consumer
         self._cancellation_consumer = cancellation_consumer
         self._heartbeat_reporter = heartbeat_reporter
-        self._execution_store = execution_store
+        # Consumer retries and managed results are this Agent's own stores, so
+        # they are purged only when it built them.
+        self._purged_stores = {
+            name: store
+            for name, store in (
+                ("agent_executions", execution_store),
+                ("agent_consumer_retries", retry_store),
+                ("agent_managed_results", result_store),
+            )
+            if store is not None
+        }
         self._monotonic_clock = monotonic_clock or time.monotonic
         self._next_heartbeat = 0.0
         self._next_retention = datetime.now(timezone.utc)
@@ -458,7 +466,7 @@ class AgentApplication:
                 self._cancellation_consumer.process_once()
             self._consumer.process_once()
             now = datetime.now(timezone.utc)
-            if self._execution_store is not None and now >= self._next_retention:
+            if self._purged_stores and now >= self._next_retention:
                 interval = self._settings.retention_purge_interval_seconds
                 if self._purge_journal(now):
                     interval = min(BACKLOG_INTERVAL_SECONDS, interval)
@@ -466,14 +474,17 @@ class AgentApplication:
             mark_ready(self._ready_file)
 
     def _purge_journal(self, now: datetime) -> bool:
-        """Purge batches until none is due or time is up; True if rows may remain."""
+        """Purge every journal table this Agent uses; True if rows may remain."""
         cutoff = now - timedelta(days=self._settings.retention_days)
         batch_size = self._settings.retention_batch_size
-        deadline = time.monotonic() + PURGE_SECONDS
-        while self._execution_store.purge_completed(cutoff, batch_size) >= batch_size:
-            if time.monotonic() >= deadline:
-                return True
-        return False
+        _, behind = drain(
+            {
+                name: partial(store.purge_completed, cutoff, batch_size)
+                for name, store in self._purged_stores.items()
+            },
+            batch_size,
+        )
+        return bool(behind)
 
     def close(self) -> None:
         for closeable in self._owned_closeables:
