@@ -256,6 +256,9 @@ class WorkConsumer:
                 )
             lease = self._local_resources.acquire(plan)
             if lease is None:
+                # Held like a dispatch whose condition is not met: Kafka does
+                # not deliver it again while this Agent holds the partition.
+                self._waiting[work.envelope.message_id] = (work, record)
                 return None
             plan = self._plan_for_lease(plan, lease)
             credential_session = None
@@ -574,8 +577,12 @@ class WorkConsumer:
             ended_at,
         )
         self._execution_store.complete(command.target_message_id, ended_at)
+        active = self._active_executions.get(command.target_message_id)
         self._release_active(command.target_message_id)
         self._processed_message_ids.add(command.target_message_id)
+        if active is not None and active.record is not None:
+            # Done with. Left in hand, it would hold back every later commit.
+            self._acknowledge(active.record)
         return outcome
 
     def _is_mine(self, work: WorkDispatch) -> bool:

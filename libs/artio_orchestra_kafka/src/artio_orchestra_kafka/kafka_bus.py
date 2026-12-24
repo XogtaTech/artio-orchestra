@@ -1,10 +1,18 @@
 import logging
 from threading import Lock
-from typing import Any, Callable, Dict, Optional, Tuple
+from time import monotonic
+from typing import Any, Callable, Dict, Optional, Set, Tuple
 
 from artio_orchestra_kafka.bus import BusRecord
 from artio_orchestra_kafka.config import KafkaClientConfig
 
+
+# While an idle loop waits, how long it blocks on one topic before it looks at
+# the others.
+_WAIT_SLICE_SECONDS = 0.05
+# How long it waits, per topic, while a record is in hand: the loop is driving a
+# run, or watching for a file, and has to come round for that.
+_IN_HAND_WAIT_SECONDS = 0.2
 
 ConsumerFactory = Callable[[Dict[str, object]], Any]
 
@@ -48,6 +56,13 @@ class KafkaBus:
         self._poll_timeout_seconds = poll_timeout_seconds
         self._consumers: Dict[Tuple[str, str], Any] = {}
         self._inflight: Dict[Tuple[str, str, int, int], Any] = {}
+        # Each partition's records since the last commit, by offset, in order:
+        # None while in hand, the message once acknowledged.
+        self._uncommitted: Dict[Tuple[str, str, int], Dict[int, Any]] = {}
+        # What was polled and found empty since anything last happened here,
+        # and messages that arrived for one topic while another was polled.
+        self._quiet: Set[Tuple[str, str]] = set()
+        self._arrived: Dict[Tuple[str, str], Any] = {}
         self._lock = Lock()
 
     @classmethod
@@ -77,12 +92,28 @@ class KafkaBus:
         message = delivered.get("message")
         if message is None:
             raise RuntimeError("Kafka producer did not return delivery metadata")
+        self._quiet.clear()
         return self._record(message)
 
     def poll(self, topic: str, consumer_group: str) -> Optional[BusRecord]:
+        """The topic's next record, or None.
+
+        A loop may poll several topics in turn, and one of them being empty
+        does not hold it up. It waits once a whole round found nothing: when a
+        topic already found empty comes up again with no record read, published
+        or acknowledged in between. Then it waits on all of those topics, for
+        one poll timeout each, and returns as soon as any has a message.
+        """
+        polled = (topic, consumer_group)
         consumer = self._consumer(topic, consumer_group)
-        message = consumer.poll(self._poll_timeout_seconds)
+        message = self._arrived.pop(polled, None)
+        if message is None:  # a message with an empty value is false
+            message = consumer.poll(0)
+        if message is None and polled in self._quiet:
+            message = self._wait(polled, consumer)
+            self._quiet.clear()
         if message is None:
+            self._quiet.add(polled)
             return None
         error = message.error()
         if error is not None:
@@ -97,26 +128,74 @@ class KafkaBus:
                 )
                 return None
             raise RuntimeError("Kafka consume failed: {}".format(error))
+        self._quiet.clear()
         record = self._record(message)
         with self._lock:
             self._inflight[(topic, consumer_group, record.partition, record.offset)] = message
+            uncommitted = self._uncommitted.setdefault((topic, consumer_group, record.partition), {})
+            if uncommitted and record.offset <= max(uncommitted):
+                # The partition went to another consumer and came back: it
+                # starts again from the commit, and so does this account of it.
+                uncommitted.clear()
+            uncommitted[record.offset] = None
         return record
 
+    def _wait(self, polled: Tuple[str, str], consumer: Any) -> Optional[Any]:
+        each = self._poll_timeout_seconds
+        if self._inflight:
+            each = min(each, _IN_HAND_WAIT_SECONDS)
+        seconds = each * len(self._quiet)
+        others = [key for key in self._quiet if key != polled]
+        if not others:
+            return consumer.poll(seconds)
+        # Every consumer is polled throughout, so none overruns its
+        # max.poll.interval.ms and each takes its part in a rebalance.
+        deadline = monotonic() + seconds
+        while (remaining := deadline - monotonic()) > 0:
+            message = consumer.poll(min(_WAIT_SLICE_SECONDS, remaining))
+            if message is not None:
+                return message
+            for key in others:
+                message = self._consumer(*key).poll(0)
+                if message is not None:
+                    self._arrived[key] = message
+                    return None
+        return None
+
     def acknowledge(self, record: BusRecord, consumer_group: str) -> None:
+        """Commit the partition up to the first record still in hand.
+
+        A Kafka commit covers every record before it, so committing one that
+        finished first would drop an earlier one still running, or waiting for
+        its file, if this process stopped. A record read and acknowledged on
+        its own is committed at once.
+        """
         identity = (record.topic, consumer_group, record.partition, record.offset)
         with self._lock:
             try:
                 message = self._inflight.pop(identity)
             except KeyError as error:
                 raise ValueError("record is not awaiting acknowledgement") from error
-        consumer = self._consumer(record.topic, consumer_group)
-        consumer.commit(message=message, asynchronous=False)
+            uncommitted = self._uncommitted.get((record.topic, consumer_group, record.partition), {})
+            if record.offset in uncommitted:
+                uncommitted[record.offset] = message
+            message = None
+            for offset, done in list(uncommitted.items()):
+                if done is None:
+                    break
+                message = uncommitted.pop(offset)
+        self._quiet.clear()
+        if message is not None:
+            consumer = self._consumer(record.topic, consumer_group)
+            consumer.commit(message=message, asynchronous=False)
 
     def close(self) -> None:
         with self._lock:
             consumers = list(self._consumers.values())
             self._consumers.clear()
             self._inflight.clear()
+            self._arrived.clear()
+            self._uncommitted.clear()
         for consumer in consumers:
             consumer.close()
 
