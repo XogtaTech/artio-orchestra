@@ -1,3 +1,4 @@
+import time
 from typing import Optional
 
 import pytest
@@ -272,3 +273,91 @@ def test_an_unrecoverable_consume_error_still_ends_the_run() -> None:
 
     with pytest.raises(RuntimeError, match="Kafka consume failed"):
         bus.poll(topic, "master")
+
+
+class LoopConsumer(FakeConsumer):
+    """A topic's messages, and how long each poll was allowed to block."""
+
+    def __init__(self, properties) -> None:
+        super().__init__(properties, None)
+        self.messages, self.timeouts = [], []
+
+    def poll(self, timeout):
+        self.timeouts.append(timeout)
+        if self.messages:
+            return self.messages.pop(0)
+        time.sleep(timeout)
+        return None
+
+
+def two_topics(poll_timeout_seconds):
+    """A loop's bus on a topic with the work and a quiet one."""
+    consumers = {}
+
+    def consumer_factory(properties):
+        consumers[properties["group.id"]] = consumer = LoopConsumer(properties)
+        return consumer
+
+    bus = KafkaBus(kafka_config(), FakeProducer(), consumer_factory, poll_timeout_seconds=poll_timeout_seconds)
+    bus._consumer("work", "work"), bus._consumer("quiet", "quiet")
+    return bus, consumers["work"], consumers["quiet"]
+
+
+def test_a_quiet_topic_does_not_hold_up_a_busy_one() -> None:
+    bus, work, quiet = two_topics(poll_timeout_seconds=1.0)
+    work.messages = [FakeMessage("work", b"p", b"", offset=n) for n in range(20)]
+    for _ in range(20):
+        bus.acknowledge(bus.poll("work", "work"), "work")
+        assert bus.poll("quiet", "quiet") is None
+    assert set(work.timeouts + quiet.timeouts) == {0}
+
+
+def test_an_idle_loop_waits_on_all_its_topics_together() -> None:
+    bus, work, quiet = two_topics(poll_timeout_seconds=0.2)
+    started, rounds = time.monotonic(), 4
+    for _ in range(rounds):
+        assert bus.poll("work", "work") is None
+        assert bus.poll("quiet", "quiet") is None
+    # The first round only finds out; each after it takes one timeout a topic.
+    assert time.monotonic() - started == pytest.approx(0.4 * (rounds - 1), abs=0.3)
+    # A message on the other topic ends the wait, and is delivered in its turn.
+    quiet.messages = [None, None, FakeMessage("quiet", b"p", b"", offset=0)]
+    bus._poll_timeout_seconds = 30
+    started = time.monotonic()
+    assert bus.poll("work", "work") is None
+    assert bus.poll("quiet", "quiet").offset == 0
+    assert time.monotonic() - started < 5
+
+
+def test_a_loop_with_a_record_in_hand_comes_round_sooner() -> None:
+    bus, work, _ = two_topics(poll_timeout_seconds=30)
+    work.messages = [FakeMessage("work", b"p", b"dispatch")]
+    assert bus.poll("work", "work") is not None  # its job is running
+    started = time.monotonic()
+    for _ in range(3):
+        assert bus.poll("quiet", "quiet") is None
+        assert bus.poll("work", "work") is None
+    assert time.monotonic() - started < 5
+
+
+def test_a_partition_is_committed_up_to_the_first_record_in_hand() -> None:
+    messages = [FakeMessage("work", b"p", b"", offset=n) for n in range(4)]
+    bus, consumers = bus_over(messages[:])
+    records = [bus.poll("work", "agent") for _ in range(4)]
+    commits = consumers[0].commits
+    for index, committed in ((2, []), (0, [0]), (3, [0]), (1, [0, 3])):
+        bus.acknowledge(records[index], "agent")
+        assert [message.offset() for message, _ in commits] == committed
+
+
+def test_a_partition_that_comes_back_starts_its_account_again() -> None:
+    def message(offset):
+        return FakeMessage("work", b"p", b"", offset=offset)
+
+    # 4 and 5 are in hand when the partition goes; it comes back at 4.
+    bus, consumers = bus_over([message(4), message(5), message(4)])
+    four, five, again = (bus.poll("work", "agent") for _ in range(3))
+    bus.acknowledge(five, "agent")  # will be delivered again, after 4
+    assert consumers[0].commits == []
+    bus.acknowledge(again, "agent")
+    assert [message.offset() for message, _ in consumers[0].commits] == [4]
