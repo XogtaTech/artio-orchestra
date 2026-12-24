@@ -162,5 +162,5 @@ def test_heartbeat_consumer_quarantines_after_retry_exhaustion(postgres_dsn) -> 
     assert dead_letter.error_type == "ConsumerRetriesExhausted"
     source = bus.poll(TopicNames.heartbeats("xogta"), "inspection")
     assert codec.decode_heartbeat(source.value) == source_heartbeat
-    assert retry_store.get(source, "artio-orchestra-master-heartbeats").status == "EXHAUSTED"
+    assert retry_store.get(source, "artio-orchestra-master-heartbeats").status == "COMPLETED"
     assert bus.poll(source.topic, "artio-orchestra-master-heartbeats") is None

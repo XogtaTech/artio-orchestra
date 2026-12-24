@@ -54,15 +54,29 @@ On the PostgreSQL transport this means:
 
 ## Live Projections
 
-The following records are intentionally not age-purged:
+The purge also covers these Master tables, each by a rule of its own:
 
-- Latest scheduler job outcomes, because dependency evaluation reads them.
-- Scheduler signals, because they are persistent dependency latches.
-- Latest child heartbeats, because deleting them changes `STALE` health to `UNREPORTED`.
-- Outcome message identities, because they prevent duplicate post-run actions.
-- Governance artifacts, evidence events, and OpenLineage events, because they form the audit record.
+| Table | Deleted when, besides being older than the retention period | Why that is safe | Purged by |
+|---|---|---|---|
+| `scheduler_dispatches`, `scheduler_skipped_slots` | The slot is not its job's newest one in the table, and the job's cursor has passed it | The row is what keeps a slot from being dispatched again. Two evaluations come back to an old slot: a time trigger catching up from its cursor, and a job that waits for others, which is evaluated at the moment they last finished. Both keep their row. | Scheduler |
+| `run_requests` | The request was dispatched, rejected or cancelled | A request still to dispatch stays, whatever its age. A repeated request id is recognised for as long as the row is kept. | Scheduler |
+| `consumer_retries` | Its record is acknowledged (`COMPLETED`), which includes a poison message once it is in the dead letters | As for the Agent's `agent_consumer_retries` | Outcome consumer |
 
-These projections are compact current state rather than append-only history. Historical run detail is retained in scheduler run records until its terminal retention cutoff; outcome and heartbeat contracts remain reconstructible from Kafka replay and the durable scheduler or Agent stores.
+These are never purged. Some hold one row per job, signal or child and do not grow with the number of runs; those marked with a size do.
+
+| Kept | Why | Size |
+|---|---|---|
+| Latest job outcomes (`scheduler_job_outcomes`) | Dependency evaluation reads them | |
+| Signals (`scheduler_signals`) and events nobody has consumed (`scheduler_events`) | A job may still be waiting for them | |
+| Dispatches without a final outcome (`scheduler_inflight`) | Each holds a concurrency slot of its job, and is removed by the outcome | |
+| Latest child heartbeats (`child_heartbeats`) | Deleting one changes `STALE` health to `UNREPORTED` | |
+| Outcome message ids (`scheduler_outcome_messages`) | An outcome can arrive again long after it was first recorded: Kafka offsets reset, dead letters replayed. Its id is what stops its signals from being raised again. | 200 bytes per outcome message |
+| Post-run actions done (`post_run_action_executions`, `post_run_action_reruns`) | The same: without them a repeated outcome would start its reruns and downstream jobs again, and a rerun could be rerun without end | 200 and 350 bytes per action |
+| Run trends (`run_trend_events`) | Trend charts and deadline predictions read the whole history. They are kept apart from the runs so that purging a run does not change them. | 390 bytes per run |
+| Metered workloads (`metered_workloads`) | The record of what was used, for any past month | 200 bytes per dispatch |
+| Governance artifacts, evidence events, OpenLineage events, signed bundles, and the archive's index | They form the audit record | |
+
+A site with 10,000 runs a day, each with two outcome messages and one action, adds about 12 MB a day of these, or 4.3 GB a year.
 
 ## Operational Backup Before Purge
 

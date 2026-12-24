@@ -28,6 +28,20 @@ execution journal.
   `master.retention.purgeIntervalSeconds` (default 3600).
   `helm upgrade --reuse-values` from an earlier chart uses these defaults.
 
+### Fixed: the dispatch ledger, run requests and retry history were never purged
+
+- `scheduler_dispatches` and `scheduler_skipped_slots`: old slots go, except
+  one that an evaluation can still come back to, so a purge never makes a job
+  run again.
+- `run_requests`: requests dispatched, rejected or cancelled long ago go.
+- `consumer_retries`: the Master removes the retry history of acknowledged
+  records, as the Agent does.
+- docs/retention.md ("Live Projections") lists every table that is never
+  purged, why, and how much the growing ones take.
+- The `dispatch-ledger`, `run-requests` and `consumer-retries` schemas get an
+  index each, or two, on first start. Processes that start together no longer
+  fail when they upgrade one schema at the same moment.
+
 ### Fixed: four tables that were never purged
 
 docs/retention.md ("When a row may go") gives the rule for each and why it is
