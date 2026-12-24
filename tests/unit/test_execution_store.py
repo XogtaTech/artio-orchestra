@@ -1,10 +1,13 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
+import psycopg
 import pytest
 
 from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
 from artio_orchestra_core import RuntimeType
 from artio_orchestra_core import attempt_id as derive_attempt_id
+from artio_orchestra_kafka.postgres_schema import AGENT_EXECUTIONS_SCHEMA
 
 
 NOW = datetime(2026, 7, 31, 13, 0, tzinfo=timezone.utc)
@@ -91,6 +94,21 @@ def test_purge_completed_removes_old_rows_in_bounded_batches(postgres_dsn) -> No
     assert store.find("old") is None
     assert store.find("recent") is not None
     assert store.find("active") is not None
+
+
+def test_a_journal_from_before_the_purge_index_gains_it_once_whoever_starts_first(postgres_dsn) -> None:
+    index = "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() AND indexname = " \
+        "'idx_agent_executions_completed_at'"
+    with psycopg.connect(postgres_dsn, autocommit=True) as connection:
+        connection.execute(AGENT_EXECUTIONS_SCHEMA)
+        # Enough rows that the replicas' index builds overlap.
+        connection.execute(
+            "INSERT INTO agent_executions (message_id, run_id, runtime_type, started_at, status, completed_at) "
+            "SELECT g::text, 'r', 'PYTHON', now(), 'COMPLETED', now() FROM generate_series(1, 50000) g")
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(PostgresExecutionStore, [postgres_dsn] * 8))
+        definition = connection.execute(index).fetchone()[0]
+    assert "(completed_at) WHERE (status = 'COMPLETED'::text)" in definition
 
 
 def test_purge_completed_requires_aware_cutoff_and_positive_limit(postgres_dsn) -> None:

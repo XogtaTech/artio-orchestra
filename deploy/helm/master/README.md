@@ -43,8 +43,10 @@ the PostgreSQL chart or managed-service backup policy.
 |---|---|---|
 | `master.retention.days` | 30 | Finished runs, consumed events, released reservations, sent dispatches and sent notifications (`ARTIO_ORCHESTRA_RETENTION_DAYS`) |
 | `master.retention.auditDays` | 365 | The operator audit log (`ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS`) |
+| `master.retention.batchSize` | 1000 | Rows a purge removes from one table in one transaction (`ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE`) |
+| `master.retention.purgeIntervalSeconds` | 3600 | Seconds between purges when nothing is overdue; while rows are, ten (`ARTIO_ORCHESTRA_RETENTION_PURGE_INTERVAL_SECONDS`) |
 
-Both are whole days, at least 1. Size the database for the audit log with the
+The first two are whole days; all are whole numbers, at least 1. Size the database for the audit log with the
 guide in docs/retention.md ("Operator audit log").
 
 ## Evidence archive

@@ -118,6 +118,11 @@ master:
     # The operator audit log. PCI DSS v4.0.1 requirement 10.5.1 asks for at
     # least 12 months.
     auditDays: 365
+    # Every purge works in batches of this many rows, each its own
+    # transaction, for up to a second a run. Runs are this many seconds apart,
+    # or ten while rows are overdue.
+    batchSize: 1000
+    purgeIntervalSeconds: 3600
   networkPolicy:
     ingressEnabled: true
     apiIngressNamespaceSelector: {}

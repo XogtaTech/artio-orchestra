@@ -38,6 +38,12 @@ CREATE TABLE IF NOT EXISTS agent_executions (
 )
 """
 
+# What the retention purge finds overdue executions by.
+AGENT_EXECUTIONS_COMPLETED_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_agent_executions_completed_at
+ON agent_executions (completed_at) WHERE status = 'COMPLETED'
+"""
+
 AGENT_MANAGED_RESULTS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_managed_results (
     handle TEXT PRIMARY KEY,
@@ -75,9 +81,10 @@ CREATE TABLE IF NOT EXISTS agent_workload_tokens (
 )
 """
 
-# (relation, statement) for every table of the Agent's journal.
+# (relation, statement) for every table and index of the Agent's journal.
 AGENT_JOURNAL = (
     ("agent_executions", AGENT_EXECUTIONS_SCHEMA),
+    ("idx_agent_executions_completed_at", AGENT_EXECUTIONS_COMPLETED_INDEX),
     ("agent_managed_results", AGENT_MANAGED_RESULTS_SCHEMA),
     ("agent_consumer_retries", AGENT_CONSUMER_RETRIES_SCHEMA),
     ("agent_workload_tokens", AGENT_WORKLOAD_TOKENS_SCHEMA),
@@ -95,8 +102,15 @@ def relations_present(cursor, relations: Sequence[str]) -> bool:
 
 
 def ensure_relations(cursor, relations: Sequence[str], statements: Iterable[str]) -> None:
-    """Run the idempotent DDL only when one of its relations is missing."""
+    """Run the idempotent DDL only when one of its relations is missing.
+
+    ``IF NOT EXISTS`` does not cover two processes creating the same object at
+    once: the second fails on PostgreSQL's catalog. The processes of a release
+    start together, so the DDL runs under a lock, held for the one transaction
+    that a string of several statements is.
+    """
     if relations_present(cursor, relations):
         return
-    for statement in statements:
-        cursor.execute(statement)
+    cursor.execute(";\n".join(
+        ("SELECT pg_advisory_xact_lock(hashtext('artio-orchestra-bus-schema'))", *statements)
+    ))

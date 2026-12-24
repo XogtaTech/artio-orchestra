@@ -142,6 +142,7 @@ spec:
               value: /var/run/artio-orchestra/secrets/postgres/dsn
             - name: ARTIO_ORCHESTRA_RETENTION_DAYS
               value: {{ include "artio-orchestra-master.retentionDays" . | quote }}
+            {{- include "artio-orchestra-master.retentionPurgeEnv" . | nindent 12 }}
             - name: ARTIO_ORCHESTRA_SCHEDULER_POLL_SECONDS
               value: {{ .Values.master.scheduler.pollSeconds | quote }}
             - name: ARTIO_ORCHESTRA_SCHEDULER_LEADER_LEASE_SECONDS
@@ -221,6 +222,7 @@ spec:
               value: /var/run/artio-orchestra/secrets/notifications/webhooks.json
             - name: ARTIO_ORCHESTRA_RETENTION_DAYS
               value: {{ include "artio-orchestra-master.retentionDays" . | quote }}
+            {{- include "artio-orchestra-master.retentionPurgeEnv" . | nindent 12 }}
             - name: ARTIO_ORCHESTRA_NOTIFICATION_POLL_SECONDS
               value: {{ .Values.master.notifications.pollSeconds | quote }}
             - name: ARTIO_ORCHESTRA_NOTIFICATION_RETRY_SECONDS

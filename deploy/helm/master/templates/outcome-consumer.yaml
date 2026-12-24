@@ -54,6 +54,7 @@ spec:
               value: {{ .Values.master.consumerRetry.maxBackoffSeconds | quote }}
             - name: ARTIO_ORCHESTRA_RETENTION_DAYS
               value: {{ include "artio-orchestra-master.retentionDays" . | quote }}
+            {{- include "artio-orchestra-master.retentionPurgeEnv" . | nindent 12 }}
             - name: ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS
               value: {{ include "artio-orchestra-master.auditRetentionDays" . | quote }}
             - name: ARTIO_ORCHESTRA_TRANSPORT

@@ -290,8 +290,9 @@ def test_chart_sets_run_history_and_audit_retention_separately() -> None:
     schema = json.loads(read("values.schema.json"))["properties"]["master"]
     outcome, control = read("templates/outcome-consumer.yaml"), read("templates/control-plane.yaml")
 
-    assert values["master"]["retention"] == {"days": 30, "auditDays": 365}
-    for setting in ("days", "auditDays"):
+    assert values["master"]["retention"] == {
+        "days": 30, "auditDays": 365, "batchSize": 1000, "purgeIntervalSeconds": 3600}
+    for setting in ("days", "auditDays", "batchSize", "purgeIntervalSeconds"):
         assert schema["properties"]["retention"]["properties"][setting] == {"type": "integer", "minimum": 1}
     run_history = "ARTIO_ORCHESTRA_RETENTION_DAYS\n              value: {{ include \"artio-orchestra-master.retentionDays\" . | quote }}"
     assert outcome.count(run_history) == 1
@@ -326,18 +327,21 @@ def _render(tmp_path, chart_values, *options):
             for container in document["spec"]["template"]["spec"]["containers"]:
                 settings[container["name"]] = {
                     item["name"]: item.get("value") for item in container.get("env", ())
-                    if "RETENTION_DAYS" in item["name"]}
+                    if "_RETENTION_" in item["name"]}
     return settings, rendered.stdout
 
 
-@pytest.mark.parametrize(("retention", "days", "audit_days"), (
-    ("absent", "30", "365"),  # v1.6.5's values.yaml exactly
-    (None, "30", "365"),
-    ({}, "30", "365"),
-    ({"days": 7}, "7", "365"),
-    ({"auditDays": 1000000}, "30", "1000000"),
+@pytest.mark.parametrize(("retention", "days", "audit_days", "batch", "interval"), (
+    ("absent", "30", "365", "1000", "3600"),  # v1.6.5's values.yaml exactly
+    (None, "30", "365", "1000", "3600"),
+    ({}, "30", "365", "1000", "3600"),
+    ({"days": 7}, "7", "365", "1000", "3600"),
+    ({"days": 30, "auditDays": 1000000}, "30", "1000000", "1000", "3600"),  # as v1.6.6 has it
+    ({"batchSize": 1000000, "purgeIntervalSeconds": 60}, "30", "365", "1000000", "60"),
 ))
-def test_chart_renders_with_the_values_of_a_v165_release(tmp_path, retention, days, audit_days) -> None:
+def test_chart_renders_with_the_values_of_an_earlier_release(
+    tmp_path, retention, days, audit_days, batch, interval
+) -> None:
     values = yaml.safe_load(
         (REPOSITORY_ROOT / "tests/fixtures/master-chart-values-v1.6.5.yaml").read_text(encoding="utf-8"))
     assert "retention" not in values["master"]
@@ -348,8 +352,12 @@ def test_chart_renders_with_the_values_of_a_v165_release(tmp_path, retention, da
         "--set", "master.evidenceArchive.uri=s3://bucket/archive",
         "--set", "master.evidenceArchive.s3RetentionDays=2555")
 
+    run_history = {
+        "ARTIO_ORCHESTRA_RETENTION_DAYS": days,
+        "ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE": batch,
+        "ARTIO_ORCHESTRA_RETENTION_PURGE_INTERVAL_SECONDS": interval,
+    }
+    assert settings["scheduler"] == settings["notification-delivery"] == run_history
     assert settings["outcome-consumer"] == {
-        "ARTIO_ORCHESTRA_RETENTION_DAYS": days, "ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS": audit_days}
-    assert settings["scheduler"] == settings["notification-delivery"] == {
-        "ARTIO_ORCHESTRA_RETENTION_DAYS": days}
+        **run_history, "ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS": audit_days}
     assert "audit-log-verify" in rendered

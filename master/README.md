@@ -2,7 +2,8 @@
 
 The Master lives **on-prem**, inside the security perimeter. It is the authoring
 surface, the global scheduler, the dispatcher, and the root of the ② delegation
-chain. It talks to Children only over Kafka.
+chain. It talks to Children only over the message bus: Kafka by default,
+PostgreSQL where `ARTIO_ORCHESTRA_TRANSPORT=postgres`.
 
 Subpackages: `api`, `scheduler`, `dispatcher`, `registry`, `outcome_consumer`,
 `airflow`.
@@ -30,8 +31,9 @@ migrate_postgres("postgresql://user:password@postgres.example/artio-orchestra")
 
 It creates the registry, schedule, scheduler state, ledger, outbox, action,
 audit, calendar, notification, run-request, heartbeat, retention, leader lease,
-run trend, report, workload meter, and evidence archive tables and records
-component versions in `artio_orchestra_schema_versions`.
+run trend, report, workload meter, project, dataset, Agent group, consumer
+retry, governance evidence, and evidence archive tables and records component
+versions in `artio_orchestra_schema_versions`.
 
 ## Business calendars
 
@@ -52,12 +54,12 @@ schedule, outcomes, and audit history while preventing new scheduler dispatch.
 
 ## Scheduler ownership
 
-The scheduler acquires a durable `scheduler` leader lease before each
-evaluation cycle. The owner ID is pod-unique in Helm deployments, lease expiry
-allows a replacement scheduler to take over, and dispatch-level claims remain
-the final duplicate-prevention boundary. This protects shared database
-deployments. The chart runs rolling control replicas, and may run more than
-one, because all state is in PostgreSQL.
+Each scheduler replica holds a durable lease per scheduling unit (an Agent, or
+a group of them) and evaluates only the units it holds; see
+[scheduler/README.md](scheduler/README.md). The owner ID is pod-unique in Helm
+deployments, lease expiry allows another replica to take a unit over, and
+dispatch-level claims remain the final duplicate-prevention boundary. The chart
+runs rolling control replicas, and may run more than one, because all state is in PostgreSQL.
 
 ## Schedule dependencies
 

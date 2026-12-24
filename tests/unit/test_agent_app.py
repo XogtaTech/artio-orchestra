@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -132,6 +133,46 @@ def test_agent_run_loop_stops_closes_and_marks_ready(tmp_path: Path) -> None:
     assert consumer.calls == 1
     assert bus.closed is True
     assert (tmp_path / "ready").exists()
+
+
+def test_agent_drains_a_journal_backlog_and_returns_early_while_any_is_left(monkeypatch) -> None:
+    class Bus:
+        def close(self):
+            pass
+
+    class Consumer:
+        def process_once(self):
+            application.stop()
+
+    class Journal:
+        def __init__(self, overdue):
+            self.overdue, self.batches = overdue, []
+
+        def purge_completed(self, before, limit):
+            count = min(limit, self.overdue)
+            self.overdue -= count
+            self.batches.append(count)
+            return count
+
+    clock = iter(range(1000))
+    monkeypatch.setattr("artio_orchestra_agent.app.time.monotonic", lambda: next(clock) * 0.4)
+    journal = Journal(45)
+    application = AgentApplication(
+        AgentSettings.from_environment(
+            {**environment(), "ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE": "10"}),
+        bus=Bus(), consumer=Consumer(), execution_store=journal, monotonic_clock=lambda: 10.0,
+    )
+
+    def seconds_to_next_purge():
+        application._running, application._next_retention = True, datetime.now(timezone.utc)
+        started = application._next_retention
+        application.run()
+        return (application._next_retention - started).total_seconds()
+
+    assert seconds_to_next_purge() == pytest.approx(10, abs=5)
+    assert journal.batches == [10, 10, 10]
+    assert seconds_to_next_purge() == pytest.approx(3600, abs=5)
+    assert journal.batches == [10, 10, 10, 10, 5]
 
 
 def test_agent_run_loop_publishes_startup_heartbeat() -> None:

@@ -432,12 +432,13 @@ class PostgresSchedulerStateStore:
             cursor = self._connection.execute(
                 """
                 DELETE FROM scheduler_runs
-                WHERE ctid IN (
+                WHERE ctid = ANY (ARRAY(
                     SELECT ctid FROM scheduler_runs
                     WHERE ended_at IS NOT NULL AND ended_at < %s
                     ORDER BY ended_at ASC, run_id ASC
                     LIMIT %s
-                )
+                    FOR UPDATE SKIP LOCKED
+                ))
                 """,
                 (before.astimezone(timezone.utc).isoformat(), limit),
             )
@@ -682,12 +683,13 @@ class PostgresSchedulerStateStore:
             cursor = self._connection.execute(
                 """
                 DELETE FROM scheduler_resource_reservations
-                WHERE ctid IN (
+                WHERE ctid = ANY (ARRAY(
                     SELECT ctid FROM scheduler_resource_reservations
                     WHERE released_at IS NOT NULL AND released_at < %s
                     ORDER BY released_at ASC, reservation_id ASC
                     LIMIT %s
-                )
+                    FOR UPDATE SKIP LOCKED
+                ))
                 """,
                 (before.astimezone(timezone.utc).isoformat(), limit),
             )
@@ -848,12 +850,13 @@ class PostgresSchedulerStateStore:
                 """
                 WITH purged AS (
                     DELETE FROM scheduler_events
-                    WHERE ctid IN (
+                    WHERE ctid = ANY (ARRAY(
                         SELECT ctid FROM scheduler_events
                         WHERE consumed_at IS NOT NULL AND consumed_at < %s
                         ORDER BY consumed_at ASC, occurrence_id ASC
                         LIMIT %s
-                    )
+                        FOR UPDATE SKIP LOCKED
+                    ))
                     RETURNING project_id, occurrence_id
                 ), consumptions AS (
                     DELETE FROM scheduler_event_consumptions c

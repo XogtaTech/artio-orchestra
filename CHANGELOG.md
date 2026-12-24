@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased (v1.6.7)
+
+### Fixed: the retention purge keeps up with a busy installation
+
+Each purge removed at most 1,000 rows an hour from a table, so a site writing
+more than 24,000 a day never caught up (#57). v1.6.6 fixed this for the
+operator audit log; the same now holds for finished runs, consumed events,
+released reservations, sent dispatches, sent notifications and the Agent's
+execution journal.
+
+- A run takes 1,000-row batches from each table in turn, each batch its own
+  transaction, for about a second in all, and returns after ten seconds for
+  the tables that still have overdue rows. The audit log now shares that
+  second with the other tables the outcome consumer purges.
+- Processes that purge the same table at once take different rows. The second
+  used to wait for the first and then find nothing.
+- The Agent's journal purge read the whole table. It now uses an index,
+  `idx_agent_executions_completed_at`, which the Master (PostgreSQL transport)
+  or the Agent creates on its first start; the other tables already had one.
+  Writes to `agent_executions` wait while it is built. An Agent whose role may
+  not create it logs a warning and runs without it until the Master is upgraded.
+- Processes that start together no longer fail when they create the same bus or
+  journal table or index at the same moment.
+- The Master chart sets the batch size and interval:
+  `master.retention.batchSize` (default 1000) and
+  `master.retention.purgeIntervalSeconds` (default 3600).
+  `helm upgrade --reuse-values` from an earlier chart uses these defaults.
+
 ## v1.6.6
 
 ### Security: an accepted bundle's signature is kept, exported and verifiable offline

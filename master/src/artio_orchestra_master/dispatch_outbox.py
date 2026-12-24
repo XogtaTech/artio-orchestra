@@ -194,12 +194,13 @@ class PostgresDispatchOutbox:
             cursor = self._connection.execute(
                 """
                 DELETE FROM dispatch_outbox
-                WHERE ctid IN (
+                WHERE ctid = ANY (ARRAY(
                     SELECT ctid FROM dispatch_outbox
                     WHERE status = 'SENT' AND sent_at < %s
                     ORDER BY sent_at ASC
                     LIMIT %s
-                )
+                    FOR UPDATE SKIP LOCKED
+                ))
                 """,
                 (before.astimezone(timezone.utc).isoformat(), limit),
             )

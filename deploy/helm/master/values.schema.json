@@ -548,6 +548,14 @@
             "auditDays": {
               "type": "integer",
               "minimum": 1
+            },
+            "batchSize": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "purgeIntervalSeconds": {
+              "type": "integer",
+              "minimum": 1
             }
           },
           "additionalProperties": false
