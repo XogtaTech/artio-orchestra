@@ -36,7 +36,7 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 #: artio-run's exit code for "the rows committed; something after them is
 #: pending". Distinct from 1 so that nothing acting on exit codes retries it.
@@ -56,6 +56,9 @@ _MODIFIED_TOLERANCE_SECONDS = 2.0
 # the first line of the report, the state line its last.
 _COMMITTED = re.compile(r"^run committed: (?P<run_id>\S+)", re.MULTILINE)
 _FINISHED = re.compile(r"^run finished its data: (?P<run_id>\S+)", re.MULTILINE)
+# artio-run's first line on stdout (internal/runner/runner.go): the run has a
+# directory, and may go on to commit.
+_STARTED = re.compile(r"^artio-run: run (?P<run_id>\S+) started \u2014 (?P<run_dir>.+?)\s*$", re.MULTILINE)
 _STATE = re.compile(r"^\s+state: (?P<path>.*run-state\.json)\s*$", re.MULTILINE)
 
 # What is carried from run-state.json, and nothing else from it.
@@ -89,6 +92,54 @@ def committed_report(stderr: Optional[str]) -> Optional[CommittedReport]:
     _, run_id, rows_committed = max(headers)
     states = _STATE.findall(stderr)
     return CommittedReport(run_id, rows_committed, states[-1].strip() if states else None)
+
+
+def started_report(stdout: Optional[str]) -> Optional[CommittedReport]:
+    """The run a job's stdout says artio-run started. Whether its rows
+    committed is for its run-state.json to say; until that is read they may
+    have."""
+    runs = list(_STARTED.finditer(stdout or ""))
+    if not runs:
+        return None
+    return CommittedReport(
+        runs[-1].group("run_id"), True, os.path.join(runs[-1].group("run_dir"), "run-state.json")
+    )
+
+
+def without_evidence(
+    exit_code: int,
+    interrupted: bool,
+    stdout: Optional[str],
+    stderr: Optional[str],
+    started_at: Optional[datetime],
+    reason: str,
+) -> Tuple[bool, Dict[str, Any]]:
+    """How a governed job that left no evidence Orchestra can take has ended:
+    whether it is committed-pending (else it failed), and the run state that
+    says why.
+
+    Its work is done when it exited 0, or 3, or its run-state.json says the
+    data committed. Otherwise it failed. ``rows_must_not_be_resent`` is then
+    what the Master retries by, and is false only where nothing can have
+    committed: run-state.json says so, or the job ended by itself, saying it
+    failed, and never started an artio-run run. A run that was killed, or
+    whose state is missing, may have committed.
+    """
+    report = committed_report(stderr) or started_report(stdout)
+    state = run_state(report, started_at)
+    data = state.get("data")
+    if exit_code in (0, COMMITTED_PENDING_EXIT_CODE) or data in ("committed", "nothing_to_commit"):
+        committed = True
+        state.setdefault("rows_must_not_be_resent", True)
+    else:
+        committed = False
+        state["rows_must_not_be_resent"] = data != "not_committed" and (interrupted or report is not None)
+    state["evidence"] = "failed"
+    state["evidence_error"] = reason[:_MAXIMUM_TEXT]
+    state["bundle_received"] = False
+    outstanding = state.get("pending", [])
+    state["pending"] = [*outstanding, *(["evidence"] if "evidence" not in outstanding else [])] if committed else []
+    return committed, state
 
 
 def run_state(

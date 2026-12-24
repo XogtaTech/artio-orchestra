@@ -174,11 +174,15 @@ def test_exit_3_without_a_readable_run_state_is_still_committed_pending(tmp_path
     assert "state_unavailable" in state
 
 
-def test_a_failed_governed_run_without_its_bundle_is_still_refused(tmp_path) -> None:
+def test_a_failed_governed_run_without_its_bundle_has_failed_and_nothing_is_signed(tmp_path) -> None:
     _, handoff = GovernanceHandoffManager(tmp_path).prepare_local(governed_plan())
 
-    with pytest.raises(ValueError, match="did not produce its evidence bundle"):
-        final(DriverResult(exit_code=1, governance_handoff=handoff))
+    outcome = final(DriverResult(exit_code=1, governance_handoff=handoff))
+
+    assert outcome.status is OutcomeStatus.FAILED
+    payload = json.loads(outcome.envelope.extra_attributes)
+    assert EVIDENCE_KEY not in payload
+    assert "did not produce its evidence bundle" in payload[RUN_STATE_KEY]["evidence_error"]
 
 
 def test_exit_3_with_the_bundle_written_carries_both(tmp_path) -> None:
@@ -637,6 +641,11 @@ def test_a_bundle_not_signed_by_the_agent_that_ran_it_is_quarantined(postgres_ds
     assert master.run(outcome.run_id)["status"] == "COMMITTED_PENDING"
     [dead] = master.dead_letters()
     assert "signature is invalid" in dead.error_message
+    # The run says why, and can still be given the right bundle.
+    evidence = master.run(outcome.run_id)["evidence"]
+    assert evidence["evidence"] == "REJECTED"
+    assert "signature is invalid" in evidence["run_state"]["evidence_error"]
+    assert evidence["run_state"]["guidance"]
 
 
 def test_only_a_committed_pending_run_takes_a_delivered_bundle(postgres_dsn) -> None:

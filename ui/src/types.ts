@@ -172,6 +172,7 @@ export type RunStateRecord = {
   data?: string | null;
   checkpoint?: string | null;
   evidence?: string | null;
+  evidence_error?: string | null;
   rows_must_not_be_resent?: boolean | null;
   guidance?: string | null;
   run_dir?: string | null;
@@ -179,9 +180,11 @@ export type RunStateRecord = {
 };
 
 /** A run's evidence: DELIVERED (Orchestra holds the signed bundle),
- *  PENDING (expected, not yet arrived) or NOT_REQUESTED. */
+ *  PENDING (expected, not yet arrived), REJECTED (refused; run_state's
+ *  evidence_error says why), MISSING (a failed run left none) or
+ *  NOT_REQUESTED. */
 export type RunEvidence = {
-  evidence: "DELIVERED" | "PENDING" | "NOT_REQUESTED" | string;
+  evidence: "DELIVERED" | "PENDING" | "REJECTED" | "MISSING" | "NOT_REQUESTED" | string;
   signature?: "RECORDED" | "NOT_RECORDED" | string;
   agent_id?: string | null;
   native_run_id?: string | null;

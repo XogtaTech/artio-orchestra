@@ -90,7 +90,7 @@ def test_dead_letter_inspect_dispatches_with_machine_readable_output(
     monkeypatch, capsys
 ) -> None:
     monkeypatch.setattr(
-        "artio_orchestra_cli.app.kafka_bus_from_environment", lambda: InMemoryBus()
+        "artio_orchestra_cli.app.bus_from_environment", lambda replay, dead_letter_id: InMemoryBus()
     )
 
     exit_code = main([

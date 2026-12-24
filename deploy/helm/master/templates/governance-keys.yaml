@@ -1,0 +1,14 @@
+{{- with include "artio-orchestra-master.governanceKeys" . | fromJson }}
+{{- /* Public keys: nothing here is a secret. */}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "artio-orchestra-master.name" $ }}-governance-keys
+  labels:
+    {{- include "artio-orchestra-master.labels" $ | nindent 4 }}
+data:
+  {{- range $id, $pem := . }}
+  {{ $id }}.pem: |
+    {{- $pem | trim | nindent 4 }}
+  {{- end }}
+{{- end }}

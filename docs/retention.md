@@ -50,7 +50,7 @@ On the PostgreSQL transport this means:
 
 - **An idle consumer group keeps its topic's messages.** That is what lets an Agent return after a long absence. When you retire an Agent, remove its groups, or its project's topics grow: `DELETE FROM artio_orchestra_bus_offsets WHERE consumer_group IN ('artio-orchestra-agent-<id>', 'artio-orchestra-agent-<id>-control')`.
 - **An Agent becomes known at its first poll.** A dispatch to an Agent that has never connected can be purged after the retention period, if another Agent of the project has read the topic.
-- **Dead letters are never purged** (topic `artio-orchestra.<tenant>.dead-letter`). No consumer group reads them on this transport, and the row is the only copy of the message that failed. Delete them once you have dealt with them.
+- **Dead letters are never purged** (topic `artio-orchestra.<tenant>.dead-letter`). The row is the only copy of the message that failed. No consumer group reads them, and `artio-orchestra dead-letter inspect` and `replay --dead-letter-id` join none. `replay` without an id does: what it has replayed is then purged like any other message once past the retention period. Delete the rest once you have dealt with them.
 
 ### Clearing dead letters that were never errors
 

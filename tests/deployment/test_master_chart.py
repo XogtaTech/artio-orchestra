@@ -361,3 +361,60 @@ def test_chart_renders_with_the_values_of_an_earlier_release(
     assert settings["outcome-consumer"] == {
         **run_history, "ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS": audit_days}
     assert "audit-log-verify" in rendered
+
+
+PEM = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=\n-----END PUBLIC KEY-----\n"
+
+
+def _outcome_consumer(rendered):
+    documents = [item for item in yaml.safe_load_all(rendered) if item]
+    [pod] = [item["spec"]["template"] for item in documents
+             if item["kind"] == "Deployment" and item["metadata"]["name"].endswith("-outcome-consumer")]
+    [container] = pod["spec"]["containers"]
+    maps = {item["metadata"]["name"]: item["data"] for item in documents if item["kind"] == "ConfigMap"}
+    return pod, {item["name"]: item.get("value") for item in container["env"]}, container, maps
+
+
+def test_the_outcome_consumer_verifies_evidence_with_the_keys_it_is_given(tmp_path) -> None:
+    values = yaml.safe_load(read("values.yaml"))
+    (tmp_path / "agent.pem").write_text(PEM)
+    _, rendered = _render(
+        tmp_path, values, "--set-file", "master.governance.verificationKeys.src-1=" + str(tmp_path / "agent.pem"),
+        "--set", "master.governance.sourceKeys.src-2=src-1")
+    pod, env, container, maps = _outcome_consumer(rendered)
+
+    [volume] = [item for item in pod["spec"]["volumes"] if item["name"] == "governance-keys"]
+    [mount] = [item for item in container["volumeMounts"] if item["name"] == "governance-keys"]
+    assert json.loads(env["ARTIO_ORCHESTRA_GOVERNANCE_VERIFICATION_KEYS"]) == {
+        "src-1": mount["mountPath"] + "/src-1.pem"}
+    assert json.loads(env["ARTIO_ORCHESTRA_GOVERNANCE_SOURCE_KEYS"]) == {"src-2": "src-1"}
+    assert maps[volume["configMap"]["name"]]["src-1.pem"].strip() == PEM.strip()
+
+    # A changed key is read only at start, so it must restart the pod.
+    (tmp_path / "other").mkdir()
+    values["master"]["governance"]["verificationKeys"] = {"src-1": PEM.replace("Gb9E", "Gb9F")}
+    changed, *_ = _outcome_consumer(_render(tmp_path / "other", values)[1])
+    assert changed["metadata"]["annotations"] != pod["metadata"]["annotations"]
+
+
+@pytest.mark.parametrize("governance", ("absent", None, {}, {"verificationKeys": {}}))
+def test_without_evidence_keys_the_outcome_consumer_is_as_it_was(tmp_path, governance) -> None:
+    # "absent" is `helm upgrade --reuse-values` from any earlier chart.
+    values = yaml.safe_load(
+        (REPOSITORY_ROOT / "tests/fixtures/master-chart-values-v1.6.5.yaml").read_text(encoding="utf-8"))
+    if governance != "absent":
+        values["master"]["governance"] = governance
+    pod, env, container, maps = _outcome_consumer(_render(tmp_path, values)[1])
+
+    assert not any("GOVERNANCE" in name for name in env)
+    assert "annotations" not in pod["metadata"]
+    assert "governance-keys" not in json.dumps([pod["spec"], container, maps])
+
+
+def test_the_first_keys_can_be_given_with_reused_values(tmp_path) -> None:
+    values = yaml.safe_load(
+        (REPOSITORY_ROOT / "tests/fixtures/master-chart-values-v1.6.5.yaml").read_text(encoding="utf-8"))
+    (tmp_path / "agent.pem").write_text(PEM)
+    _, env, _, _ = _outcome_consumer(_render(
+        tmp_path, values, "--set-file", "master.governance.verificationKeys.src-1=" + str(tmp_path / "agent.pem"))[1])
+    assert "src-1" in env["ARTIO_ORCHESTRA_GOVERNANCE_VERIFICATION_KEYS"]

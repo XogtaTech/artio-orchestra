@@ -4,6 +4,7 @@ from typing import Callable, Mapping
 from uuid import NAMESPACE_URL, uuid5
 
 from artio_orchestra_core import ActionEvent, ActionType, JobAction, Outcome, OutcomeStatus
+from artio_orchestra_master import run_evidence
 from artio_orchestra_master.notifications import Notification
 from artio_orchestra_master.run_requests import RunRequest
 from artio_orchestra_master.scheduler import build_work_dispatch, scheduled_trigger_type
@@ -83,6 +84,14 @@ class NotificationEnqueuer:
             action_index,
         )
         body = "Run {} ended with {}".format(outcome.run_id, outcome.status.value)
+        evidence_error = (run_evidence.run_state(outcome) or {}).get("evidence_error")
+        if evidence_error and outcome.status in (OutcomeStatus.COMMITTED_PENDING, OutcomeStatus.FAILED):
+            body += ". Its evidence is not accepted: {}".format(evidence_error[:512])
+        if run_evidence.may_have_committed(outcome):
+            body += (
+                ". It may have committed rows, so nothing was run again. Look in the destination "
+                "before you do."
+            )
         if outcome.status is OutcomeStatus.COMMITTED_PENDING:
             body += (
                 ". Its rows are in the destination: do not run it again or resend them. "
@@ -207,14 +216,17 @@ class PostRunActionExecutor:
         policy = getattr(job, "recovery_policy", None)
         policy_actions = policy.actions_for(outcome) if policy is not None else ()
         actions = tuple(scheduled.actions) + policy_actions
-        alert_only = outcome.status is OutcomeStatus.COMMITTED_PENDING
+        alert_only = (
+            outcome.status is OutcomeStatus.COMMITTED_PENDING or run_evidence.may_have_committed(outcome)
+        )
         for index, action in enumerate(actions):
             if action.on not in events:
                 continue
             if alert_only and action.action_type is not ActionType.NOTIFY:
                 # A committed-pending run is alerted on and nothing else: a
                 # rerun or a compensating job would act on rows that are
-                # already in the destination, and a signal would release
+                # already in the destination (or, for a failed run that was
+                # killed, may be), and a signal would release
                 # what waits on a run that has not finished.
                 continue
             project_id = outcome.envelope.project_id

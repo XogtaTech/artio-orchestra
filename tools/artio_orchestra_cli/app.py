@@ -12,7 +12,7 @@ from artio_orchestra_master import (
     PostgresEnvironmentRegistry,
     TargetEnvironment,
 )
-from artio_orchestra_cli.dead_letters import kafka_bus_from_environment, process_dead_letters
+from artio_orchestra_cli.dead_letters import bus_from_environment, process_dead_letters
 from artio_orchestra_cli.demo import seed as seed_hello_world_jobs
 from artio_orchestra_cli import audit_log, evidence_archive, signed_bundle
 
@@ -191,7 +191,7 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--file", type=Path, required=True, dest="definition_path")
 
     dead_letter = commands.add_parser(
-        "dead-letter", help="Inspect or replay quarantined Kafka records"
+        "dead-letter", help="Inspect or replay quarantined records, on Kafka or PostgreSQL"
     )
     dead_letter_commands = dead_letter.add_subparsers(
         dest="dead_letter_command", required=True
@@ -200,6 +200,9 @@ def _parser() -> argparse.ArgumentParser:
         command = dead_letter_commands.add_parser(name)
         command.add_argument("--tenant-id", required=True)
         command.add_argument("--limit", type=int, default=10)
+        command.add_argument(
+            "--dead-letter-id", help="this one only (PostgreSQL transport)"
+        )
         command.add_argument(
             "--consumer-group",
             default="artio-orchestra-dead-letter-operator-{}".format(name),
@@ -257,12 +260,13 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
             report = validate_schemas(parsed.repository_root)
         elif parsed.command == "dead-letter":
             report = process_dead_letters(
-                kafka_bus_from_environment(),
+                bus_from_environment(parsed.dead_letter_command == "replay", parsed.dead_letter_id),
                 ContractCodec(parsed.repository_root),
                 parsed.tenant_id,
                 parsed.consumer_group,
                 parsed.limit,
                 replay=parsed.dead_letter_command == "replay",
+                dead_letter_id=parsed.dead_letter_id,
             )
         elif parsed.command == "demo":
             report = seed_hello_world_jobs(
@@ -301,7 +305,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         print("{} {} dead-letter record(s).".format(action, len(report)))
         for record in report:
             print(
-                "{dead_letter_id}\t{source_topic}\t{error_type}\t{payload_size} bytes".format(
+                "{dead_letter_id}\t{source_topic}\t{error_type}\t{error_message}\t{payload_size} bytes".format(
                     **record
                 )
             )

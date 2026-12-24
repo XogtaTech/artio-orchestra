@@ -67,6 +67,43 @@ of an Agent could also receive one dispatch at once, and both ran the job.
 - docs/retention.md ("Clearing dead letters that were never errors") says how to
   tell the old ones apart and remove them.
 
+### Fixed: a governed run whose evidence is missing or refused now ends
+
+The refusal stands: nothing is signed or imported, and the run is not a
+success. But it used to stay `RUNNING`, which blocks its job, and an Agent
+whose job left no bundle stopped, and ran the job again when it restarted.
+docs/governance-handoff.md ("Evidence that is missing or refused") has the
+rules.
+
+- **The Agent** ends a run that left no bundle it can sign. A job that exited
+  0, or whose `run-state.json` says it committed, is `COMMITTED_PENDING`, and
+  its evidence can still be delivered. Any other has `FAILED`. One that was
+  killed or timed out may have committed, so the Master alerts on it and
+  neither retries nor compensates it, whatever the job configures. This
+  includes a governed job stopped by its own timeout, which was retried.
+- **The Master** ends a run whose evidence it refuses: a success becomes
+  `COMMITTED_PENDING`, a failure stays `FAILED`. The run's `evidence` is
+  `REJECTED`, and `run_state.evidence_error`, the console and the alert say
+  why. The same holds when every attempt to fetch or store the evidence failed.
+- **`artio-orchestra dead-letter`** works on the PostgreSQL transport. Fix the
+  cause (register the dataset, add the key) and replay the outcome: the run
+  becomes what the Agent reported. `--dead-letter-id` replays one and leaves the
+  rest. A run left `RUNNING` by an earlier version ends the same way.
+- Upgrade the Master before the Agents: an earlier Master would retry a failed
+  run that may have committed.
+
+### Added: evidence keys in the Master chart
+
+- `master.governance.verificationKeys` and `sourceKeys`. Until now a
+  Deployment had to be patched for the Master to verify any evidence.
+  `--set-file master.governance.verificationKeys.<agent id>=agent.pem` works
+  with `--reuse-values`.
+
+### Docs
+
+- The quickstart said a job can run without a schedule. It cannot: the schedule
+  holds its routing.
+
 ### Fixed: the retention purge keeps up with a busy installation
 
 Each purge removed at most 1,000 rows an hour from a table, so a site writing

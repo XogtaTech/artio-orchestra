@@ -123,6 +123,17 @@ master:
     # or ten while rows are overdue.
     batchSize: 1000
     purgeIntervalSeconds: 3600
+  # The keys the Master verifies evidence with. A governed run's bundle is
+  # refused, and the run stays committed-pending, until its Agent's key is
+  # here (docs/governance-handoff.md).
+  governance:
+    # Key id -> the public key's PEM. The key id is the Agent's id unless the
+    # Agent sets ARTIO_ORCHESTRA_GOVERNANCE_SIGNING_KEY_ID:
+    #   --set-file master.governance.verificationKeys.finance-agent=agent.pem
+    verificationKeys: {}
+    # Agent id -> the key id to trust it under, where the two differ, as they
+    # do while a key is rotated. Empty: an Agent signs under its own id.
+    sourceKeys: {}
   networkPolicy:
     ingressEnabled: true
     apiIngressNamespaceSelector: {}

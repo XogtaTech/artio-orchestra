@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -193,3 +194,34 @@ def work_request() -> WorkDispatch:
             details={"calendar": "us-business-days"},
         ),
     )
+
+
+def test_agent_goes_on_after_a_governed_job_leaves_no_evidence(tmp_path) -> None:
+    from artio_orchestra_agent.governance import GovernanceHandoffManager
+    from tests.unit.test_governance_handoff import governed_plan
+
+    bus = InMemoryBus()
+    codec = ContractCodec(REPOSITORY_ROOT)
+    ran = []
+
+    def run_job(command, environment, timeout, extra_attributes):
+        ran.append(command)
+        return DriverResult(exit_code=0)
+
+    agent = WorkConsumer(
+        agent_id="finance-agent-a", tenant_id="xogta", project_id="finance", bus=bus, codec=codec,
+        driver=LocalCommandDriver(run_job, governance=GovernanceHandoffManager(tmp_path)),
+        reporter=OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),
+    )
+    for extra in (governed_plan().extra_attributes, b""):
+        work = work_request()
+        bus.publish(TopicNames.work("xogta", "finance"), "finance", codec.encode(replace(
+            work, launch_spec=replace(work.launch_spec, runtime_identity_ref="irsa:finance-runner"), envelope=replace(
+                work.envelope, message_id=str(uuid4()), target="finance-agent-a", extra_attributes=extra),
+        )))
+
+    # Neither raises, and the first is not run again.
+    assert agent.process_once().status is OutcomeStatus.COMMITTED_PENDING
+    assert agent.process_once().status is OutcomeStatus.SUCCESS
+    assert agent.process_once() is None
+    assert len(ran) == 2

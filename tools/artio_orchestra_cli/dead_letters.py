@@ -1,9 +1,11 @@
 import hashlib
 import os
-from typing import Dict, List, Mapping
+from typing import Dict, List, Mapping, Optional
 
 from artio_orchestra_core import ContractCodec, secretenv
 from artio_orchestra_kafka import KafkaBus, KafkaClientConfig, MessageBus, TopicNames
+from artio_orchestra_kafka.bus import BusRecord
+from artio_orchestra_kafka.postgres_bus import PostgresBus
 
 
 def process_dead_letters(
@@ -13,16 +15,21 @@ def process_dead_letters(
     consumer_group: str,
     limit: int,
     replay: bool = False,
+    dead_letter_id: Optional[str] = None,
 ) -> List[Dict[str, object]]:
     if limit < 1:
         raise ValueError("limit must be at least 1")
+    if dead_letter_id is not None and not isinstance(bus, PostgresDeadLetters):
+        raise ValueError("--dead-letter-id is for the PostgreSQL transport; Kafka reads its topic in order")
     records = []
     topic = TopicNames.dead_letters(tenant_id)
-    for _ in range(limit):
+    while len(records) < limit:
         record = bus.poll(topic, consumer_group)
         if record is None:
             break
         dead_letter = codec.decode_dead_letter(record.value)
+        if dead_letter_id is not None and dead_letter.dead_letter_id != dead_letter_id:
+            continue
         if dead_letter.tenant_id != tenant_id:
             raise ValueError("dead-letter tenant does not match requested tenant")
         if not dead_letter.source_topic.startswith("artio-orchestra.{}.".format(tenant_id)):
@@ -51,7 +58,71 @@ def process_dead_letters(
             "payload_sha256": hashlib.sha256(dead_letter.payload).hexdigest(),
             "replayed": replay,
         })
+    if dead_letter_id is not None and not records:
+        raise ValueError("no dead letter {} for tenant {}".format(dead_letter_id, tenant_id))
     return records
+
+
+class PostgresDeadLetters:
+    """The dead letters of a bus database, read without claiming them.
+
+    A consumer group that reads the topic lets the retention purge remove what
+    it has acknowledged, so ``inspect`` and a replay by id join none: a dead
+    letter is the only copy of its message. It starts after what the replay
+    group has replayed, or from the first when asked for one by id.
+    """
+
+    def __init__(self, dsn: str, after_group: Optional[str] = None) -> None:
+        import psycopg
+
+        self._bus = PostgresBus(dsn)
+        self._connection = psycopg.connect(dsn, autocommit=True)
+        self._after_group = after_group
+        self._last: Optional[int] = None
+
+    def poll(self, topic: str, consumer_group: str) -> Optional[BusRecord]:
+        if self._last is None:
+            row = self._connection.execute(
+                "SELECT committed_offset FROM artio_orchestra_bus_offsets WHERE topic = %s AND consumer_group = %s",
+                (topic, self._after_group or ""),
+            ).fetchone()
+            self._last = row[0] if row else 0
+        row = self._connection.execute(
+            """
+            SELECT offset_id, key, payload FROM artio_orchestra_bus_messages
+            WHERE topic = %s AND offset_id > %s ORDER BY offset_id LIMIT 1
+            """,
+            (topic, self._last),
+        ).fetchone()
+        if row is None:
+            return None
+        self._last = row[0]
+        return BusRecord(topic=topic, key=row[1], value=bytes(row[2]), offset=row[0])
+
+    def acknowledge(self, record: BusRecord, consumer_group: str) -> None:
+        """Nothing was claimed."""
+
+    def publish(self, topic: str, key: str, value: bytes) -> BusRecord:
+        return self._bus.publish(topic, key, value)
+
+
+def bus_from_environment(
+    replay: bool, dead_letter_id: Optional[str] = None, environment: Mapping[str, str] = os.environ,
+):
+    """The bus of the transport the Master runs on (ARTIO_ORCHESTRA_TRANSPORT)."""
+    transport = environment.get("ARTIO_ORCHESTRA_TRANSPORT", "kafka").strip().lower() or "kafka"
+    if transport == "kafka":
+        return kafka_bus_from_environment(environment)
+    if transport != "postgres":
+        raise ValueError("ARTIO_ORCHESTRA_TRANSPORT must be kafka or postgres")
+    dsn = secretenv.require("ARTIO_ORCHESTRA_BUS_DATABASE", environment, dsn=True)
+    if dead_letter_id is not None:
+        return PostgresDeadLetters(dsn)
+    return PostgresBus(dsn, idle_pause_seconds=0) if replay else PostgresDeadLetters(dsn, after_group=REPLAY_GROUP)
+
+
+#: The consumer group ``replay`` reads the dead letters in.
+REPLAY_GROUP = "artio-orchestra-dead-letter-operator-replay"
 
 
 def kafka_bus_from_environment(

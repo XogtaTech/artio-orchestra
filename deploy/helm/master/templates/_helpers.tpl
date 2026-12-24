@@ -206,6 +206,29 @@ values.yaml documents.
 {{- (.Values.master.retention | default dict).auditDays | default 365 | int64 -}}
 {{- end }}
 
+{{/*
+The evidence verification keys. `helm upgrade --reuse-values` from a chart
+before v1.6.7 brings values without master.governance.
+*/}}
+{{- define "artio-orchestra-master.governanceKeys" -}}
+{{- (.Values.master.governance | default dict).verificationKeys | default dict | toJson -}}
+{{- end }}
+
+{{- define "artio-orchestra-master.governanceEnv" -}}
+{{- $files := dict -}}
+{{- range $id, $pem := include "artio-orchestra-master.governanceKeys" . | fromJson -}}
+{{- $_ := set $files $id (printf "/var/run/artio-orchestra/governance-keys/%s.pem" $id) -}}
+{{- end -}}
+{{- if $files }}
+- name: ARTIO_ORCHESTRA_GOVERNANCE_VERIFICATION_KEYS
+  value: {{ $files | toJson | quote }}
+{{- with (.Values.master.governance | default dict).sourceKeys }}
+- name: ARTIO_ORCHESTRA_GOVERNANCE_SOURCE_KEYS
+  value: {{ . | toJson | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+
 {{- define "artio-orchestra-master.retentionPurgeEnv" -}}
 - name: ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE
   value: {{ (.Values.master.retention | default dict).batchSize | default 1000 | int64 | quote }}

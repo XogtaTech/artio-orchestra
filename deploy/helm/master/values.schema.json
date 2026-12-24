@@ -560,6 +560,29 @@
           },
           "additionalProperties": false
         },
+        "governance": {
+          "type": "object",
+          "properties": {
+            "verificationKeys": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,247}$"
+              },
+              "additionalProperties": {
+                "type": "string",
+                "pattern": "^\\s*-----BEGIN PUBLIC KEY-----"
+              }
+            },
+            "sourceKeys": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         "networkPolicy": {
           "type": "object",
           "required": [

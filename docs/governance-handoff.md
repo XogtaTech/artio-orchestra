@@ -28,10 +28,17 @@ Ed25519 private PEM from `ARTIO_ORCHESTRA_GOVERNANCE_SIGNING_KEY`; its
 public PEM paths. By default an outcome source must equal its attestation key
 ID; rotations can use `ARTIO_ORCHESTRA_GOVERNANCE_SOURCE_KEYS`, a JSON object mapping
 source IDs to trusted key IDs. Private key bytes never enter Kafka metadata.
+The Master chart sets both from `master.governance`:
+
+```sh
+helm upgrade artio-orchestra-master deploy/helm/master --reuse-values \
+  --set-file master.governance.verificationKeys.finance-agent=agent.pem
+```
 
 Inline and URI bundles are verified before any governance write. Invalid
 schema, fields, tenant/project/run linkage, correlation, signature, or missing
-URI configuration raises a governance rejection and is sent to dead letters.
+URI configuration raises a governance rejection: the run ends saying so, and
+the outcome is kept as a dead letter ("Evidence that is missing or refused").
 Resolver and database operational failures retain the normal durable retry
 path. Local context, evidence, and spool directory are deleted after collection
 or failed reporting so governed executions do not accumulate temporary files.
@@ -135,8 +142,7 @@ the bundle.
 
 For a governed run, a missing bundle on exit 3 is evidence still to come, not
 a broken handoff: nothing is signed, the outcome says evidence is pending, and
-the spool is removed as usual. (A non-zero exit other than 3 without a bundle
-is still refused.) If the bundle was written, it is signed and imported as
+the spool is removed as usual. If the bundle was written, it is signed and imported as
 always, and the run stays `COMMITTED_PENDING` for what else is pending (a
 checkpoint is recorded by artio-run's next run of the contract); submit the
 bundle again, as below, to close the run once nothing is left.
@@ -155,6 +161,36 @@ What `COMMITTED_PENDING` means in the Master:
 | Dependants | Wait. `COMMITTED_PENDING` satisfies none of the `SUCCESS`, `FAILURE` or `DONE` conditions (`STARTED` is met), and a dependency-only job gets no slot. They run when the run becomes `SUCCESS`, for the run's own completion time, or after the job's next run. |
 | Alerts | `NOTIFY` actions configured on `FAILURE`, and a recovery policy's `escalationChannels`, fire once; the message says the rows must not be resent and how to deliver what is pending. |
 | Control file | Marked used, as on success: it must not release the same window again. |
+
+### Evidence that is missing or refused
+
+A governed run is never a success without evidence the Master has accepted.
+It does end, so its job is not blocked and the Agent goes on to its next one.
+
+**The job left no bundle the Agent can sign** (none, not valid, or no key to
+sign with). Nothing is signed. The run ends by what the Agent can tell:
+
+| The job | The run | Retried |
+|---|---|---|
+| exited 0, or its `run-state.json` says the data committed | `COMMITTED_PENDING` | Never |
+| failed, and `run-state.json` says nothing committed, or it never started an artio-run run | `FAILED` | As the job configures |
+| was killed or timed out, or its run left no state to read | `FAILED`, `rows_must_not_be_resent` | Never: it may have committed. As for `COMMITTED_PENDING`, only `NOTIFY` actions and escalation channels fire. Look in the destination, then run it. |
+
+`run_state.evidence_error` on the run says what was wrong with the evidence.
+
+**The Master refused the bundle that arrived** (its signature, its dataset, a
+key that is not configured). A run reported as a success becomes
+`COMMITTED_PENDING`; one that failed stays `FAILED`. Its `evidence` is
+`REJECTED` and `run_state.evidence_error` says why. The same holds when every
+attempt to fetch or store the bundle failed. The outcome is in the dead letters
+as the Agent sent it: fix the cause, for example by registering the dataset or
+adding the Agent's key, and replay it. The run then becomes what the Agent
+reported.
+
+```sh
+artio-orchestra dead-letter inspect --tenant-id xogta
+artio-orchestra dead-letter replay --tenant-id xogta --dead-letter-id <id>
+```
 
 ### Delivering the evidence later
 
@@ -203,13 +239,15 @@ consumer then verifies the signature against the key of the Agent that ran the
 job — the same verification as evidence arriving with a run — imports the
 bundle and moves the run to `SUCCESS`, keeping its original completion time and
 exit code; success actions run then, and dependants are released. A bundle
-whose signature does not verify is quarantined to dead letters with the reason,
-and the run stays `COMMITTED_PENDING`.
+whose signature does not verify is quarantined to dead letters, and the run
+stays `COMMITTED_PENDING`, its `evidence` `REJECTED` with the reason. Submit the
+right one.
 
 ### What the console and API show
 
 `GET /projects/{project_id}/runs` and `/runs/{run_id}` carry `evidence` for a
-run that has any: `evidence` (`DELIVERED`, `PENDING` or `NOT_REQUESTED`),
+run that has any: `evidence` (`DELIVERED`, `PENDING`, `REJECTED`, `MISSING` for a
+failed run that left none, or `NOT_REQUESTED`),
 `pending`, artio-run's `native_run_id` and `run_state` (with its guidance), and
 the bundle's `delivery` (data, checkpoint, `rows_must_not_be_resent`) and `dq`
 — every verdict with its reason, so `not_applicable` (nothing to compare) and
