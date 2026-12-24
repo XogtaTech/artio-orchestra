@@ -2,6 +2,8 @@ from datetime import datetime, timedelta, timezone
 
 import psycopg
 import pytest
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from artio_orchestra_master.retention import (
     MasterRetentionCoordinator,
@@ -9,7 +11,11 @@ from artio_orchestra_master.retention import (
     RetentionReport,
     PostgresRetentionMetrics,
 )
+from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
 from artio_orchestra_master.audit import PostgresAuditStore
+from artio_orchestra_master.dispatch_outbox import PostgresDispatchOutbox
+from artio_orchestra_master.notifications import PostgresNotificationOutbox
+from artio_orchestra_master.state_store import PostgresSchedulerStateStore
 from tests.unit.test_audit_chain import _tamper
 
 
@@ -146,6 +152,108 @@ def test_an_audit_backlog_drains_in_batches_and_brings_the_next_run_forward(monk
     assert len(state.calls) == 3
     coordinator.run_once(now + timedelta(hours=1))
     assert len(state.calls) == 6
+
+
+def test_every_table_behind_gets_a_batch_in_turn_until_it_catches_up(monkeypatch) -> None:
+    import artio_orchestra_master.retention as retention
+
+    order = []
+
+    class Table:
+        def __init__(self, **overdue):
+            self.overdue = overdue
+
+        def __getattr__(self, name):
+            if name not in self.overdue:
+                raise AttributeError(name)
+
+            def purge(cutoff, limit):
+                count = min(limit, self.overdue[name])
+                self.overdue[name] -= count
+                order.append(name)
+                return count
+
+            return purge
+
+    clock = iter(range(1000))
+    monkeypatch.setattr(retention, "monotonic", lambda: next(clock) * 0.4)  # three passes a run
+    coordinator = MasterRetentionCoordinator(
+        RetentionPolicy(batch_size=10),
+        state_store=Table(purge_runs=45, purge_consumed_events=5, purge_released_reservations=20),
+        dispatch_outbox=Table(purge_sent=31),
+    )
+    now = datetime(2026, 7, 30, tzinfo=timezone.utc)
+
+    assert coordinator.run_once(now).purged == {
+        "scheduler_runs": 30, "scheduler_events": 5, "resource_reservations": 20, "dispatch_outbox": 30,
+    }
+    assert order[:4] == [
+        "purge_runs", "purge_consumed_events", "purge_released_reservations", "purge_sent"]
+    assert coordinator.purge_interval_seconds == 10
+    # The early run visits only the tables still behind.
+    assert coordinator.run_once(now + timedelta(seconds=10)).purged == {
+        "scheduler_runs": 15, "dispatch_outbox": 1}
+    assert coordinator.purge_interval_seconds == 3600
+
+
+def _overdue_rows(dsn) -> None:
+    """Two overdue rows in every table the retention settings cover."""
+    old = "2026-01-0{}T00:00:00+00:00"
+    with psycopg.connect(dsn) as connection:
+        for day in ("1", "2"):
+            at = old.format(day)
+            connection.execute(
+                "INSERT INTO scheduler_runs (project_id, run_id, job_id, correlation_id, status, ended_at, "
+                "metrics_json, outputs_json, artifact_refs_json, produced_datasets_json, "
+                "downstream_signals_json, updated_at) "
+                "VALUES ('p', %s, 'j', 'c', 'SUCCESS', %s, '{}', '{}', '[]', '[]', '[]', %s)", (day, at, at))
+            connection.execute("INSERT INTO scheduler_events VALUES ('p', 'e', %s, %s, %s)", (day, at, at))
+            connection.execute("INSERT INTO scheduler_event_consumptions VALUES ('p', %s, 'u', %s)", (day, at))
+            connection.execute(
+                "INSERT INTO scheduler_resource_reservations VALUES (%s, 'r', 'p', 'j', 1, %s, %s, %s)",
+                (day, day, at, at))
+            connection.execute(
+                "INSERT INTO dispatch_outbox (dispatch_id, project_id, topic, message_key, message_value, "
+                "created_at, status, sent_at) VALUES (%s, 'p', 't', 'k', '', %s, 'SENT', %s)", (day, at, at))
+            connection.execute(
+                "INSERT INTO notification_outbox (notification_id, project_id, channel, subject, message, "
+                "created_at, status) VALUES (%s, 'p', 'c', 's', 'm', %s, 'SENT')", (day, at))
+            connection.execute(
+                "INSERT INTO agent_executions (message_id, run_id, runtime_type, started_at, status, completed_at) "
+                "VALUES (%s, 'r', 'PYTHON', %s, 'COMPLETED', %s)", (day, at, at))
+
+
+@pytest.mark.parametrize(("store", "purge", "table"), (
+    (PostgresSchedulerStateStore, "purge_runs", "scheduler_runs"),
+    (PostgresSchedulerStateStore, "purge_consumed_events", "scheduler_events"),
+    (PostgresSchedulerStateStore, "purge_released_reservations", "scheduler_resource_reservations"),
+    (PostgresDispatchOutbox, "purge_sent", "dispatch_outbox"),
+    (PostgresNotificationOutbox, "purge_sent", "notification_outbox"),
+    (PostgresExecutionStore, "purge_completed", "agent_executions"),
+))
+def test_two_purges_at_once_take_different_rows(postgres_dsn, store, purge, table) -> None:
+    for each in (PostgresSchedulerStateStore, PostgresDispatchOutbox, PostgresNotificationOutbox,
+                 PostgresExecutionStore):
+        each(postgres_dsn)
+    _overdue_rows(postgres_dsn)
+    # The second waits at most two seconds for a lock, so a purge that queues
+    # behind the first fails here instead of hanging.
+    second = store(make_conninfo(
+        postgres_dsn, options=conninfo_to_dict(postgres_dsn)["options"] + " -c lock_timeout=2000"))
+    cutoff = datetime(2026, 7, 1, tzinfo=timezone.utc)
+    with psycopg.connect(postgres_dsn) as first:
+        # The first purge, mid-transaction: it has taken the oldest row.
+        first.execute(sql.Composed([
+            sql.SQL("DELETE FROM "), sql.Identifier(table),
+            sql.SQL(" WHERE ctid = (SELECT min(ctid) FROM "), sql.Identifier(table), sql.SQL(")"),
+        ]))
+        assert getattr(second, purge)(cutoff, 1) == 1
+    with psycopg.connect(postgres_dsn) as connection:
+        left = sql.Composed([sql.SQL("SELECT count(*) FROM "), sql.Identifier(table)])
+        assert connection.execute(left).fetchone()[0] == 0
+        if table == "scheduler_events":
+            assert connection.execute(
+                "SELECT occurrence_id FROM scheduler_event_consumptions").fetchall() == [("1",)]
 
 
 def test_a_purge_at_the_audit_boundary_leaves_a_verifiable_chain(postgres_dsn) -> None:

@@ -19,9 +19,15 @@ The scheduled cleanup loops cover these domains:
 - Sent notification outbox rows.
 - Operator audit records, each purge leaving a checkpoint (see [Operator audit log](#operator-audit-log)).
 
-`ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS` (default 365) controls the age of operator audit records and nothing else. `ARTIO_ORCHESTRA_RETENTION_DAYS` controls the age of everything else in the list, `ARTIO_ORCHESTRA_RETENTION_PURGE_INTERVAL_SECONDS` controls the cleanup interval, and `ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE` bounds each store operation. Defaults are 30 days, one hour, and 1000 rows. Both ages are whole days, at least 1.
+`ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS` (default 365) controls the age of operator audit records and nothing else. `ARTIO_ORCHESTRA_RETENTION_DAYS` controls the age of everything else in the list, `ARTIO_ORCHESTRA_RETENTION_PURGE_INTERVAL_SECONDS` controls the cleanup interval, and `ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE` is the number of rows a purge removes from one table in one transaction. Defaults are 30 days, one hour, and 1000 rows. Both ages are whole days, at least 1.
 
-The Master chart sets them from `master.retention.days` and `master.retention.auditDays`. The outcome consumer purges the audit log, so outside the chart set `ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS` there. An Agent reads `ARTIO_ORCHESTRA_RETENTION_DAYS` from its own environment for its execution journal.
+A cleanup run takes one batch from each table in turn, and goes round again among those still behind, for about a second in all; every table gets at least one batch. While any table still has overdue rows, the next run follows ten seconds later, for those tables only, instead of after the full interval. A backlog, or a shortened retention period, therefore drains by itself.
+
+Every purge finds its rows by an index on their age, or for the audit log by one probe per project. Processes that purge the same table at once (the scheduler and the outcome consumer, or an Agent's replicas) each take different rows: a purge skips what another has locked, and does not wait for it. (Purges of one project's audit log take turns.) A purge locks only the rows it removes, which are finished, and never takes the lock under which the scheduler claims work.
+
+Measured on PostgreSQL 17.12 with default settings in a container on a laptop, one million rows in each of the five Master tables and half of them overdue: the scheduler, the outcome consumer and notification delivery, purging at the same time, removed the 2.5 million overdue rows in 56 seconds. A batch took 3 to 5 ms (median, by table). A concurrent writer's median stayed at 6 ms, its 99th percentile went from 9 to 14 ms, and its slowest write from 14 to 213 ms.
+
+The Master chart sets them from `master.retention.days`, `auditDays`, `batchSize` and `purgeIntervalSeconds`. The outcome consumer purges the audit log, so outside the chart set `ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS` there. An Agent reads the same variables, except the audit one, from its own environment for its execution journal.
 
 ## Live Projections
 
@@ -139,7 +145,7 @@ SELECT pg_total_relation_size('operator_audit_records') / greatest(count(*), 1) 
 
 **The chain.** Each project's records are numbered from 1 and linked: `record_sha256` is the SHA-256 of the previous record's digest followed by `operator-audit-record-v1`, the project, the number, `audit_id`, `request_id`, `occurred_at`, `operator_id`, `method`, `path` and `status_code`, each written as `<length in UTF-8 bytes>:<value>`. The first record's predecessor is 64 zeros. A database trigger does this at insert, holding a lock on the project's row in `operator_audit_chains`, so any number of API replicas extend one chain; projects do not wait for each other. A second trigger refuses to update a record or to delete one that no purge checkpoint covers.
 
-**Purges.** Each run removes overdue records in batches of `ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE`, each its own transaction, for up to one second; while any remain, the next run follows ten seconds later instead of after the full interval. A shortened retention period therefore drains by itself. The purge removes a project's oldest records in chain order and first writes a row to `operator_audit_checkpoints`: the range and number of records removed, the last one's digest, the cutoff and the time. The remaining records continue from that digest. Checkpoints are linked to each other and are never purged. A purge verifies what it removes; if something does not verify, the purge still runs, the checkpoint records it, and every later verification reports it.
+**Purges.** The log is purged in batches like the other tables (see [Purge Domains](#purge-domains)). The purge removes a project's oldest records in chain order and first writes a row to `operator_audit_checkpoints`: the range and number of records removed, the last one's digest, the cutoff and the time. The remaining records continue from that digest. Checkpoints are linked to each other and are never purged. A purge verifies what it removes; if something does not verify, the purge still runs, the checkpoint records it, and every later verification reports it.
 
 **Anchors.** `evidence-archive export` writes each chain's head (last record and last checkpoint) to the write-once archive when it has moved:
 

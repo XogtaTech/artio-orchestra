@@ -148,6 +148,27 @@ def test_agent_role_takes_work_and_reports_but_cannot_administer(bus_database) -
             store.close()
 
 
+def test_an_agent_upgraded_before_the_master_starts_without_the_purge_index(bus_database, caplog) -> None:
+    from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
+
+    PostgresBus(bus_database["owner"], idle_pause_seconds=0.0, agent_journal=True).close()
+    with psycopg.connect(bus_database["admin"], autocommit=True) as admin:
+        for statement in _grant_statements(bus_database["agent_role"]):
+            admin.execute(statement)
+        admin.execute("DROP INDEX idx_agent_executions_completed_at")  # as v1.6.6 left it
+        journal = PostgresExecutionStore(bus_database["agent"])
+        try:
+            assert "idx_agent_executions_completed_at is missing" in caplog.text
+            journal.start("m-1", "run-1", RuntimeType.PYTHON, NOW)
+            journal.complete("m-1", NOW)
+            assert journal.purge_completed(datetime(2100, 1, 1, tzinfo=timezone.utc)) == 1
+            PostgresBus(bus_database["owner"], idle_pause_seconds=0.0, agent_journal=True).close()
+            assert admin.execute(
+                "SELECT to_regclass('idx_agent_executions_completed_at')").fetchone()[0] is not None
+        finally:
+            journal.close()
+
+
 def test_grants_file_names_every_agent_table() -> None:
     text = GRANTS.read_text()
     for table in (

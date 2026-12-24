@@ -207,12 +207,13 @@ class PostgresNotificationOutbox:
             cursor = self._connection.execute(
                 """
                 DELETE FROM notification_outbox
-                WHERE ctid IN (
+                WHERE ctid = ANY (ARRAY(
                     SELECT ctid FROM notification_outbox
                     WHERE status = 'SENT' AND created_at < %s
                     ORDER BY created_at ASC
                     LIMIT %s
-                )
+                    FOR UPDATE SKIP LOCKED
+                ))
                 """,
                 (before.astimezone(timezone.utc).isoformat(), limit),
             )

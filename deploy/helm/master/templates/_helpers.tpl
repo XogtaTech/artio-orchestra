@@ -193,9 +193,10 @@ checkov.io/skip4: CKV_K8S_35=Only the Kafka SASL username, not a secret, is an e
 {{- end -}}
 
 {{/*
-The retention periods. `helm upgrade --reuse-values` from a chart before
-v1.6.6 brings values without master.retention, so each falls back to the
-default values.yaml documents.
+The retention settings. `helm upgrade --reuse-values` from a chart before
+v1.6.6 brings values without master.retention, and from v1.6.6 one without
+batchSize and purgeIntervalSeconds, so each falls back to the default
+values.yaml documents.
 */}}
 {{- define "artio-orchestra-master.retentionDays" -}}
 {{- (.Values.master.retention | default dict).days | default 30 | int64 -}}
@@ -203,4 +204,11 @@ default values.yaml documents.
 
 {{- define "artio-orchestra-master.auditRetentionDays" -}}
 {{- (.Values.master.retention | default dict).auditDays | default 365 | int64 -}}
+{{- end }}
+
+{{- define "artio-orchestra-master.retentionPurgeEnv" -}}
+- name: ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE
+  value: {{ (.Values.master.retention | default dict).batchSize | default 1000 | int64 | quote }}
+- name: ARTIO_ORCHESTRA_RETENTION_PURGE_INTERVAL_SECONDS
+  value: {{ (.Values.master.retention | default dict).purgeIntervalSeconds | default 3600 | int64 | quote }}
 {{- end }}
