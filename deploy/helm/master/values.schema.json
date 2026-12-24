@@ -72,7 +72,6 @@
         "observability",
         "health",
         "consumerRetry",
-        "retention",
         "networkPolicy",
         "scheduler",
         "notifications",
@@ -541,10 +540,6 @@
         },
         "retention": {
           "type": "object",
-          "required": [
-            "days",
-            "auditDays"
-          ],
           "properties": {
             "days": {
               "type": "integer",

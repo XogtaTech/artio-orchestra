@@ -1,6 +1,10 @@
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 
@@ -289,9 +293,63 @@ def test_chart_sets_run_history_and_audit_retention_separately() -> None:
     assert values["master"]["retention"] == {"days": 30, "auditDays": 365}
     for setting in ("days", "auditDays"):
         assert schema["properties"]["retention"]["properties"][setting] == {"type": "integer", "minimum": 1}
-    run_history = "ARTIO_ORCHESTRA_RETENTION_DAYS\n              value: {{ .Values.master.retention.days | int64 | quote }}"
+    run_history = "ARTIO_ORCHESTRA_RETENTION_DAYS\n              value: {{ include \"artio-orchestra-master.retentionDays\" . | quote }}"
     assert outcome.count(run_history) == 1
     assert control.count(run_history) == 2  # scheduler and notification delivery
     # The outcome consumer is the process that purges the audit log.
     assert ("ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS\n              "
-            "value: {{ .Values.master.retention.auditDays | int64 | quote }}") in outcome
+            "value: {{ include \"artio-orchestra-master.auditRetentionDays\" . | quote }}") in outcome
+
+
+def _render(tmp_path, chart_values, *options):
+    """Render the chart with ``chart_values`` as its only values.
+
+    That is what `helm upgrade --reuse-values` does: the release's earlier
+    values replace this chart's values.yaml, so nothing new in it is there.
+    The Airflow subchart is left out; it is fetched only after the tests run.
+    """
+    if shutil.which("helm") is None:
+        assert not os.environ.get("CI"), "CI renders the chart, so it needs helm"
+        pytest.skip("helm is not installed")
+    chart = tmp_path / "chart"
+    shutil.copytree(CHART_ROOT, chart, ignore=shutil.ignore_patterns("charts", "Chart.lock"))
+    metadata = yaml.safe_load((chart / "Chart.yaml").read_text(encoding="utf-8"))
+    del metadata["dependencies"]
+    (chart / "Chart.yaml").write_text(yaml.safe_dump(metadata), encoding="utf-8")
+    (chart / "values.yaml").write_text(yaml.safe_dump(chart_values), encoding="utf-8")
+    rendered = subprocess.run(
+        ["helm", "template", "release", str(chart), *options], capture_output=True, text=True)
+    assert rendered.returncode == 0, rendered.stderr
+    settings = {}
+    for document in yaml.safe_load_all(rendered.stdout):
+        if document and document["kind"] == "Deployment":
+            for container in document["spec"]["template"]["spec"]["containers"]:
+                settings[container["name"]] = {
+                    item["name"]: item.get("value") for item in container.get("env", ())
+                    if "RETENTION_DAYS" in item["name"]}
+    return settings, rendered.stdout
+
+
+@pytest.mark.parametrize(("retention", "days", "audit_days"), (
+    ("absent", "30", "365"),  # v1.6.5's values.yaml exactly
+    (None, "30", "365"),
+    ({}, "30", "365"),
+    ({"days": 7}, "7", "365"),
+    ({"auditDays": 1000000}, "30", "1000000"),
+))
+def test_chart_renders_with_the_values_of_a_v165_release(tmp_path, retention, days, audit_days) -> None:
+    values = yaml.safe_load(
+        (REPOSITORY_ROOT / "tests/fixtures/master-chart-values-v1.6.5.yaml").read_text(encoding="utf-8"))
+    assert "retention" not in values["master"]
+    if retention != "absent":
+        values["master"]["retention"] = retention
+    settings, rendered = _render(
+        tmp_path, values, "--set", "master.evidenceArchive.enabled=true",
+        "--set", "master.evidenceArchive.uri=s3://bucket/archive",
+        "--set", "master.evidenceArchive.s3RetentionDays=2555")
+
+    assert settings["outcome-consumer"] == {
+        "ARTIO_ORCHESTRA_RETENTION_DAYS": days, "ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS": audit_days}
+    assert settings["scheduler"] == settings["notification-delivery"] == {
+        "ARTIO_ORCHESTRA_RETENTION_DAYS": days}
+    assert "audit-log-verify" in rendered
