@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import psycopg
 import pytest
+from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from artio_orchestra_master.retention import (
@@ -242,10 +243,14 @@ def test_two_purges_at_once_take_different_rows(postgres_dsn, store, purge, tabl
     cutoff = datetime(2026, 7, 1, tzinfo=timezone.utc)
     with psycopg.connect(postgres_dsn) as first:
         # The first purge, mid-transaction: it has taken the oldest row.
-        first.execute("DELETE FROM {} WHERE ctid = (SELECT min(ctid) FROM {})".format(table, table))
+        first.execute(sql.Composed([
+            sql.SQL("DELETE FROM "), sql.Identifier(table),
+            sql.SQL(" WHERE ctid = (SELECT min(ctid) FROM "), sql.Identifier(table), sql.SQL(")"),
+        ]))
         assert getattr(second, purge)(cutoff, 1) == 1
     with psycopg.connect(postgres_dsn) as connection:
-        assert connection.execute("SELECT count(*) FROM {}".format(table)).fetchone()[0] == 0
+        left = sql.Composed([sql.SQL("SELECT count(*) FROM "), sql.Identifier(table)])
+        assert connection.execute(left).fetchone()[0] == 0
         if table == "scheduler_events":
             assert connection.execute(
                 "SELECT occurrence_id FROM scheduler_event_consumptions").fetchall() == [("1",)]
