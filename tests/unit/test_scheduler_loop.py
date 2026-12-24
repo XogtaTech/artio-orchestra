@@ -579,3 +579,15 @@ def test_manual_run_already_in_the_outbox_is_recorded_not_sent_again(postgres_ds
     record = requests.list_for_project("finance")[0]
     assert record.status == "DISPATCHED"
     assert record.message_id is not None
+
+
+def test_a_run_request_for_a_job_that_waits_for_a_file_is_rejected_not_dispatched(postgres_dsn) -> None:
+    """A FORCE_DOWNSTREAM action or a compensating job can still ask for one."""
+    requests, dispatcher = PostgresRunRequestStore(postgres_dsn), Dispatcher()
+    watching = replace(scheduled(), time_trigger=None, local_trigger_details={"watch_path": "/landing"})
+    requests.enqueue(RunRequest("r-1", "finance", "daily-ledger", "post-run-action:feed", datetime.now(timezone.utc)))
+    schedules = Schedules(watching)
+    schedules.get = lambda *_: watching
+    ManualRunProcessor(schedules, requests, dispatcher).run_once(datetime.now(timezone.utc))
+    assert dispatcher.work == []
+    assert [request.status for request in requests.list_for_project("finance")] == ["REJECTED"]

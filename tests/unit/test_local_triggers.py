@@ -113,3 +113,37 @@ def test_spot_first_requires_distinct_primary_and_fallback_pools() -> None:
             capacity_class=CapacityClass.SPOT_FIRST,
             fallback_pool="spot",
         )
+
+
+def retry_of(failed, message_id="retry"):
+    details = {**failed.trigger_context.details, "action_type": "RERUN", "origin_correlation_id": failed.message_id}
+    return SimpleNamespace(**{
+        **vars(failed), "message_id": message_id,
+        "trigger_context": SimpleNamespace(trigger_type=TriggerType.FILE_WATCH, details=details)})
+
+
+def test_a_retry_runs_on_the_file_that_released_the_failed_attempt(tmp_path) -> None:
+    evaluator, failed = LocalConditionEvaluator(), plan(tmp_path, min_size=0, stable_for=0)
+    (tmp_path / "feed-1.ready").write_text("1")
+    assert evaluator.ready(failed, NOW)
+    (tmp_path / "feed-2.ready").write_text("2")  # the next feed is another run's
+    retry = retry_of(failed)
+    assert evaluator.ready(retry, NOW)
+    assert evaluator.released_files(retry) == evaluator.released_files(failed) == (str(tmp_path / "feed-1.ready"),)
+
+    # Another Agent process has not released anything yet: what is here is it.
+    elsewhere = LocalConditionEvaluator()
+    assert elsewhere.ready(retry, NOW)
+    # Unless a run of its own has taken the file.
+    with pytest.raises(ValueError, match="no longer"):
+        elsewhere.ready(retry_of(plan(tmp_path, min_size=0, stable_for=0), "another"), NOW)
+
+
+def test_a_retry_does_not_wait_for_another_file(tmp_path) -> None:
+    evaluator, failed = LocalConditionEvaluator(), plan(tmp_path, min_size=0, stable_for=0)
+    feed = tmp_path / "feed-1.ready"
+    feed.write_text("1")
+    assert evaluator.ready(failed, NOW)
+    feed.unlink()
+    with pytest.raises(ValueError, match="no longer in"):
+        evaluator.ready(retry_of(failed), NOW)

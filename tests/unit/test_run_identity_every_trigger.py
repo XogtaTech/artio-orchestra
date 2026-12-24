@@ -289,7 +289,8 @@ def test_a_retry_of_a_scheduled_run_receives_its_own_token(tmp_path):
 
     sent = []
     recording = SimpleNamespace(dispatch=lambda work, preferred_agent=None: sent.append(dispatcher.dispatch(work)))
-    RerunDispatcher(Schedules(scheduled()), recording)(
+    kept = SimpleNamespace(get=lambda message_id: {}[message_id])  # nothing: the outcome alone is enough
+    RerunDispatcher(Schedules(scheduled()), recording, kept, ContractCodec(REPOSITORY_ROOT))(
         JobAction(on=ActionEvent.FAILURE, action_type=ActionType.RERUN), outcome, str(uuid4()), str(uuid4()))
     retry = sent[0]
     assert retry.schedule_instance_id == first.schedule_instance_id and retry.attempt_number == 1

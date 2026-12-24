@@ -16,6 +16,7 @@ from artio_orchestra_core import (
     RuntimeType,
 )
 from artio_orchestra_master.registry import JobDefinition
+from artio_orchestra_migration.recovery import recovery_for
 from artio_orchestra_master.scheduler import EventTrigger, ScheduledJob, TimeTrigger
 
 
@@ -88,6 +89,8 @@ class TidalImportContext:
 class ImportedTidalJob:
     job: JobDefinition
     schedule: Optional[ScheduledJob]
+    # What was imported with another meaning than it had.
+    warnings: Tuple[str, ...] = ()
 
 
 def import_tidal_json(
@@ -150,6 +153,8 @@ def _convert(
     actions = _actions(job_id, definition.get("events"), definition.get("actions"))
     dependency_logic = _dependency_logic(job_id, definition.get("dependency_logic"))
 
+    recovery_policy, warnings = recovery_for(
+        job_id, "retries", _integer(job_id, "retries", definition.get("retries"), default=0))
     job = JobDefinition(
         job_id=job_id,
         name=_text(definition.get("name")) or job_id,
@@ -164,7 +169,7 @@ def _convert(
             runtime_identity_ref=binding.runtime_identity_ref,
         ),
         dependencies=tuple(item.job_id for item in dependencies if item.job_id),
-        retries=_integer(job_id, "retries", definition.get("retries"), default=0),
+        recovery_policy=recovery_policy,
         timeout_seconds=_optional_positive_integer(job_id, "timeout_seconds", definition.get("timeout_seconds")),
         enabled=_boolean(job_id, "enabled", definition.get("enabled"), default=True),
     )
@@ -172,9 +177,10 @@ def _convert(
     if not has_trigger:
         if actions or any((earliest_start, latest_start, must_complete_by)):
             raise ValueError("{}: actions and time guards require an imported trigger".format(job_id))
-        return ImportedTidalJob(job=job, schedule=None)
+        return ImportedTidalJob(job=job, schedule=None, warnings=warnings)
     return ImportedTidalJob(
         job=job,
+        warnings=warnings,
         schedule=ScheduledJob(
             tenant_id=context.tenant_id,
             child_airflow_ref=context.child_airflow_ref,

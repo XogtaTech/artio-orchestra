@@ -43,7 +43,7 @@ auth -X POST "$MASTER/projects/$PROJECT/environments" \
 
 ## 2. Define the job
 
-A job is data: runtime, placement, command, retries, timeout. No DAG.
+A job is data: runtime, placement, command, timeout. No DAG.
 
 ```sh
 auth -X POST "$MASTER/projects/$PROJECT/jobs" \
@@ -61,8 +61,8 @@ auth -X POST "$MASTER/projects/$PROJECT/jobs" \
       "env": {"MODE": "prod"}
     },
     "priority": 50,
-    "retries": 2,
     "timeout_seconds": 900,
+    "recovery_policy": {"restart": true},
     "enabled": true
   }'
 ```

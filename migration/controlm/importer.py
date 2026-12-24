@@ -16,6 +16,7 @@ from artio_orchestra_core import (
     RuntimeType,
 )
 from artio_orchestra_master.registry import JobDefinition
+from artio_orchestra_migration.recovery import recovery_for
 from artio_orchestra_master.scheduler import ResourceRequirement, ScheduledJob, TimeTrigger
 
 
@@ -97,6 +98,8 @@ class ControlMImportContext:
 class ImportedControlMJob:
     job: JobDefinition
     schedule: Optional[ScheduledJob]
+    # What was imported with another meaning than it had.
+    warnings: Tuple[str, ...] = ()
 
 
 def import_controlm_json(
@@ -273,6 +276,8 @@ def _convert(
         )
     time_trigger = cyclic_trigger or _time_trigger(name, definition.get("When"), context.time_zone)
 
+    recovery_policy, warnings = recovery_for(
+        name, "RerunLimit", _integer(name, "RerunLimit", definition.get("RerunLimit"), default=0))
     job = JobDefinition(
         job_id=name,
         name=_text(definition.get("Description")) or name,
@@ -287,7 +292,7 @@ def _convert(
             command=["/bin/sh", "-c", command],
             runtime_identity_ref=binding.runtime_identity_ref,
         ),
-        retries=_integer(name, "RerunLimit", definition.get("RerunLimit"), default=0),
+        recovery_policy=recovery_policy,
     )
     has_trigger = any((time_trigger, dependencies, quantitative_resource))
     if not has_trigger:
@@ -296,9 +301,10 @@ def _convert(
                 "{}: manually-ordered jobs cannot carry If/event actions yet; "
                 "attach the actions to a scheduled job or restructure".format(name)
             )
-        return ImportedControlMJob(job=job, schedule=None)
+        return ImportedControlMJob(job=job, schedule=None, warnings=warnings)
     return ImportedControlMJob(
         job=job,
+        warnings=warnings,
         schedule=ScheduledJob(
             tenant_id=context.tenant_id,
             child_airflow_ref=context.child_airflow_ref,

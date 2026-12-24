@@ -24,7 +24,8 @@ Current mappings:
 - one variable or event dependency -> T4 event trigger
 - output events -> success `SET_SIGNAL` actions
 - notify, rerun, and set-signal actions -> standard actions
-- retries, timeout, and enabled state -> standard job fields
+- timeout and enabled state -> standard job fields; retries above 0 ->
+  `recovery_policy.restart`, which retries once; the job's `warnings` say so
 
 Jobs without triggers return `schedule=None`. Duplicate IDs, unknown placement,
 unsupported job/dependency/action types, multiple file or T4 dependencies,

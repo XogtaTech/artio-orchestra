@@ -111,11 +111,10 @@ def test_imports_group_job_with_calendar_guards_dependencies_and_actions() -> No
         "/opt/jobs/ledger.sh --close",
     ]
     assert imported.job.dependencies == ("extract", "rates")
-    assert (imported.job.retries, imported.job.timeout_seconds, imported.job.enabled) == (
-        2,
-        3600,
-        True,
-    )
+    assert (imported.job.timeout_seconds, imported.job.enabled) == (3600, True)
+    assert imported.job.recovery_policy.restart is True
+    assert imported.warnings == (
+        "daily_ledger: retries is 2; imported as recovery_policy.restart, which retries a failed run once",)
 
     assert imported.schedule is not None
     assert imported.schedule.group_id == "DailyClose"

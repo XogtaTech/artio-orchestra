@@ -156,7 +156,7 @@ What `COMMITTED_PENDING` means in the Master:
 
 | | |
 |---|---|
-| Retries | Never. No `RERUN` action and no recovery-policy restart fires, whatever the job's `retries`, `restartExitCodes` or error matchers say. |
+| Retries | Never. No `RERUN` action and no recovery-policy restart fires, whatever the job's `restartExitCodes` or error matchers say. |
 | Compensation | Never: no `FORCE_DOWNSTREAM` and no `SET_SIGNAL`. The run raises none of its `downstream_signals` until it succeeds. |
 | Dependants | Wait. `COMMITTED_PENDING` satisfies none of the `SUCCESS`, `FAILURE` or `DONE` conditions (`STARTED` is met), and a dependency-only job gets no slot. They run when the run becomes `SUCCESS`, for the run's own completion time, or after the job's next run. |
 | Alerts | `NOTIFY` actions configured on `FAILURE`, and a recovery policy's `escalationChannels`, fire once; the message says the rows must not be resent and how to deliver what is pending. |

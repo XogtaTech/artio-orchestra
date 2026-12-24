@@ -30,18 +30,22 @@ curl -X PUT 'http://localhost:8000/projects/finance/jobs/daily-ledger?expected_v
 
 `recovery_policy` is independent of a DAG:
 
-- `restart` retries a run that fails, **once**: two attempts in all. The retry has the parameters of the attempt that failed, is attempt 1 of the same run, and holds the job's concurrency slot. A run that may have committed rows is never retried.
+- `restart` retries a run that fails, **once**: two attempts in all. The retry carries what the attempt that failed was dispatched with, its parameters and the file that released it included, is attempt 1 of the same run, and holds the job's concurrency slot. A run that may have committed rows is never retried.
 - `restart_exit_codes` and `restart_error_contains` make restart conditional.
 - `partial_rerun` marks the rerun scope for runtimes that support checkpoints.
 - `compensating_job_id` queues a compensating job once the run has failed for good: after the retry, if there is one.
-- `escalation_channels` sends one alert per channel for a run that fails. It goes out at the first failure and says that the run is retried; there is no second one if the retry fails too. A run that ends needing somebody (its rows may have committed, or its evidence is outstanding) is alerted on in any case.
+- `escalation_channels` sends at most two alerts per channel for a run: one when it fails and is retried, and one when it has failed for good. A run that is not retried gets one, and so does a run whose rows may have committed or whose evidence is outstanding. A retry that succeeds sends nothing.
 
 A `RERUN` action on the schedule follows the same limit, and a job with both a
 `RERUN` action and `restart` is still retried once. Other actions on the
 schedule run for each attempt that matches them. A job that waits for this
 one's `SUCCESS` waits for the retry; one that waits for `FAILURE` or `DONE`
-starts at the first failure. The job's `retries` field is stored and passed on
-to the Agent, and does not set how often a run is retried.
+starts at the first failure. There is no `retries` field: the API refuses a value
+other than 0.
+
+A job that waits for a file is retried on the file that released it. If that file
+is gone, the retry fails and says so. Such a job cannot be started with "run now",
+which answers `409`: put the file in the watched directory.
 
 ## Add a trigger
 

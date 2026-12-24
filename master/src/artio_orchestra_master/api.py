@@ -179,7 +179,7 @@ class RecoveryPolicyInput(BaseModel):
     escalation_channels: List[str] = Field(default_factory=list)
 
 
-class JobInput(BaseModel):
+class JobFields(BaseModel):
     job_id: str = Field(min_length=1)
     name: str = Field(min_length=1)
     job_type: str = Field(min_length=1)
@@ -187,13 +187,27 @@ class JobInput(BaseModel):
     dependencies: List[str] = Field(default_factory=list)
     priority: int = 0
     timeout_seconds: Optional[int] = Field(default=None, ge=1)
-    retries: int = Field(default=0, ge=0)
     recovery_policy: RecoveryPolicyInput = Field(default_factory=RecoveryPolicyInput)
     extra_attributes_base64: str = ""
     enabled: bool = True
 
 
-class JobView(JobInput):
+class JobInput(JobFields):
+    # Not a setting. It was one that did nothing, so a value is refused rather
+    # than taken for a number of retries.
+    retries: int = 0
+
+    @field_validator("retries")
+    @classmethod
+    def _no_retries(cls, value: int) -> int:
+        if value != 0:
+            raise ValueError(
+                "retries is not supported: set recovery_policy.restart to true to retry a failed run once"
+            )
+        return value
+
+
+class JobView(JobFields):
     project_id: str
     version: int
 
@@ -881,7 +895,6 @@ def _job_definition(payload: JobInput, project_id: str, version: int = 1) -> Job
         dependencies=tuple(payload.dependencies),
         priority=payload.priority,
         timeout_seconds=payload.timeout_seconds,
-        retries=payload.retries,
         recovery_policy=RecoveryPolicy(
             restart=payload.recovery_policy.restart,
             partial_rerun=payload.recovery_policy.partial_rerun,
@@ -908,7 +921,6 @@ def _job_view(job: JobDefinition) -> JobView:
         dependencies=list(job.dependencies),
         priority=job.priority,
         timeout_seconds=job.timeout_seconds,
-        retries=job.retries,
         recovery_policy=RecoveryPolicyInput(
             restart=job.recovery_policy.restart,
             partial_rerun=job.recovery_policy.partial_rerun,
@@ -2570,7 +2582,7 @@ def create_api(
         except KeyError as error:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
         try:
-            schedules.get(project_id, job_id)
+            scheduled = schedules.get(project_id, job_id)
         except KeyError as error:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -2579,6 +2591,15 @@ def create_api(
                     "with routing and any supported trigger before requesting a run"
                 ),
             ) from error
+        watch_path = scheduled.local_trigger_details.get("watch_path")
+        if watch_path:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "job {} runs when a file arrives in {}, and cannot be run without one; "
+                    "put the file there to run it".format(job_id, watch_path)
+                ),
+            )
         if not job.enabled:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="job is disabled")
         value = RunRequest(

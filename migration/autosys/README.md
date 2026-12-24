@@ -19,7 +19,8 @@ Current mappings:
 - `s()/d()/f(job, HH.MM)` -> dependency lookback in hours and minutes
 - `exitcode(job) = N` -> terminal dependency with an allowed exit code
 - `watch_file` and `watch_file_min_size` -> local T2 file trigger
-- `box_name` -> group, `n_retrys` -> retries
+- `box_name` -> group, `n_retrys` above 0 -> `recovery_policy.restart`, which retries once; the
+  job's `warnings` say so
 - `term_run_time` minutes -> runtime timeout seconds
 - `alarm_if_fail: 1` -> failure notification when `alarm_channel` is supplied
 - `date_conditions: 0` -> no T1 trigger without disabling the job

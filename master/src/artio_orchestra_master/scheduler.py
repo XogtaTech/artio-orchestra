@@ -184,7 +184,6 @@ def build_work_dispatch(
         dependencies=list(scheduled.dependencies),
         dependency_logic=scheduled.dependency_logic,
         timeout_seconds=job.timeout_seconds,
-        retries=job.retries,
         launch_spec=job.launch_spec,
         trigger_context=TriggerContext(
             trigger_type=trigger_type,

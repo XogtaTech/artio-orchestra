@@ -50,7 +50,6 @@ def job(max_concurrent=None) -> JobDefinition:
         ),
         priority=80,
         timeout_seconds=900,
-        retries=2,
         extra_attributes=b'{"ledger_date":"2026-07-31"}',
     )
 

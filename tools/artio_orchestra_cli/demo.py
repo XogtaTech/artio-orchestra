@@ -130,7 +130,6 @@ def job_payload(definition: Dict[str, Any], environment_ref: str) -> Dict[str, A
         },
         "dependencies": [],
         "priority": 0,
-        "retries": 0,
         "timeout_seconds": 120,
         "extra_attributes_base64": "",
         "enabled": True,

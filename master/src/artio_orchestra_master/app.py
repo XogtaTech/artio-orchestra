@@ -355,7 +355,8 @@ class OutcomeConsumerApplication:
                 schedules,
                 executions,
                 self._state_store,
-                rerun_dispatcher=RerunDispatcher(schedules, dispatcher, states=self._state_store),
+                rerun_dispatcher=RerunDispatcher(
+                    schedules, dispatcher, dispatch_outbox, codec, states=self._state_store),
                 downstream_enqueuer=ForceDownstreamEnqueuer(run_requests),
                 notification_enqueuer=NotificationEnqueuer(notifications),
             )

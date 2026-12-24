@@ -248,7 +248,6 @@ def api_job(client, job_id: str) -> None:
         },
         "dependencies": [],
         "priority": 0,
-        "retries": 0,
         "extra_attributes_base64": "",
         "enabled": True,
     })

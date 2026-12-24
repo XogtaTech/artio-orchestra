@@ -7,7 +7,7 @@ import { STALE_AFTER_MS } from "./useDashboard";
 
 const job = (id: string, runtime = "PYTHON", environment = "prod"): Job => ({
   job_id: id, name: `${id} pipeline`, project_id: "finance", job_type: "batch", dependencies: [], priority: 50,
-  retries: 1, extra_attributes_base64: "", enabled: true, version: 1,
+  extra_attributes_base64: "", enabled: true, version: 1,
   launch_spec: { runtime_type: runtime, target_environment_ref: environment, execution_mode: runtime === "PYTHON" ? "LOCAL_POD" : "REMOTE" },
 });
 const run = (id: string, jobId: string, status: Run["status"]): Run => ({

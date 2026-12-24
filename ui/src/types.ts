@@ -72,7 +72,6 @@ export type JobInput = {
   dependencies: string[];
   priority: number;
   timeout_seconds?: number;
-  retries: number;
   extra_attributes_base64: string;
   enabled: boolean;
 };

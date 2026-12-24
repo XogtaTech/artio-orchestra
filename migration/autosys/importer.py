@@ -15,6 +15,7 @@ from artio_orchestra_core import (
     RuntimeType,
 )
 from artio_orchestra_master.registry import JobDefinition
+from artio_orchestra_migration.recovery import recovery_for
 from artio_orchestra_master.scheduler import ScheduledJob, TimeTrigger
 
 
@@ -97,6 +98,8 @@ class AutoSysImportContext:
 class ImportedAutoSysJob:
     job: JobDefinition
     schedule: Optional[ScheduledJob]
+    # What was imported with another meaning than it had.
+    warnings: Tuple[str, ...] = ()
 
 
 def import_jil(document: str, context: AutoSysImportContext) -> Tuple[ImportedAutoSysJob, ...]:
@@ -211,6 +214,8 @@ def _convert(
                 *dependencies,
                 JobDependency(job_id=box_name, condition=DependencyCondition.STARTED),
             )
+    recovery_policy, warnings = recovery_for(
+        name, "n_retrys", _non_negative_integer(name, "n_retrys", attributes))
     job = JobDefinition(
         job_id=name,
         name=attributes.get("description", name),
@@ -226,7 +231,7 @@ def _convert(
         ),
         dependencies=tuple(dependency.job_id for dependency in dependencies if dependency.job_id),
         timeout_seconds=term_run_time * 60 if term_run_time else None,
-        retries=_non_negative_integer(name, "n_retrys", attributes),
+        recovery_policy=recovery_policy,
         enabled=True,
     )
 
@@ -235,9 +240,10 @@ def _convert(
     if not any((time_trigger, dependencies, local_trigger)):
         if actions:
             raise ValueError("{}: alarm actions require a scheduled job".format(name))
-        return ImportedAutoSysJob(job=job, schedule=None)
+        return ImportedAutoSysJob(job=job, schedule=None, warnings=warnings)
     return ImportedAutoSysJob(
         job=job,
+        warnings=warnings,
         schedule=ScheduledJob(
             tenant_id=context.tenant_id,
             child_airflow_ref=context.child_airflow_ref,

@@ -36,7 +36,7 @@ database and drops it afterwards. Without the variable those tests skip.
 | Construct | Corpus state |
 |---|---|
 | Command jobs and manual jobs | Covered |
-| Descriptions, commands, retries, and termination timeout | Covered |
+| Descriptions, commands, reruns (as one retry), and termination timeout | Covered |
 | Multiple run times, weekdays, and business calendars | Covered |
 | Success/done/failure conditions with ALL/ANY logic | Covered |
 | Dependency lookback and exit-code mapping | Covered by importer unit corpus |

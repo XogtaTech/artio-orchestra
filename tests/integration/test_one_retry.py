@@ -35,11 +35,12 @@ from tests.secret_files import secret_file
 ROOT = Path(__file__).resolve().parents[2]
 # Notes that it ran, then does what its last argument says.
 JOB = """
+import os
 import sys
 from pathlib import Path
 tally, how = Path(sys.argv[1]), sys.argv[2]
 with tally.open("a") as file:
-    file.write("ran\\n")
+    file.write("ran {}\\n".format(os.environ.get("ARTIO_ORCHESTRA_WATCH_FILES", "")))
 runs = len(tally.read_text().splitlines())
 if how == "may-have-committed":
     print("artio-run: run r-1 started \\u2014 /nowhere/r-1")
@@ -77,7 +78,7 @@ def _processes(dsn):
             process.communicate()
 
 
-def _register(dsn, tally, how, policy, attributes=b""):
+def _register(dsn, tally, how, policy, attributes=b"", watch=None):
     registry = PostgresEnvironmentRegistry(dsn)
     registry.register(TargetEnvironment(
         environment_id="prod", name="Production", kind=EnvironmentKind.K8S_CLUSTER, project_id="finance",
@@ -90,7 +91,7 @@ def _register(dsn, tally, how, policy, attributes=b""):
     registry.register_job(job)
     PostgresScheduleStore(registry, dsn).register(ScheduledJob(
         tenant_id="xogta", child_airflow_ref="finance-child", environment_name="production", job=job,
-        event_trigger=EventTrigger("ledger.due")))
+        event_trigger=None if watch else EventTrigger("ledger.due"), local_trigger_details=watch or {}))
     report = replace(job, job_id="report", name="Report", recovery_policy=RecoveryPolicy(), extra_attributes=b"",
                      launch_spec=replace(job.launch_spec, command=[
                          sys.executable, "-c", JOB, str(tally) + ".report", "once"]))
@@ -118,7 +119,7 @@ def _settled(states, attempts, runs=1):
 
 
 @pytest.mark.parametrize("how,attempts,status,alerts", (
-    ("always", 2, "FAILED", 1),
+    ("always", 2, "FAILED", 2),
     ("once", 2, "SUCCESS", 1),
     ("may-have-committed", 1, "FAILED", 1),
 ))
@@ -135,6 +136,7 @@ def test_a_failed_run_is_retried_once(postgres_dsn, tmp_path, how, attempts, sta
         assert [attempt.attempt_number for attempt in run.attempts] == list(range(attempts))
         sent = notifications.list_for_project("finance")
         assert [notification.channel for notification in sent] == ["ops"] * alerts
+        assert sum("failed for good" in notification.message for notification in sent) == int(how == "always")
         # What waits for its success runs once, after the attempt that succeeded.
         assert len(states.list_runs("finance", job_id="report")) == int(status == "SUCCESS")
         if how != "always":
@@ -145,7 +147,25 @@ def test_a_failed_run_is_retried_once(postgres_dsn, tmp_path, how, attempts, sta
         runs = _settled(states, 2 * attempts, runs=2)
         assert [len(each.attempts) for each in runs] == [2, 2]
         assert len(tally.read_text().splitlines()) == 4
-        assert len(notifications.list_for_project("finance")) == 2
+        assert len(notifications.list_for_project("finance")) == 4
     with psycopg.connect(postgres_dsn) as connection:
         assert connection.execute(
             "SELECT count(*) FROM artio_orchestra_bus_messages WHERE topic LIKE '%dead%'").fetchone()[0] == 0
+
+
+def test_a_run_released_by_a_file_is_retried_on_that_file(postgres_dsn, tmp_path) -> None:
+    tally, landing = tmp_path / "tally", tmp_path / "landing"
+    landing.mkdir()
+    _register(postgres_dsn, tally, "once", RecoveryPolicy(restart=True), watch={
+        "watch_path": str(landing), "file_pattern": "*.ctl", "marker": "json"})
+    states = PostgresSchedulerStateStore(postgres_dsn)
+    with _processes(postgres_dsn):
+        (landing / "feed-1.ctl").write_text('{"business_date": "2026-12-23"}')
+        deadline = time.monotonic() + 40
+        while not (landing / "feed-1.ctl.used").exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        time.sleep(1)
+        (run,) = [run for run in states.list_runs("finance", job_id="ledger") if run.ended_at]
+        assert (run.status.value, len(run.attempts)) == ("SUCCESS", 2)
+        assert run.outputs["param.business_date"] == "2026-12-23"
+        assert tally.read_text().splitlines() == ["ran {}".format(landing / "feed-1.ctl")] * 2

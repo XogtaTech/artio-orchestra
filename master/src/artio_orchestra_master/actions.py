@@ -1,10 +1,10 @@
 from dataclasses import replace
 from datetime import datetime, timezone
 from threading import RLock
-from typing import Callable, Mapping
+from typing import Callable, Mapping, Optional
 from uuid import NAMESPACE_URL, uuid5
 
-from artio_orchestra_core import ActionEvent, ActionType, JobAction, Outcome, OutcomeStatus
+from artio_orchestra_core import ActionEvent, ActionType, JobAction, Outcome, OutcomeStatus, WorkDispatch
 from artio_orchestra_master import run_evidence
 from artio_orchestra_master.dispatch_outbox import DuplicateDispatchError
 from artio_orchestra_master.notifications import Notification
@@ -18,9 +18,14 @@ ActionHandler = Callable[[JobAction, Outcome], None]
 
 
 class RerunDispatcher:
-    def __init__(self, schedules, dispatcher, clock=None, states=None) -> None:
+    """Sends a failed run's retry: a new attempt of the same run, released by
+    what released the attempt that failed, with the parameters that had."""
+
+    def __init__(self, schedules, dispatcher, outbox, codec, clock=None, states=None) -> None:
         self._schedules = schedules
         self._dispatcher = dispatcher
+        self._outbox = outbox
+        self._codec = codec
         self._states = states
         self._clock = clock or (lambda: datetime.now(timezone.utc))
 
@@ -31,23 +36,32 @@ class RerunDispatcher:
         message_id: str,
         correlation_id: str,
     ) -> None:
-        scheduled = self._schedules.get(outcome.envelope.project_id, outcome.job_id)
+        project_id = outcome.envelope.project_id
+        if self._dispatched(message_id) is not None:
+            return  # when this outcome was delivered before; it had its slot by then
+        scheduled = self._schedules.get(project_id, outcome.job_id)
         at = self._clock()
+        failed = self._dispatched(outcome.envelope.correlation_id)
+        if failed is not None:
+            trigger = failed.trigger_context
+            trigger_type, scheduled_for, details = trigger.trigger_type, trigger.scheduled_for, trigger.details
+        else:  # no longer kept: the parameters came back with the outcome
+            trigger_type, scheduled_for = scheduled_trigger_type(scheduled), None
+            details = {
+                **scheduled.local_trigger_details,
+                **{name: value for name, value in (outcome.outputs or {}).items() if name.startswith("param.")},
+            }
         work = build_work_dispatch(
             scheduled,
             at,
-            scheduled_trigger_type(scheduled),
+            trigger_type,
             {
+                **details,
                 "action_type": "RERUN",
                 "origin_run_id": outcome.run_id,
                 "origin_correlation_id": outcome.envelope.correlation_id,
-                # The parameters the failed attempt had, so that the retry is
-                # of the same run: the same business date, the same mode.
-                **{
-                    name: value for name, value in (outcome.outputs or {}).items()
-                    if name.startswith("param.")
-                },
             },
+            scheduled_for=scheduled_for,
             message_id=message_id,
             correlation_id=correlation_id,
             source="master.post-run-actions",
@@ -55,14 +69,26 @@ class RerunDispatcher:
             attempt_number=outcome.attempt_number + 1,
             parent_attempt_id=outcome.attempt_id,
         )
-        try:
-            resolved = self._dispatcher.dispatch(work)
-        except DuplicateDispatchError:
-            return  # in the outbox since this outcome was delivered before
+        # It holds the job's concurrency slot, like every other dispatch, and
+        # from before it is recorded: were it the other way round, a Master that
+        # stopped in between would leave a retry without one, and could not tell
+        # afterwards a retry that never had a slot from one that has ended.
         if self._states is not None:
-            # It holds the job's concurrency slot, like every other dispatch.
-            self._states.record_dispatch(
-                work.envelope.project_id, work.job_id, resolved.envelope.message_id, resolved.envelope.timestamp)
+            self._states.record_dispatch(project_id, work.job_id, message_id, at)
+        try:
+            self._dispatcher.dispatch(work)
+        except DuplicateDispatchError:
+            return
+        except Exception:
+            if self._states is not None:
+                self._states.forget_dispatch(message_id)
+            raise
+
+    def _dispatched(self, message_id: str) -> Optional[WorkDispatch]:
+        try:
+            return self._codec.decode_dispatch(self._outbox.get(message_id).value)
+        except KeyError:
+            return None
 
 
 class ForceDownstreamEnqueuer:
@@ -103,8 +129,11 @@ class NotificationEnqueuer:
         evidence_error = (run_evidence.run_state(outcome) or {}).get("evidence_error")
         if evidence_error and outcome.status in (OutcomeStatus.COMMITTED_PENDING, OutcomeStatus.FAILED):
             body += ". Its evidence is not accepted: {}".format(evidence_error[:512])
-        if action.parameters.get("retried") == "true":
-            body += ". It is retried once; if the retry fails too, no other alert is sent"
+        stage = action.parameters.get("stage")
+        if stage == "retried":
+            body += ". It is retried once"
+        elif stage == "final" and outcome.attempt_number > 0:
+            body += ". That was its retry: the run has failed for good"
         if run_evidence.may_have_committed(outcome):
             body += (
                 ". It may have committed rows, so nothing was run again. Look in the destination "
@@ -279,12 +308,13 @@ class PostRunActionExecutor:
                     # What compensates for a run waits until the run is over.
                     continue
                 if action.action_type is ActionType.NOTIFY:
-                    # One alert per channel for a run that fails, not one per
-                    # attempt; one more if it ends needing somebody.
+                    # At most two per channel for a run, however often its
+                    # outcomes are delivered: that it is retried, and how it
+                    # ended if not well. The end of a run is never silent.
+                    stage = "attention" if alert_only else "retried" if retry is not None else "final"
                     claim = (project_id, "alert:{}:{}:{}".format(
-                        "attention" if alert_only else "failed", outcome.run_id, action.parameters["channel"]), 0)
-                    if retry is not None:
-                        action = replace(action, parameters={**action.parameters, "retried": "true"})
+                        stage, outcome.run_id, action.parameters["channel"]), 0)
+                    action = replace(action, parameters={**action.parameters, "stage": stage})
             if not self._executions.claim(*claim):
                 continue
             try:
