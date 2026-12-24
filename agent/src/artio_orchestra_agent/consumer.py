@@ -19,10 +19,13 @@ from artio_orchestra_agent.drivers import (
     CheckpointingRuntimeDriver,
     DriverRegistry,
     DriverResult,
+    JobNotStarted,
     ResumableRuntimeDriver,
     RuntimeDriver,
 )
 from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
+from artio_orchestra_agent.governance import GovernanceEvidenceCollector, is_governed
+from artio_orchestra_agent.run_state import without_evidence
 from artio_orchestra_agent.generic_dag import ExecutionPlan, GenericDagInterpreter
 from artio_orchestra_agent.local_triggers import (
     LocalConditionEvaluator,
@@ -53,6 +56,9 @@ class ActiveExecution:
     spot_first: bool = False
     fallback_pool: Optional[str] = None
     checkpoint_ref: Optional[str] = None
+    # The journal had this dispatch before: an earlier Agent process took it,
+    # and may have started its job.
+    taken_before: bool = False
 
 
 LOGGER = logging.getLogger("artio_orchestra_agent.consumer")
@@ -190,7 +196,11 @@ class WorkConsumer:
         active = self._active_executions.get(work.envelope.message_id)
         if active is None:
             started_at = _utc_now_millis()
-            plan = self._generic_dag.interpret(work)
+            try:
+                plan = self._generic_dag.interpret(work)
+            except ValueError as error:
+                return self._never_started(
+                    record, work, started_at, _NOT_STARTED.format(error), taken_before=persisted is not None)
             requested_resources = plan.resources
             if persisted is not None and persisted.resume_pool is not None:
                 plan = replace(
@@ -203,7 +213,14 @@ class WorkConsumer:
                     ),
                 )
             try:
-                if not self._local_conditions.ready(plan, started_at):
+                try:
+                    ready = self._local_conditions.ready(plan, started_at)
+                except (ValueError, PermissionError) as error:
+                    # A watch with a setting missing or malformed, or on a
+                    # directory the Agent may not read.
+                    return self._never_started(
+                        record, work, started_at, _NOT_STARTED.format(error), taken_before=persisted is not None)
+                if not ready:
                     if work.envelope.message_id in self._waiting:
                         return None  # still waiting; checked again next cycle
                     LOGGER.info("holding dispatch %s for job %s until its condition is met (%s)",
@@ -272,11 +289,12 @@ class WorkConsumer:
                 # delivered, an expired one, an exchange this Agent cannot
                 # make) fails this run; the Agent goes on serving the rest.
                 self._local_resources.release(lease)
-                return self._refused(record, work, plan, started_at, refused)
+                return self._never_started(record, work, started_at, _REFUSED.format(refused))
             except Exception:
                 self._local_resources.release(lease)
                 raise
             run_id = work.schedule_instance_id
+            taken_before = persisted is not None
             if self._execution_store is not None:
                 persisted = self._execution_store.start(
                     work.envelope.message_id,
@@ -309,6 +327,7 @@ class WorkConsumer:
                 ),
                 fallback_pool=requested_resources.fallback_pool,
                 checkpoint_ref=(persisted.checkpoint_ref if persisted is not None else None),
+                taken_before=taken_before,
             )
             self._active_executions[work.envelope.message_id] = active
             try:
@@ -316,9 +335,12 @@ class WorkConsumer:
             except Exception:
                 self._release_active(work.envelope.message_id)
                 raise
-        driver = self._drivers.resolve(active.plan.runtime_type)
+        driver = None
         try:
+            driver = self._drivers.resolve(active.plan.runtime_type)
             result = self._drive(driver, active)
+        except JobNotStarted as error:
+            return self._finalize(record, work, active, self._not_started(work, active, error))
         except Exception:
             try:
                 if isinstance(driver, ResumableRuntimeDriver):
@@ -370,29 +392,39 @@ class WorkConsumer:
         self._acknowledge(record)
         return outcome
 
-    def _refused(
-        self, record, work: WorkDispatch, plan: ExecutionPlan, started_at: datetime,
-        error: Exception, run_id: Optional[str] = None,
-    ) -> Outcome:
-        """Fail one run whose identity was refused before its job started:
-        reported FAILED with the reason (the credential factory has already
-        audited the refusal), journalled, and its dispatch acknowledged."""
-        LOGGER.warning("dispatch %s for job %s failed: its identity was refused: %s",
+    def _not_started(self, work: WorkDispatch, active: ActiveExecution, error: JobNotStarted) -> DriverResult:
+        """How a run ends whose job the driver could not start."""
+        if self._execution_store is not None:
+            persisted = self._execution_store.find(work.envelope.message_id)
+            if persisted is not None and persisted.remote_handle is not None:
+                # It did start, in an Agent that could: it is still under way.
+                raise error
+        LOGGER.warning("dispatch %s for job %s could not be started: %s",
                        work.envelope.message_id, work.job_id, error)
+        return _never_ran(work, active.started_at, _NOT_STARTED.format(error), active.taken_before)
+
+    def _never_started(
+        self, record, work: WorkDispatch, started_at: datetime, reason: str,
+        run_id: Optional[str] = None, taken_before: bool = False,
+    ) -> Outcome:
+        """Fail one run before a driver had it: a refused identity, a dispatch
+        that says nothing the Agent can run. Reported FAILED with the reason,
+        journalled, and its dispatch acknowledged."""
+        LOGGER.warning("dispatch %s for job %s failed: %s", work.envelope.message_id, work.job_id, reason)
+        self._waiting.pop(work.envelope.message_id, None)
         run_id = run_id or work.schedule_instance_id
         if self._execution_store is not None:
             persisted = self._execution_store.find(work.envelope.message_id)
             if persisted is None:
                 persisted = self._execution_store.start(
-                    work.envelope.message_id, run_id, plan.runtime_type, started_at,
+                    work.envelope.message_id, run_id, work.launch_spec.runtime_type, started_at,
                     schedule_instance_id=work.schedule_instance_id, attempt_id=work.attempt_id,
                     attempt_number=work.attempt_number, parent_attempt_id=work.parent_attempt_id,
                 )
             run_id, started_at = persisted.run_id, persisted.started_at
         ended_at = _utc_now_millis()
         outcome = self._reporter.final(
-            work, run_id, started_at, ended_at,
-            DriverResult(exit_code=1, error="the run's identity was refused: {}".format(error)),
+            work, run_id, started_at, ended_at, _never_ran(work, started_at, reason, taken_before),
         )
         if self._execution_store is not None:
             self._execution_store.complete(work.envelope.message_id, ended_at)
@@ -419,13 +451,17 @@ class WorkConsumer:
                     # The fallback could not be given the run's identity:
                     # the run fails, the Agent goes on.
                     self._active_executions.pop(message_id, None)
-                    return self._refused(
-                        pending.record, pending.work, pending.plan, pending.started_at, refused,
+                    return self._never_started(
+                        pending.record, pending.work, pending.started_at, _REFUSED.format(refused),
                         run_id=pending.run_id,
                     )
                 if active is None:
                     continue
-            driver = self._drivers.resolve(active.plan.runtime_type)
+            try:
+                driver = self._drivers.resolve(active.plan.runtime_type)
+            except JobNotStarted as error:
+                return self._finalize(
+                    active.record, active.work, active, self._not_started(active.work, active, error))
             if (
                 not isinstance(driver, ResumableRuntimeDriver)
                 and active.checkpoint_ref is None
@@ -433,6 +469,10 @@ class WorkConsumer:
                 continue
             try:
                 result = self._drive(driver, active)
+            except JobNotStarted as error:
+                # One held back until another job ended starts here.
+                return self._finalize(
+                    active.record, active.work, active, self._not_started(active.work, active, error))
             except Exception:
                 try:
                     driver.cancel(message_id)
@@ -628,6 +668,24 @@ class WorkConsumer:
         ):
             raise ValueError("work targets {}, which no Agent of this project is".format(target))
         return False
+
+
+_NOT_STARTED = "the job could not be started: {}"
+_REFUSED = "the run's identity was refused: {}"
+
+
+def _never_ran(work: WorkDispatch, started_at: datetime, reason: str, taken_before: bool) -> DriverResult:
+    """The result of a job this Agent never started.
+
+    Nothing of it ran, so nothing can have committed and the Master retries it
+    as configured. A governed run says so in its run state. It does not when an
+    earlier Agent process had the dispatch: that one may have started the job.
+    """
+    attributes = b""
+    if is_governed(work.envelope.extra_attributes):
+        _, state = without_evidence(1, taken_before, None, None, started_at, reason)
+        attributes = GovernanceEvidenceCollector.without_evidence(state, b"")
+    return DriverResult(exit_code=1, error=reason, extra_attributes=attributes)
 
 
 # What the Master's scheduler writes before the dispatcher picks the Agent.

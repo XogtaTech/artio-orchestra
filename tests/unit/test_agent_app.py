@@ -264,3 +264,34 @@ def test_agent_postgres_transport_selects_database_bus(monkeypatch) -> None:
     invalid["ARTIO_ORCHESTRA_TRANSPORT"] = "sqs"
     with pytest.raises(ValueError, match="kafka or postgres"):
         AgentSettings.from_environment(invalid)
+
+
+@pytest.mark.parametrize("fault,survives", ((None, True), (RuntimeError, False)))
+def test_an_agent_goes_on_without_a_heartbeat_topic_and_stops_without_a_broker(fault, survives) -> None:
+    from artio_orchestra_kafka.kafka_bus import TopicNotAvailable
+
+    class Bus:
+        def close(self):
+            pass
+
+    class Consumer:
+        polled = 0
+
+        def process_once(self):
+            self.polled += 1
+            application.stop()
+
+    class HeartbeatReporter:
+        def publish(self):
+            raise (fault or TopicNotAvailable)("Kafka delivery failed")
+
+    consumer = Consumer()
+    application = AgentApplication(
+        AgentSettings.from_environment(environment()), bus=Bus(), consumer=consumer,
+        heartbeat_reporter=HeartbeatReporter(), monotonic_clock=lambda: 10.0)
+    if survives:
+        application.run()
+    else:
+        with pytest.raises(RuntimeError):
+            application.run()
+    assert consumer.polled == int(survives)

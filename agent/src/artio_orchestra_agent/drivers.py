@@ -1,3 +1,4 @@
+import errno
 import logging
 import subprocess
 import threading
@@ -57,6 +58,23 @@ class DriverResult:
     preemption: Optional[PreemptionNotice] = None
 
 
+class JobNotStarted(ValueError):
+    """The dispatch asks for something that cannot be run, and nothing of it
+    was: the job is at fault, so its run fails and the Agent goes on.
+
+    A fault of the Agent's own (its database, its disk, too many processes) is
+    never one of these: another attempt, or another Agent, can run the job."""
+
+
+#: Why the operating system will not start a program, when the program named is
+#: the reason. Anything else (no memory, no processes, no files left) is the
+#: host's.
+_NOT_A_PROGRAM = {
+    errno.ENOENT, errno.EACCES, errno.ENOEXEC, errno.ENOTDIR, errno.EISDIR,
+    errno.ELOOP, errno.ENAMETOOLONG, errno.E2BIG,
+}
+
+
 class RuntimeDriver(Protocol):
     def execute(self, plan: ExecutionPlan) -> DriverResult:
         ...
@@ -94,7 +112,7 @@ class DriverRegistry:
         try:
             return self._drivers[runtime_type]
         except KeyError as error:
-            raise ValueError("no driver registered for {}".format(runtime_type.value)) from error
+            raise JobNotStarted("no driver registered for {}".format(runtime_type.value)) from error
 
     @classmethod
     def with_local_driver(cls, driver: RuntimeDriver) -> "DriverRegistry":
@@ -378,9 +396,9 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
 
     def advance(self, plan: ExecutionPlan) -> Optional[DriverResult]:
         if plan.execution_mode is not ExecutionMode.LOCAL_POD:
-            raise ValueError("local driver only accepts LOCAL_POD work")
+            raise JobNotStarted("local driver only accepts LOCAL_POD work")
         if plan.runtime_type not in self.SUPPORTED_RUNTIMES:
-            raise ValueError("unsupported local runtime: {}".format(plan.runtime_type.value))
+            raise JobNotStarted("unsupported local runtime: {}".format(plan.runtime_type.value))
         if plan.message_id in self._cancelled:
             return DriverResult(exit_code=1, error="local execution cancelled")
         execution = self._processes.get(plan.message_id)
@@ -423,7 +441,11 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
         )
 
     def _launch(self, plan: ExecutionPlan) -> _LocalProcess:
-        prepared, handoff = self._governance.prepare_local(plan)
+        try:
+            self._command(plan)
+            prepared, handoff = self._governance.prepare_local(plan)
+        except ValueError as error:
+            raise JobNotStarted(str(error)) from error
         environment = self._with_job_log(plan, prepared.environment)
         log_file = None
         if self._log_directory is not None:
@@ -431,15 +453,7 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
         command = self._isolation.wrap(self._command(prepared), self._visible_paths(prepared, environment))
         environment = self._job_environment(environment, prepared.extra_attributes)
         try:
-            process = subprocess.Popen(
-                command,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                env=environment,
-                close_fds=True,
-                start_new_session=True,
-            )
+            process = self._spawn(command, environment)
         except Exception:
             if handoff is not None:
                 handoff.cleanup()
@@ -456,6 +470,27 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
             readers=readers,
             log_file=log_file,
         )
+
+    def _spawn(self, command: Sequence[str], environment: Mapping[str, str]) -> subprocess.Popen:
+        try:
+            return subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=environment,
+                close_fds=True,
+                start_new_session=True,
+            )
+        except ValueError as error:  # a NUL in an argument or a variable
+            raise JobNotStarted(str(error)) from error
+        except OSError as error:
+            # In the sandbox the program started is bubblewrap, which is the
+            # Agent's; a job's missing program is its exit code and message.
+            sandbox = self._isolation.available and error.errno != errno.E2BIG
+            if error.errno not in _NOT_A_PROGRAM or sandbox:
+                raise
+            raise JobNotStarted(str(error)) from error
 
     def cancel(self, message_id: str) -> None:
         self._cancelled.add(message_id)

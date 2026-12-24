@@ -20,6 +20,7 @@ from artio_orchestra_kafka import (
     KafkaBus,
     KafkaClientConfig,
 )
+from artio_orchestra_kafka.kafka_bus import TopicNotAvailable
 from artio_orchestra_kafka.postgres_retry import PostgresConsumerRetryStore
 
 from artio_orchestra_agent.consumer import WorkConsumer
@@ -460,7 +461,11 @@ class AgentApplication:
         while self._running:
             current = self._monotonic_clock()
             if self._heartbeat_reporter is not None and current >= self._next_heartbeat:
-                self._heartbeat_reporter.publish()
+                try:
+                    self._heartbeat_reporter.publish()
+                except TopicNotAvailable as error:
+                    # An Agent started beside its cluster; the next one will do.
+                    LOGGER.warning("heartbeat not sent: %s", error)
                 self._next_heartbeat = current + self._settings.heartbeat_seconds
             if self._cancellation_consumer is not None:
                 self._cancellation_consumer.process_once()

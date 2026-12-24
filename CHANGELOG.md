@@ -57,6 +57,25 @@ of an Agent could also receive one dispatch at once, and both ran the job.
 - A dispatch for which no local resource was free was dropped until the Agent
   restarted. It is now held and tried again.
 
+### Fixed: a job that cannot be started stopped the Agent and left its run running
+
+- A missing or unexecutable command, no command at all, a malformed governance
+  block, a runtime this Agent has no driver for, a wrong `target_ref` or a file
+  watch with a wrong setting stopped the Agent. After five restarts the
+  dispatch went to the dead letters and its run stayed `RUNNING`, while the
+  Agent's other jobs were interrupted each time. The run now ends `FAILED` with
+  the reason, is retried as configured, and the Agent goes on.
+- A fault of the Agent's own, such as its database, the broker or the host being
+  out of processes, is not a failed run: the dispatch is delivered again, as
+  before.
+
+### Fixed: on Kafka, a process started before its topics stopped
+
+- The Master's consumers and the Agent ended with "Subscribed topic not
+  available" and had to be restarted until the topics existed. They now wait
+  for them. An Agent whose heartbeat topic does not exist logs a warning and
+  tries again at the next heartbeat.
+
 ### Fixed: Agents of one project no longer dead-letter each other's dispatches
 
 - Every Agent of a project reads the project's topic, and treated a dispatch
