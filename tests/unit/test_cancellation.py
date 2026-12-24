@@ -194,3 +194,60 @@ def test_cancellation_consumer_quarantines_after_retry_exhaustion(postgres_dsn) 
         source, "artio-orchestra-agent-finance-agent-a-control"
     ).status == "COMPLETED"  # in the dead letters, so done with
     assert bus.poll(source.topic, "artio-orchestra-agent-finance-agent-a-control") is None
+
+
+def test_a_cancelled_run_is_acknowledged_and_a_run_without_a_free_pool_is_tried_again(postgres_dsn) -> None:
+    from dataclasses import replace
+
+    from artio_orchestra_agent.local_triggers import LocalResourceManager
+    from artio_orchestra_core import RuntimeResources
+    from tests.integration.test_local_orchestration import work_request
+
+    bus, codec = InMemoryBus(), ContractCodec(ROOT)
+    topic = TopicNames.work("xogta", "finance")
+    works = []
+    for _ in range(2):
+        work = work_request()
+        works.append(replace(
+            work, envelope=replace(work.envelope, target="finance-agent-a"),
+            launch_spec=replace(
+                work.launch_spec, runtime_identity_ref="irsa:finance-runner",
+                resources=RuntimeResources(pool="one", amount=1))))
+
+    class NeverEnds:
+        started = []
+
+        def advance(self, plan):
+            if plan.message_id not in self.started:
+                self.started.append(plan.message_id)
+
+        def cancel(self, message_id):
+            pass
+
+    acknowledged = []
+
+    class Bus:
+        """Like Kafka: a record is delivered once to a live consumer."""
+        records = [bus.publish(topic, "finance", codec.encode(work)) for work in works]
+        publish = bus.publish
+
+        def poll(self, *_):
+            return self.records.pop(0) if self.records else None
+
+        def acknowledge(self, record, *_):
+            acknowledged.append(record.offset)
+
+    consumer = WorkConsumer(
+        "finance-agent-a", "xogta", "finance", Bus(), codec, NeverEnds(),
+        OutcomeReporter("finance-agent-a", bus, codec, tenant_id="xogta"),
+        execution_store=PostgresExecutionStore(postgres_dsn),
+        local_resources=LocalResourceManager({"one": 1}))
+    first, second = (work.envelope.message_id for work in works)
+    for _ in range(3):
+        consumer.process_once()
+    assert NeverEnds.started == [first]  # the pool has room for one
+    consumer.cancel_execution(replace(
+        command(), target_message_id=first, run_id=works[0].schedule_instance_id))
+    assert acknowledged == [0]
+    consumer.process_once()
+    assert NeverEnds.started == [first, second]

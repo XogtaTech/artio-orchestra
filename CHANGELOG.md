@@ -43,6 +43,18 @@ of an Agent could also receive one dispatch at once, and both ran the job.
   a round in which no topic had anything, and on Kafka on all of the loop's
   topics at once. An idle process asks as seldom as before.
 
+### Fixed: on Kafka, an Agent that stopped could lose a dispatch it held
+
+- An Agent holds several dispatches at once: remote runs under way, runs
+  waiting for their turn, dispatches waiting for a file. When a later one
+  finished first, its Kafka commit covered the earlier ones too. If the Agent
+  then stopped, they were not delivered again: a waiting job never ran, and a
+  remote run's outcome was never reported. A partition is now committed only up
+  to the first dispatch still held. After a restart, later ones that had finished
+  are delivered again, and the execution journal recognises them.
+- A dispatch for which no local resource was free was dropped until the Agent
+  restarted. It is now held and tried again.
+
 ### Fixed: Agents of one project no longer dead-letter each other's dispatches
 
 - Every Agent of a project reads the project's topic, and treated a dispatch

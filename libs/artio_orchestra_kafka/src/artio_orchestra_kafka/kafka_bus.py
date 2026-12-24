@@ -56,6 +56,9 @@ class KafkaBus:
         self._poll_timeout_seconds = poll_timeout_seconds
         self._consumers: Dict[Tuple[str, str], Any] = {}
         self._inflight: Dict[Tuple[str, str, int, int], Any] = {}
+        # Each partition's records since the last commit, by offset, in order:
+        # None while in hand, the message once acknowledged.
+        self._uncommitted: Dict[Tuple[str, str, int], Dict[int, Any]] = {}
         # What was polled and found empty since anything last happened here,
         # and messages that arrived for one topic while another was polled.
         self._quiet: Set[Tuple[str, str]] = set()
@@ -129,6 +132,12 @@ class KafkaBus:
         record = self._record(message)
         with self._lock:
             self._inflight[(topic, consumer_group, record.partition, record.offset)] = message
+            uncommitted = self._uncommitted.setdefault((topic, consumer_group, record.partition), {})
+            if uncommitted and record.offset <= max(uncommitted):
+                # The partition went to another consumer and came back: it
+                # starts again from the commit, and so does this account of it.
+                uncommitted.clear()
+            uncommitted[record.offset] = None
         return record
 
     def _wait(self, polled: Tuple[str, str], consumer: Any) -> Optional[Any]:
@@ -154,15 +163,31 @@ class KafkaBus:
         return None
 
     def acknowledge(self, record: BusRecord, consumer_group: str) -> None:
+        """Commit the partition up to the first record still in hand.
+
+        A Kafka commit covers every record before it, so committing one that
+        finished first would drop an earlier one still running, or waiting for
+        its file, if this process stopped. A record read and acknowledged on
+        its own is committed at once.
+        """
         identity = (record.topic, consumer_group, record.partition, record.offset)
         with self._lock:
             try:
                 message = self._inflight.pop(identity)
             except KeyError as error:
                 raise ValueError("record is not awaiting acknowledgement") from error
-        consumer = self._consumer(record.topic, consumer_group)
-        consumer.commit(message=message, asynchronous=False)
+            uncommitted = self._uncommitted.get((record.topic, consumer_group, record.partition), {})
+            if record.offset in uncommitted:
+                uncommitted[record.offset] = message
+            message = None
+            for offset, done in list(uncommitted.items()):
+                if done is None:
+                    break
+                message = uncommitted.pop(offset)
         self._quiet.clear()
+        if message is not None:
+            consumer = self._consumer(record.topic, consumer_group)
+            consumer.commit(message=message, asynchronous=False)
 
     def close(self) -> None:
         with self._lock:
@@ -170,6 +195,7 @@ class KafkaBus:
             self._consumers.clear()
             self._inflight.clear()
             self._arrived.clear()
+            self._uncommitted.clear()
         for consumer in consumers:
             consumer.close()
 

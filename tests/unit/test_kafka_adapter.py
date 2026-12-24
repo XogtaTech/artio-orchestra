@@ -338,3 +338,26 @@ def test_a_loop_with_a_record_in_hand_comes_round_sooner() -> None:
         assert bus.poll("quiet", "quiet") is None
         assert bus.poll("work", "work") is None
     assert time.monotonic() - started < 5
+
+
+def test_a_partition_is_committed_up_to_the_first_record_in_hand() -> None:
+    messages = [FakeMessage("work", b"p", b"", offset=n) for n in range(4)]
+    bus, consumers = bus_over(messages[:])
+    records = [bus.poll("work", "agent") for _ in range(4)]
+    commits = consumers[0].commits
+    for index, committed in ((2, []), (0, [0]), (3, [0]), (1, [0, 3])):
+        bus.acknowledge(records[index], "agent")
+        assert [message.offset() for message, _ in commits] == committed
+
+
+def test_a_partition_that_comes_back_starts_its_account_again() -> None:
+    def message(offset):
+        return FakeMessage("work", b"p", b"", offset=offset)
+
+    # 4 and 5 are in hand when the partition goes; it comes back at 4.
+    bus, consumers = bus_over([message(4), message(5), message(4)])
+    four, five, again = (bus.poll("work", "agent") for _ in range(3))
+    bus.acknowledge(five, "agent")  # will be delivered again, after 4
+    assert consumers[0].commits == []
+    bus.acknowledge(again, "agent")
+    assert [message.offset() for message, _ in consumers[0].commits] == [4]
