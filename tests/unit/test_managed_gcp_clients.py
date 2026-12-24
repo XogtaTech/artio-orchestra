@@ -53,6 +53,23 @@ def test_cloud_function_client_runs_synchronous_lifecycle() -> None:
         client.fetch_result(handle)
 
 
+def test_cloud_function_result_survives_agent_restart_through_durable_store(postgres_dsn) -> None:
+    from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
+
+    def client():
+        return CloudFunctionManagedClient(
+            FakeCloudFunctionsClient(), "finance-prod", result_store=PostgresManagedResultStore(postgres_dsn))
+
+    handle = client().submit({"location": "us-central1", "function_id": "ledger"}, "gke-wi:runner", b"")
+    restarted = client()
+    assert restarted.poll_status(handle) is RemoteStatus.SUCCEEDED
+    result = restarted.fetch_result(handle)
+    assert result.outputs["result"] == '{"ledger":"complete"}'
+    # Fetched or cancelled is not reported: the next Agent process can still read it.
+    restarted.cancel(handle)
+    assert client().fetch_result(handle) == result
+
+
 def test_cloud_function_client_reports_function_error() -> None:
     client = CloudFunctionManagedClient(
         FakeCloudFunctionsClient(error="function failed")

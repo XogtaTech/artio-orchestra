@@ -1,17 +1,24 @@
 import json
 from hashlib import sha256
-from typing import Any, Dict, Mapping
+from typing import Any, Dict, Mapping, Optional
 
 from artio_orchestra_agent.drivers import DriverResult
 from artio_orchestra_agent.governance import managed_handoff
+from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
 from artio_orchestra_agent.remote_drivers import RemoteStatus
 
 
 class CloudFunctionManagedClient:
-    def __init__(self, client: Any, project_id: str = "") -> None:
+    def __init__(
+        self,
+        client: Any,
+        project_id: str = "",
+        result_store: Optional[PostgresManagedResultStore] = None,
+    ) -> None:
         self._client = client
         self._project_id = project_id.strip()
         self._results: Dict[str, DriverResult] = {}
+        self._result_store = result_store
 
     def submit(
         self,
@@ -59,7 +66,7 @@ class CloudFunctionManagedClient:
             sort_keys=True,
         )
         error = str(getattr(response, "error", "") or "").strip()
-        self._results[handle] = DriverResult(
+        result = DriverResult(
             exit_code=1 if error else 0,
             outputs={
                 "function_id": function_id,
@@ -68,6 +75,9 @@ class CloudFunctionManagedClient:
             },
             error=error or None,
         )
+        self._results[handle] = result
+        if self._result_store is not None:
+            self._result_store.put(handle, result)
         return handle
 
     def poll_status(self, handle: str) -> RemoteStatus:
@@ -75,11 +85,10 @@ class CloudFunctionManagedClient:
         return RemoteStatus.SUCCEEDED if result.exit_code == 0 else RemoteStatus.FAILED
 
     def fetch_result(self, handle: str) -> DriverResult:
-        _cloud_function_handle(handle)
-        try:
-            return self._results.pop(handle)
-        except KeyError as error:
-            raise ValueError("unknown Cloud Functions execution handle") from error
+        # The stored copy stays until the execution is over; see the Lambda client.
+        result = self._result(handle)
+        self._results.pop(handle, None)
+        return result
 
     def cancel(self, handle: str) -> None:
         _cloud_function_handle(handle)
@@ -87,10 +96,12 @@ class CloudFunctionManagedClient:
 
     def _result(self, handle: str) -> DriverResult:
         _cloud_function_handle(handle)
-        try:
-            return self._results[handle]
-        except KeyError as error:
-            raise ValueError("unknown Cloud Functions execution handle") from error
+        result = self._results.get(handle)
+        if result is None and self._result_store is not None:
+            result = self._result_store.peek(handle)
+        if result is None:
+            raise ValueError("unknown Cloud Functions execution handle")
+        return result
 
 
 class DataflowManagedClient:

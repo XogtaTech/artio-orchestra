@@ -119,6 +119,8 @@ class PostgresBus:
         self._lock = threading.Lock()
         self._idle_pause_seconds = idle_pause_seconds
         self._sleeper = sleeper or time.sleep
+        # What was polled and found empty since anything last happened here.
+        self._quiet = set()
         self._lease_seconds = lease_seconds
         # One owner token per bus instance: concurrent replicas in the same
         # consumer group claim records exclusively instead of double-polling.
@@ -200,6 +202,7 @@ class PostgresBus:
                 if not connection.closed:
                     connection.rollback()
                 raise
+        self._quiet.clear()
         return BusRecord(topic=topic, key=key, value=value, offset=int(offset_id))
 
     def poll(self, topic: str, consumer_group: str) -> Optional[BusRecord]:
@@ -282,17 +285,40 @@ class PostgresBus:
                     connection.rollback()
                 raise
         if row is None:
-            # Mirror KafkaBus's blocking poll cadence: an empty database read
-            # must not turn the consumer loop into a hot spin.
-            if self._idle_pause_seconds > 0:
-                self._sleeper(self._idle_pause_seconds)
+            self._pause_if_idle((topic, consumer_group))
             return None
+        self._quiet.clear()
         return BusRecord(
             topic=row[1],
             key=row[2],
             value=bytes(row[3]),
             offset=int(row[0]),
         )
+
+    def _pause_if_idle(self, polled) -> None:
+        """Keep an idle loop from spinning, without holding up a busy one.
+
+        A loop may poll several topics in turn. One of them being empty says
+        nothing: the pause is for a whole round that found nothing, which is
+        when a topic already found empty comes up again with no record read,
+        published or acknowledged in between. It is as long as one pause for
+        each topic, so an idle process asks as seldom as if each poll paused.
+        """
+        if polled in self._quiet:
+            if self._idle_pause_seconds > 0:
+                self._sleeper(self._idle_pause_seconds * len(self._quiet))
+            self._quiet.clear()
+        self._quiet.add(polled)
+
+    def has_group(self, topic: str, consumer_group: str) -> bool:
+        """Whether a consumer group has ever polled the topic."""
+        with self._lock:
+            with self._connection_or_reconnect().cursor() as cursor:
+                cursor.execute(
+                    "SELECT 1 FROM artio_orchestra_bus_offsets WHERE topic = %s AND consumer_group = %s",
+                    (topic, consumer_group),
+                )
+                return cursor.fetchone() is not None
 
     def acknowledge(self, record: BusRecord, consumer_group: str) -> None:
         """Commit the record's offset and release its processing lease.
@@ -304,6 +330,7 @@ class PostgresBus:
         """
         if not record.topic or not consumer_group:
             raise ValueError("record topic and consumer_group are required")
+        self._quiet.clear()
         group = (record.topic, consumer_group)
         with self._lock:
             connection = self._connection_or_reconnect()
