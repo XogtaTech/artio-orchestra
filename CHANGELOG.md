@@ -2,6 +2,28 @@
 
 ## v1.6.7
 
+### Fixed: a failed run was retried without end
+
+**Who is affected:** every job with `recovery_policy.restart`, or a `RERUN`
+action, on either transport and in every version before this one. The documented
+behaviour is one retry. A job that kept failing was run again and again, as fast
+as it failed, until it succeeded or somebody stopped it, and each attempt sent
+the alerts and queued the compensating job again.
+
+The Master recognised a retry by an id that Agents do not send, so it took each
+retry's failure for a first one. It now recognises it by the id Agents do send,
+and also by the attempt number that every outcome carries, so either is enough.
+Loops under way end when the Master is upgraded: no Agent has to be.
+
+- A job with both a `RERUN` action and `restart` was retried twice at once. It is
+  retried once.
+- The recovery policy sends one alert per channel for a run that fails, and
+  queues the compensating job once, after the retry has failed too. It used to
+  queue it beside the retry.
+- A retry has the parameters of the attempt that failed, such as its business
+  date; it had none. It holds the job's concurrency slot, can be cancelled, and
+  is sent once however often the outcome is delivered.
+
 ### Fixed: the PostgreSQL transport could lose a message
 
 **Who is affected:** installations that run on the PostgreSQL transport
