@@ -52,11 +52,24 @@ On the PostgreSQL transport this means:
 - **An Agent becomes known at its first poll.** A dispatch to an Agent that has never connected can be purged after the retention period, if another Agent of the project has read the topic.
 - **Dead letters are never purged** (topic `artio-orchestra.<tenant>.dead-letter`). No consumer group reads them on this transport, and the row is the only copy of the message that failed. Delete them once you have dealt with them.
 
+### Clearing dead letters that were never errors
+
+Before v1.6.7, every Agent dead-lettered the dispatches of the other Agents of its project, though each ran where it was meant to. On the PostgreSQL transport they are still there. Their error is `ValueError` with the message `work targets <agent>, not <agent>`, which nothing else produces and v1.6.7 no longer does. This lists them:
+
+```sql
+-- dispatches for another Agent
+SELECT offset_id, topic, published_at FROM artio_orchestra_bus_messages
+WHERE topic LIKE '%.dead-letter' AND payload LIKE '%ValueError%work targets %, not %'
+ORDER BY offset_id;
+```
+
+To clear them, run the same `WHERE` with `DELETE FROM artio_orchestra_bus_messages`. Do not replay them. On Kafka the dead-letter topic's own retention removes them; `artio-orchestra dead-letter inspect` shows the same message in `error_message`.
+
 ### Finding a message an earlier version passed over
 
 On the PostgreSQL transport, versions before v1.6.7 could commit a consumer group past a message it had never received, when two processes published to one topic at the same moment or two replicas or groups polled it at the same moment. The message was then never delivered. A committed offset no longer passes a message its group has not acknowledged. The lost message is still in the bus database, because no version before v1.6.7 purged it, and v1.6.7 purges no message until one retention period (30 days by default) after a Master of that version first started. Look within that time.
 
-These queries only read. In the bus database, the dispatches an Agent's group committed past that have no outcome and no dead letter:
+These queries only read. In the bus database, the dispatches an Agent's group committed past that have no outcome and that it did not dead-letter:
 
 ```sql
 -- passed-over dispatches
@@ -66,7 +79,7 @@ FROM artio_orchestra_bus_messages m
 JOIN artio_orchestra_bus_offsets o ON o.topic = m.topic AND m.offset_id <= o.committed_offset
 WHERE m.topic LIKE '%.work.dispatch'
   AND o.consumer_group LIKE 'artio-orchestra-agent-%'
-  AND position(convert_to(substr(o.consumer_group, 23), 'UTF8') IN m.payload) > 0
+  AND position(convert_to(chr(2 * length(o.consumer_group) - 44) || substr(o.consumer_group, 23), 'UTF8') IN m.payload) > 0
   AND NOT EXISTS (
       SELECT 1 FROM artio_orchestra_bus_messages r
       WHERE r.topic LIKE '%.outcomes'
@@ -74,7 +87,8 @@ WHERE m.topic LIKE '%.work.dispatch'
   AND NOT EXISTS (
       SELECT 1 FROM artio_orchestra_bus_messages d
       WHERE d.topic LIKE '%.dead-letter'
-        AND position(substring(m.payload FROM 2 FOR 36) IN d.payload) > 0)
+        AND position(substring(m.payload FROM 2 FOR 36) IN d.payload) > 0
+        AND position(convert_to(chr(2 * length(o.consumer_group)) || o.consumer_group, 'UTF8') IN d.payload) > 0)
 ORDER BY m.offset_id;
 ```
 

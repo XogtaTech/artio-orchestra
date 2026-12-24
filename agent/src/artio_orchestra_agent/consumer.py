@@ -80,7 +80,7 @@ class WorkConsumer:
         self._agent_id = agent_id
         self._tenant_id = tenant_id
         self._topic = TopicNames.work(tenant_id, project_id)
-        self._consumer_group = "artio-orchestra-agent-{}".format(agent_id)
+        self._consumer_group = _work_group(agent_id)
         self._bus = bus
         self._codec = codec
         self._drivers = driver_registry or DriverRegistry.with_local_driver(driver)
@@ -139,11 +139,15 @@ class WorkConsumer:
             work = self._codec.decode_dispatch(record.value)
             if record.key != work.envelope.project_id:
                 raise ValueError("dispatch project does not match Kafka record key")
-            self._validate_target(work)
+            mine = self._is_mine(work)
         except (ContractDecodeError, ValueError) as error:
             self._dead_letters.quarantine(record, self._consumer_group, error)
             if self._retries is not None:
                 self._retries.succeeded(record, self._consumer_group)
+            return None
+        if not mine:
+            LOGGER.debug("dispatch %s is for Agent %s", work.envelope.message_id, work.envelope.target)
+            self._acknowledge(record)
             return None
         if work.envelope.message_id in self._waiting:
             # Redelivered by the bus while its local condition is still being
@@ -574,8 +578,15 @@ class WorkConsumer:
         self._processed_message_ids.add(command.target_message_id)
         return outcome
 
-    def _validate_target(self, work: WorkDispatch) -> None:
-        """Check that this dispatch is ours to run, on all three counts.
+    def _is_mine(self, work: WorkDispatch) -> bool:
+        """Whether this dispatch is ours to run. The only way to a run is
+        through here.
+
+        A dispatch for another Agent of the project is that Agent's: every
+        Agent of a project reads the project's topic, each in a group of its
+        own. It is neither run nor an error. One that no Agent will ever take
+        is an error: its target was never resolved, or is a name nobody has
+        polled this topic under. A bus that cannot tell (Kafka) is not asked.
 
         The tenant check is here because the topic name is not a sufficient
         answer on its own. Tenant is the outermost isolation boundary in
@@ -601,10 +612,23 @@ class WorkConsumer:
                     work.envelope.tenant_id, self._tenant_id
                 )
             )
-        if work.envelope.target != self._agent_id:
-            raise ValueError(
-                "work targets {}, not {}".format(work.envelope.target, self._agent_id)
-            )
+        target = work.envelope.target
+        if target == self._agent_id:
+            return True
+        has_group = getattr(self._bus, "has_group", None)
+        if target == UNRESOLVED_TARGET or (
+            has_group is not None and not has_group(self._topic, _work_group(target))
+        ):
+            raise ValueError("work targets {}, which no Agent of this project is".format(target))
+        return False
+
+
+# What the Master's scheduler writes before the dispatcher picks the Agent.
+UNRESOLVED_TARGET = "unresolved"
+
+
+def _work_group(agent_id: str) -> str:
+    return "artio-orchestra-agent-{}".format(agent_id)
 
 
 def _utc_now_millis() -> datetime:

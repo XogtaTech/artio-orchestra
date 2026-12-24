@@ -12,10 +12,12 @@ from pathlib import Path
 import psycopg
 import pytest
 
+from artio_orchestra_agent import DriverResult, OutcomeReporter, WorkConsumer
 from artio_orchestra_core import ContractCodec, OutcomeStatus
-from artio_orchestra_kafka import DeadLetterPublisher, TopicNames
+from artio_orchestra_kafka import ConsumerRetryCoordinator, DeadLetterPublisher, TopicNames
 from artio_orchestra_kafka.bus import BusRecord
 from artio_orchestra_kafka.postgres_bus import PostgresBus
+from artio_orchestra_kafka.postgres_retry import PostgresConsumerRetryStore
 from artio_orchestra_master.state_store import PostgresSchedulerStateStore
 from tests.integration.test_local_orchestration import work_request
 from tests.unit.test_scheduler_state_store import outcome
@@ -190,6 +192,10 @@ def test_the_documented_queries_find_what_an_earlier_version_passed_over(postgre
         return work.envelope.message_id, bus.publish(TOPIC, "finance", codec.encode(work))
 
     lost, lost_record = dispatch()
+    # The project's other Agent, of an earlier version, dead-lettered it as not
+    # its own. That says nothing about the Agent it was for.
+    foreign = ValueError("work targets finance-agent-a, not finance-agent-ab")
+    DeadLetterPublisher("xogta", bus, codec).quarantine(lost_record, group + "b", foreign)
     ran, _ = dispatch()
     _, poison = dispatch()
     dispatch(target="finance-agent-b")  # this group acknowledged it as not its own
@@ -201,7 +207,9 @@ def test_the_documented_queries_find_what_an_earlier_version_passed_over(postgre
     with psycopg.connect(postgres_dsn) as connection:
         connection.execute(  # as v1.6.6 could leave it
             "UPDATE artio_orchestra_bus_offsets SET committed_offset = "
-            "(SELECT max(offset_id) - 1 FROM artio_orchestra_bus_messages)")
+            "(SELECT max(offset_id) - 1 FROM artio_orchestra_bus_messages) WHERE consumer_group = %s", (group,))
+        foreign_letters = connection.execute(_documented("dispatches for another Agent")).fetchall()
+        assert len(foreign_letters) == 1  # and not the poison message
         rows = connection.execute(_documented("passed-over dispatches")).fetchall()
         assert [(row[0], row[2], row[4]) for row in rows] == [(lost_record.offset, group, lost)]
         assert len(connection.execute(_documented("outcomes of one dispatch", message_id=ran)).fetchall()) == 2
@@ -211,3 +219,76 @@ def test_the_documented_queries_find_what_an_earlier_version_passed_over(postgre
     with psycopg.connect(postgres_dsn) as connection:
         waiting = connection.execute(_documented("dispatches without a final outcome")).fetchall()
     assert [row[0] for row in waiting] == [lost]
+
+
+def test_the_idle_pause_is_for_a_round_that_found_nothing(postgres_dsn) -> None:
+    pauses = []
+    bus = PostgresBus(postgres_dsn, idle_pause_seconds=0.2, sleeper=pauses.append)
+
+    def one_round():
+        """A consumer loop: the topic with the work, then the quiet one."""
+        record = bus.poll(TOPIC, GROUP)
+        if record is not None:
+            bus.acknowledge(record, GROUP)
+        assert bus.poll("heartbeats", GROUP) is None
+
+    for _ in range(5):
+        bus.publish(TOPIC, "p", b"")
+    for _ in range(5):
+        one_round()
+    assert pauses == []  # busy: the quiet topic costs nothing
+    for _ in range(4):
+        one_round()
+    # Idle: as long a round as two pauses of 0.2 seconds were.
+    assert pauses and set(pauses) <= {0.2, 0.4}
+    assert sum(pauses) == pytest.approx(0.4 * 3, abs=0.4)
+    before = len(pauses)
+    bus.publish(TOPIC, "p", b"")
+    one_round()
+    assert len(pauses) == before
+
+
+def test_agents_of_one_project_run_their_own_work_and_leave_the_others(postgres_dsn) -> None:
+    codec, ran, buses = ContractCodec(ROOT), [], {}
+
+    def agent(name):
+        class Driver:
+            def execute(self, plan):
+                ran.append((name, plan.message_id))
+                return DriverResult(exit_code=0)
+
+        buses[name] = _bus(postgres_dsn)
+        return WorkConsumer(
+            name, "xogta", "finance", buses[name], codec, Driver(),
+            OutcomeReporter(name, buses[name], codec, tenant_id="xogta"),
+            retry_coordinator=ConsumerRetryCoordinator(PostgresConsumerRetryStore(postgres_dsn)))
+
+    agents = {name: agent(name) for name in ("finance-agent-a", "finance-agent-b")}
+    for each in agents.values():
+        assert each.process_once() is None  # both are known on the topic
+
+    def send(target, **envelope):
+        work = work_request()
+        work = replace(
+            work, envelope=replace(work.envelope, target=target, **envelope),
+            launch_spec=replace(work.launch_spec, runtime_identity_ref="irsa:finance-runner"))
+        buses["finance-agent-a"].publish(TOPIC, "finance", codec.encode(work))
+        return work.envelope.message_id
+
+    sent = {send(name): name for name in ("finance-agent-a", "finance-agent-b", "finance-agent-a")}
+    poison = [send("unresolved"), send("finance-agent-z"), send("finance-agent-a", tenant_id="other")]
+    buses["finance-agent-a"].publish(TOPIC, "finance", b"not-avro")
+    for each in agents.values():
+        for _ in range(8):
+            each.process_once()
+
+    assert sorted(ran) == sorted((name, message) for message, name in sent.items())
+    letters = []
+    while (record := buses["finance-agent-a"].poll(TopicNames.dead_letters("xogta"), "operator")) is not None:
+        letters.append(codec.decode_dead_letter(record.value))
+        buses["finance-agent-a"].acknowledge(record, "operator")
+    # Each Agent rejects the same four, and none of the other's work.
+    assert len(letters) == 8
+    assert {letter.payload[1:37].decode() for letter in letters if letter.payload != b"not-avro"} == set(poison)
+    for name in agents:
+        assert buses[name].lag(TOPIC, "artio-orchestra-agent-" + name) == 0
