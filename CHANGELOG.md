@@ -6,7 +6,9 @@
 
 **Who is affected:** installations that run on the PostgreSQL transport
 (`ARTIO_ORCHESTRA_TRANSPORT=postgres`, chart `transport: postgres`), in every
-version before this one. Kafka, the default, is not affected.
+version before this one. Kafka, the default, is not affected by this. An Agent on
+Kafka could lose a dispatch in another way; see "on Kafka, an Agent that
+stopped" below.
 
 **Upgrade the Master first, then the Agents.** The Master installs a trigger
 that covers every publisher, earlier versions included. A consumer is fixed
