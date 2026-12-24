@@ -140,8 +140,8 @@ def test_lambda_result_survives_agent_restart_through_durable_store(postgres_dsn
     result = restarted.fetch_result(handle)
     assert result.exit_code == 0
     assert result.outputs["request_id"] == "request-1"
-    with pytest.raises(ValueError, match="unknown Lambda"):
-        restarted.fetch_result(handle)
+    # Fetched is not reported: the next Agent process can still read it.
+    assert LambdaManagedClient(service, result_store=reopened).fetch_result(handle) == result
     reopened.close()
 
 

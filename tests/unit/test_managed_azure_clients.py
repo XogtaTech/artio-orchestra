@@ -98,8 +98,8 @@ def test_azure_function_result_survives_agent_restart_through_durable_store(post
     result = restarted.fetch_result(handle)
     assert result.exit_code == 0
     assert result.outputs["invocation_id"] == "azure-function-1"
-    with pytest.raises(ValueError, match="unknown Azure Functions"):
-        restarted.fetch_result(handle)
+    # Fetched is not reported: the next Agent process can still read it.
+    assert AzureFunctionManagedClient(service, result_store=reopened).fetch_result(handle) == result
     reopened.close()
 
 

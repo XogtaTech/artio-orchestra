@@ -40,10 +40,10 @@ Age alone does not make these rows safe to delete:
 
 | Table | Deleted when, besides being older than the retention period | Why that is safe | Purged by |
 |---|---|---|---|
-| `scheduler_run_attempts` | Its run is purged, in the same transaction | Attempts are read only as part of their run. A run with a retry under way has no end time and stays, with all its attempts. The evidence archive, signed bundles and `reconstruct` read the governance tables, not these. | Scheduler, outcome consumer |
+| `scheduler_run_attempts` | Its run is purged, in the same transaction | Attempts are read only as part of their run. A run with a retry under way has no end time and stays, with all its attempts. So does a `COMMITTED_PENDING` run, at any age, until its evidence is delivered: the evidence is delivered to that row, and the jobs that depend on the run wait for it. The evidence archive, signed bundles and `reconstruct` read the governance tables, not these. | Scheduler, outcome consumer |
 | `scheduler_run_attempts` without a run | Left by versions before v1.6.7, which purged only the run | An attempt is written in its run's transaction, so it is never waiting for one | Scheduler, outcome consumer |
 | `artio_orchestra_bus_messages` | Every consumer group known for its topic has committed it | A pending, claimed or redeliverable message is above its group's committed offset. Duplicates are recognised by message id in other tables, not from the bus. | Outcome consumer, on the PostgreSQL transport. An Agent's role may not delete messages. |
-| `agent_managed_results` | No execution still under way has its handle | A result is read by the handle in the journal until the execution completes, and never after | Agent |
+| `agent_managed_results` | No execution still under way has its handle | A result is read by the handle in the journal until the outcome is reported and the execution completes, and never after. Reading it does not delete it, so an Agent that stops before reporting can read it again. | Agent |
 | `agent_consumer_retries` | Its record is acknowledged (`COMPLETED`), which includes a poison message once it is in the dead letters | An acknowledged record is not redelivered. `RETRYING` and `EXHAUSTED` rows stay whatever their age: without its row a poison message would start its attempts again. | Agent |
 
 On the PostgreSQL transport this means:
@@ -52,17 +52,77 @@ On the PostgreSQL transport this means:
 - **An Agent becomes known at its first poll.** A dispatch to an Agent that has never connected can be purged after the retention period, if another Agent of the project has read the topic.
 - **Dead letters are never purged** (topic `artio-orchestra.<tenant>.dead-letter`). No consumer group reads them on this transport, and the row is the only copy of the message that failed. Delete them once you have dealt with them.
 
+### Finding a message an earlier version passed over
+
+On the PostgreSQL transport, versions before v1.6.7 could commit a consumer group past a message it had never received, when two processes published to one topic at the same moment or two replicas or groups polled it at the same moment. The message was then never delivered. A committed offset no longer passes a message its group has not acknowledged. The lost message is still in the bus database, because no version before v1.6.7 purged it, and v1.6.7 purges no message until one retention period (30 days by default) after a Master of that version first started. Look within that time.
+
+These queries only read. In the bus database, the dispatches an Agent's group committed past that have no outcome and no dead letter:
+
+```sql
+-- passed-over dispatches
+SELECT m.offset_id, m.topic, o.consumer_group, m.published_at,
+       encode(substring(m.payload FROM 2 FOR 36), 'escape') AS message_id
+FROM artio_orchestra_bus_messages m
+JOIN artio_orchestra_bus_offsets o ON o.topic = m.topic AND m.offset_id <= o.committed_offset
+WHERE m.topic LIKE '%.work.dispatch'
+  AND o.consumer_group LIKE 'artio-orchestra-agent-%'
+  AND position(convert_to(substr(o.consumer_group, 23), 'UTF8') IN m.payload) > 0
+  AND NOT EXISTS (
+      SELECT 1 FROM artio_orchestra_bus_messages r
+      WHERE r.topic LIKE '%.outcomes'
+        AND substring(r.payload FROM 39 FOR 36) = substring(m.payload FROM 2 FOR 36))
+  AND NOT EXISTS (
+      SELECT 1 FROM artio_orchestra_bus_messages d
+      WHERE d.topic LIKE '%.dead-letter'
+        AND position(substring(m.payload FROM 2 FOR 36) IN d.payload) > 0)
+ORDER BY m.offset_id;
+```
+
+In the Master database, every dispatch still waiting for its final outcome. One that is old and not running lost either its dispatch, and is in the first list, or its outcome:
+
+```sql
+-- dispatches without a final outcome
+SELECT message_id, project_id, job_id, dispatched_at
+FROM scheduler_inflight ORDER BY dispatched_at;
+```
+
+For one that is not in the first list, look in the bus database for its outcomes:
+
+```sql
+-- outcomes of one dispatch
+SELECT offset_id, topic, published_at FROM artio_orchestra_bus_messages
+WHERE topic LIKE '%.outcomes'
+  AND substring(payload FROM 39 FOR 36) = convert_to('<message_id>', 'UTF8')
+ORDER BY offset_id;
+```
+
+To deliver a passed-over message now, publish it again: `INSERT INTO artio_orchestra_bus_messages (topic, key, payload) SELECT topic, key, payload FROM artio_orchestra_bus_messages WHERE offset_id = <offset_id>`. A dispatch then runs, with the parameters of its original slot, so decide first whether the job is still wanted. An outcome already recorded is recognised by its message id and ignored.
+
 ## Live Projections
 
-The following records are intentionally not age-purged:
+The purge also covers these Master tables, each by a rule of its own:
 
-- Latest scheduler job outcomes, because dependency evaluation reads them.
-- Scheduler signals, because they are persistent dependency latches.
-- Latest child heartbeats, because deleting them changes `STALE` health to `UNREPORTED`.
-- Outcome message identities, because they prevent duplicate post-run actions.
-- Governance artifacts, evidence events, and OpenLineage events, because they form the audit record.
+| Table | Deleted when, besides being older than the retention period | Why that is safe | Purged by |
+|---|---|---|---|
+| `scheduler_dispatches`, `scheduler_skipped_slots` | The slot is not its job's newest one in the table, and the job's cursor has passed it | The row is what keeps a slot from being dispatched again. Two evaluations come back to an old slot: a time trigger catching up from its cursor, and a job that waits for others, which is evaluated at the moment they last finished. Both keep their row. | Scheduler |
+| `run_requests` | The request was dispatched, rejected or cancelled | A request still to dispatch stays, whatever its age. A repeated request id is recognised for as long as the row is kept. | Scheduler |
+| `consumer_retries` | Its record is acknowledged (`COMPLETED`), which includes a poison message once it is in the dead letters | As for the Agent's `agent_consumer_retries` | Outcome consumer |
 
-These projections are compact current state rather than append-only history. Historical run detail is retained in scheduler run records until its terminal retention cutoff; outcome and heartbeat contracts remain reconstructible from Kafka replay and the durable scheduler or Agent stores.
+These are never purged. Some hold one row per job, signal or child and do not grow with the number of runs; those marked with a size do.
+
+| Kept | Why | Size |
+|---|---|---|
+| Latest job outcomes (`scheduler_job_outcomes`) | Dependency evaluation reads them | |
+| Signals (`scheduler_signals`) and events nobody has consumed (`scheduler_events`) | A job may still be waiting for them | |
+| Dispatches without a final outcome (`scheduler_inflight`) | Each holds a concurrency slot of its job, and is removed by the outcome | |
+| Latest child heartbeats (`child_heartbeats`) | Deleting one changes `STALE` health to `UNREPORTED` | |
+| Outcome message ids (`scheduler_outcome_messages`) | An outcome can arrive again long after it was first recorded: Kafka offsets reset, dead letters replayed. Its id is what stops its signals from being raised again. | 200 bytes per outcome message |
+| Post-run actions done (`post_run_action_executions`, `post_run_action_reruns`) | The same: without them a repeated outcome would start its reruns and downstream jobs again, and a rerun could be rerun without end | 200 and 350 bytes per action |
+| Run trends (`run_trend_events`) | Trend charts and deadline predictions read the whole history. They are kept apart from the runs so that purging a run does not change them. | 390 bytes per run |
+| Metered workloads (`metered_workloads`) | The record of what was used, for any past month | 200 bytes per dispatch |
+| Governance artifacts, evidence events, OpenLineage events, signed bundles, and the archive's index | They form the audit record | |
+
+A site with 10,000 runs a day, each with two outcome messages and one action, adds about 12 MB a day of these, or 4.3 GB a year.
 
 ## Operational Backup Before Purge
 

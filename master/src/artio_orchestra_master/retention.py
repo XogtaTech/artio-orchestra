@@ -149,6 +149,9 @@ class MasterRetentionCoordinator:
         audit_store=None,
         metrics_store=None,
         message_bus=None,
+        dispatch_ledger=None,
+        run_requests=None,
+        consumer_retries=None,
     ) -> None:
         self._policy = policy
         self._state_store = state_store
@@ -157,6 +160,9 @@ class MasterRetentionCoordinator:
         self._audit_store = audit_store
         self._metrics_store = metrics_store
         self._message_bus = message_bus
+        self._dispatch_ledger = dispatch_ledger
+        self._run_requests = run_requests
+        self._consumer_retries = consumer_retries
         # The domains whose last batch was full: rows may still be overdue.
         self._backlog: Set[str] = set()
         self._next_full_run: Optional[datetime] = None
@@ -209,6 +215,13 @@ class MasterRetentionCoordinator:
             purges["notification_outbox"] = partial(self._notification_outbox.purge_sent, cutoff, limit)
         if self._message_bus is not None:
             purges["bus_messages"] = partial(self._message_bus.purge_consumed_before, cutoff, limit)
+        if self._dispatch_ledger is not None:
+            purges["scheduler_dispatches"] = partial(self._dispatch_ledger.purge_dispatches, cutoff, limit)
+            purges["scheduler_skipped_slots"] = partial(self._dispatch_ledger.purge_skipped, cutoff, limit)
+        if self._run_requests is not None:
+            purges["run_requests"] = partial(self._run_requests.purge_settled, cutoff, limit)
+        if self._consumer_retries is not None:
+            purges["consumer_retries"] = partial(self._consumer_retries.purge_completed, cutoff, limit)
         if self._audit_store is not None:
             purges["audit_records"] = partial(
                 self._audit_store.purge_before, _cutoff(current, self._policy.audit_days), limit

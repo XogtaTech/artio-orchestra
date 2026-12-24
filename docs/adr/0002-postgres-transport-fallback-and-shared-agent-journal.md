@@ -28,9 +28,9 @@ Two opt-in capabilities are added without changing the default topology:
    execution journal lives in PostgreSQL (`PostgresExecutionStore`) next to
    the bus tables, so multiple replicas of one logical agent (same
    `agent_id`) compete for work and fail over for each other. The bus gives
-   this its correctness property: polls claim records under expiring
-   leases (`FOR UPDATE SKIP LOCKED`), acknowledgements commit only
-   contiguous offset prefixes, refused completions redeliver, and expired
+   this its correctness property: replicas of a group claim records one at
+   a time under expiring leases, a topic's offsets become visible in order,
+   acknowledgements commit only up to the first unacknowledged message, refused completions redeliver, and expired
    leases release records back — at-least-once with no skips, deduplicated
    downstream by dispatch message ID.
 

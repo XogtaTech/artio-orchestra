@@ -256,5 +256,5 @@ def test_outcome_consumer_quarantines_after_durable_retry_exhaustion(postgres_ds
     assert decoded.source_offset == source.offset
     assert decoded.error_type == "ConsumerRetriesExhausted"
     assert "2 attempt(s) exhausted" in decoded.error_message
-    assert retry_store.get(source, "artio-orchestra-master-outcomes").status == "EXHAUSTED"
+    assert retry_store.get(source, "artio-orchestra-master-outcomes").status == "COMPLETED"
     assert bus.poll(source.topic, "artio-orchestra-master-outcomes") is None

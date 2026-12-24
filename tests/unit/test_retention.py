@@ -268,7 +268,7 @@ def test_two_purges_at_once_take_different_rows(postgres_dsn, store, purge, tabl
     # behind the first fails here instead of hanging.
     second = store(make_conninfo(
         postgres_dsn, options=conninfo_to_dict(postgres_dsn)["options"] + " -c lock_timeout=2000"))
-    cutoff = datetime(2026, 7, 1, tzinfo=timezone.utc)
+    cutoff = datetime(2100, 1, 1, tzinfo=timezone.utc)
     with psycopg.connect(postgres_dsn) as first:
         # The first purge, mid-transaction: it has taken the oldest row.
         first.execute(sql.Composed([

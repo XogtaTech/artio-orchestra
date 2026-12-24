@@ -109,7 +109,7 @@ def test_agent_role_takes_work_and_reports_but_cannot_administer(bus_database) -
         assert record is not None and record.value == b"run nightly"
         journal.start("m-1", "run-1", RuntimeType.PYTHON, NOW)
         results.put("h-1", DriverResult(exit_code=0, outputs={}, error=None))
-        assert results.pop("h-1") is not None
+        assert results.peek("h-1") is not None
         retries.complete(record, "agent-a", NOW)
         assert journal.complete("m-1", NOW).status == "COMPLETED"
         agent.publish(outcomes, "retail", b"succeeded")
@@ -117,7 +117,7 @@ def test_agent_role_takes_work_and_reports_but_cannot_administer(bus_database) -
         assert agent.lag(work, "agent-a") == 0
         assert journal.purge_completed(datetime(2100, 1, 1, tzinfo=timezone.utc)) == 1
         results.put("h-2", DriverResult(exit_code=0, outputs={}, error=None))
-        assert results.purge_completed(datetime(2100, 1, 1, tzinfo=timezone.utc)) == 1
+        assert results.purge_completed(datetime(2100, 1, 1, tzinfo=timezone.utc)) == 2
         retries.record_failure(record, "agent-a", RuntimeError("no"), NOW, ConsumerRetrySettings())
         retries.complete(record, "agent-a", NOW)
         assert retries.purge_completed(datetime(2100, 1, 1, tzinfo=timezone.utc)) == 1

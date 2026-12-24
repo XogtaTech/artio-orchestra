@@ -2,5 +2,5 @@ apiVersion: v2
 name: artio-orchestra-postgres
 description: Portable PostgreSQL for Artio Orchestra Master control-plane state and isolated Airflow metadata
 type: application
-version: 1.6.6
+version: 1.6.7
 appVersion: "17"

@@ -83,9 +83,7 @@ def test_managed_results_survive_replica_reschedule() -> None:
     try:
         observed = replacement.peek(handle)
         assert observed is not None and observed.exit_code == 0
-        fetched = replacement.pop(handle)
-        assert fetched.outputs == {"payload": '{"ok":true}'}
-        assert replacement.peek(handle) is None
+        assert observed.outputs == {"payload": '{"ok":true}'}
 
         stale_id = str(uuid4())
         replacement.put("stale-{}".format(stale_id), result)

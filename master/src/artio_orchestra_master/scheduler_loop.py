@@ -285,6 +285,75 @@ class PostgresDispatchLedger:
                 ),
             )
 
+    # A slot's row is what keeps the slot from being dispatched again, so an
+    # old one goes only when no evaluation can come back to it. Two can: a
+    # time trigger catches up from its cursor, so a slot the cursor has not
+    # passed stays; and a job that waits for others is evaluated at the moment
+    # they last finished, however long ago that was, so each job's newest slot
+    # stays.
+
+    def purge_dispatches(self, before: datetime, limit: int = 1000) -> int:
+        """Remove old dispatched slots that no evaluation can return to."""
+        return self._purge(
+            """
+                DELETE FROM scheduler_dispatches
+                WHERE ctid = ANY (ARRAY(
+                    SELECT old.ctid FROM scheduler_dispatches old
+                    WHERE old.slot < %s
+                      AND EXISTS (
+                          SELECT 1 FROM scheduler_dispatches newer
+                          WHERE newer.project_id = old.project_id AND newer.job_id = old.job_id
+                            AND newer.slot > old.slot
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM scheduler_cursors c
+                          WHERE c.project_id = old.project_id AND c.job_id = old.job_id
+                            AND c.last_evaluated < old.slot
+                      )
+                    ORDER BY old.slot ASC
+                    LIMIT %s
+                    FOR UPDATE OF old SKIP LOCKED
+                ))
+                """,
+            before, limit,
+        )
+
+    def purge_skipped(self, before: datetime, limit: int = 1000) -> int:
+        """Remove old skipped slots that no evaluation can return to."""
+        return self._purge(
+            """
+                DELETE FROM scheduler_skipped_slots
+                WHERE ctid = ANY (ARRAY(
+                    SELECT old.ctid FROM scheduler_skipped_slots old
+                    WHERE old.slot < %s
+                      AND EXISTS (
+                          SELECT 1 FROM scheduler_skipped_slots newer
+                          WHERE newer.project_id = old.project_id AND newer.job_id = old.job_id
+                            AND newer.slot > old.slot
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM scheduler_cursors c
+                          WHERE c.project_id = old.project_id AND c.job_id = old.job_id
+                            AND c.last_evaluated < old.slot
+                      )
+                    ORDER BY old.slot ASC
+                    LIMIT %s
+                    FOR UPDATE OF old SKIP LOCKED
+                ))
+                """,
+            before, limit,
+        )
+
+    def _purge(self, statement: str, before: datetime, limit: int) -> int:
+        if before.tzinfo is None:
+            raise ValueError("retention cutoff must be timezone-aware")
+        if limit < 1:
+            raise ValueError("retention purge limit must be positive")
+        with self._lock:
+            return self._connection.execute_atomic(
+                statement, (before.astimezone(timezone.utc).isoformat(), limit)
+            ).rowcount
+
     def close(self) -> None:
         with self._lock:
             self._connection.close()

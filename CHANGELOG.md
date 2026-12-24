@@ -1,6 +1,38 @@
 # Changelog
 
-## Unreleased (v1.6.7)
+## v1.6.7
+
+### Fixed: the PostgreSQL transport could lose a message
+
+**Who is affected:** installations that run on the PostgreSQL transport
+(`ARTIO_ORCHESTRA_TRANSPORT=postgres`, chart `transport: postgres`), in every
+version before this one. Kafka, the default, is not affected.
+
+**Upgrade the Master first, then the Agents.** The Master installs a trigger
+that covers every publisher, earlier versions included. A consumer is fixed
+once its own process is upgraded: until then an Agent of an earlier version can
+still pass over a message in the second and third way below. Then look for
+messages already lost: docs/retention.md ("Finding a message an earlier version
+passed over") has read-only queries, and how to deliver one now. They stay
+findable, because no message is purged until one retention period after the
+upgrade.
+
+A consumer group could commit past a message it had never received, and the
+message was never delivered: a job that did not run, or a run whose outcome
+the Master never saw. Three ways, all reproduced on PostgreSQL 17:
+
+- Two processes published to one topic at the same moment, and the one with
+  the lower offset committed last.
+- Two replicas polled at the same moment. One skipped the row the other was
+  claiming, and committed past it; if the other then stopped, the message was
+  lost.
+- Two consumer groups polled one topic at the same moment, as two Agents of
+  one project do. One skipped the row the other had locked, and never got it.
+
+Now a trigger on `artio_orchestra_bus_messages` numbers a topic's messages in
+the order they commit, and a group commits only up to its first message that is
+not acknowledged. Replicas of a group claim one at a time. Before, two replicas
+of an Agent could also receive one dispatch at once, and both ran the job.
 
 ### Fixed: the retention purge keeps up with a busy installation
 
@@ -28,6 +60,20 @@ execution journal.
   `master.retention.purgeIntervalSeconds` (default 3600).
   `helm upgrade --reuse-values` from an earlier chart uses these defaults.
 
+### Fixed: the dispatch ledger, run requests and retry history were never purged
+
+- `scheduler_dispatches` and `scheduler_skipped_slots`: old slots go, except
+  one that an evaluation can still come back to, so a purge never makes a job
+  run again.
+- `run_requests`: requests dispatched, rejected or cancelled long ago go.
+- `consumer_retries`: the Master removes the retry history of acknowledged
+  records, as the Agent does.
+- docs/retention.md ("Live Projections") lists every table that is never
+  purged, why, and how much the growing ones take.
+- The `dispatch-ledger`, `run-requests` and `consumer-retries` schemas get an
+  index each, or two, on first start. Processes that start together no longer
+  fail when they upgrade one schema at the same moment.
+
 ### Fixed: four tables that were never purged
 
 docs/retention.md ("When a row may go") gives the rule for each and why it is
@@ -50,6 +96,17 @@ safe.
   `purgeIntervalSeconds` (3600), and `helm upgrade --reuse-values` works. If
   you set `ARTIO_ORCHESTRA_RETENTION_DAYS` through `agent.extraEnvFrom`, move
   it to `agent.retention.days`: the chart's value now wins.
+
+### Fixed: a run waiting for evidence, and a result not yet reported, are kept
+
+- A `COMMITTED_PENDING` run was purged like a finished one once past
+  `ARTIO_ORCHESTRA_RETENTION_DAYS`. Its evidence could then no longer be
+  delivered, and the jobs that depend on it waited for good. It now stays
+  until its evidence is delivered.
+- An Agent deleted a Lambda or Azure Functions result when it read it from its
+  journal database, before reporting the outcome. If it stopped in between,
+  or an error interrupted the run, the result was lost and the run failed.
+  The result now stays until the execution completes, and the purge removes it.
 
 ## v1.6.6
 
