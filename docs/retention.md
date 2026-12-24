@@ -12,7 +12,10 @@ Artio Orchestra uses two retention tiers:
 The scheduled cleanup loops cover these domains:
 
 - Agent completed execution journal rows.
-- Master terminal scheduler runs.
+- Agent managed-runtime results.
+- Agent consumer retry history.
+- Master terminal scheduler runs, with their attempts.
+- PostgreSQL transport messages.
 - Consumed scheduler events.
 - Released resource reservations.
 - Broker-confirmed dispatch outbox rows.
@@ -23,11 +26,31 @@ The scheduled cleanup loops cover these domains:
 
 A cleanup run takes one batch from each table in turn, and goes round again among those still behind, for about a second in all; every table gets at least one batch. While any table still has overdue rows, the next run follows ten seconds later, for those tables only, instead of after the full interval. A backlog, or a shortened retention period, therefore drains by itself.
 
-Every purge finds its rows by an index on their age, or for the audit log by one probe per project. Processes that purge the same table at once (the scheduler and the outcome consumer, or an Agent's replicas) each take different rows: a purge skips what another has locked, and does not wait for it. (Purges of one project's audit log take turns.) A purge locks only the rows it removes, which are finished, and never takes the lock under which the scheduler claims work.
+Every purge finds its rows by an index on their age; the audit log and the transport's messages are read in order from their oldest, one probe per project or topic. Processes that purge the same table at once (the scheduler and the outcome consumer, or an Agent's replicas) each take different rows: a purge skips what another has locked, and does not wait for it. (Purges of one project's audit log take turns.) A purge locks only the rows it removes, which are finished, and never takes the lock under which the scheduler claims work.
 
 Measured on PostgreSQL 17.12 with default settings in a container on a laptop, one million rows in each of the five Master tables and half of them overdue: the scheduler, the outcome consumer and notification delivery, purging at the same time, removed the 2.5 million overdue rows in 56 seconds. A batch took 3 to 5 ms (median, by table). A concurrent writer's median stayed at 6 ms, its 99th percentile went from 9 to 14 ms, and its slowest write from 14 to 213 ms.
 
-The Master chart sets them from `master.retention.days`, `auditDays`, `batchSize` and `purgeIntervalSeconds`. The outcome consumer purges the audit log, so outside the chart set `ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS` there. An Agent reads the same variables, except the audit one, from its own environment for its execution journal.
+The attempts, transport messages and Agent journal were measured the same way, with 1.6 GB of rows: an outcome consumer and an Agent removed 2.4 million overdue rows in 78 seconds, at 2 to 6 ms a batch (median, by table). A process that published, read, acknowledged and journalled a message meanwhile kept a median of 7 ms; its 99th percentile went from 29 to 74 ms and its slowest from 38 to 746 ms.
+
+The Master chart sets them from `master.retention.days`, `auditDays`, `batchSize` and `purgeIntervalSeconds`. The outcome consumer purges the audit log, so outside the chart set `ARTIO_ORCHESTRA_AUDIT_RETENTION_DAYS` there. An Agent reads the same variables, except the audit one, for its own journal; the Agent chart sets them from `agent.retention.days`, `batchSize` and `purgeIntervalSeconds`. Agents that share a journal database purge each other's rows, so the shortest `days` among them applies.
+
+### When a row may go
+
+Age alone does not make these rows safe to delete:
+
+| Table | Deleted when, besides being older than the retention period | Why that is safe | Purged by |
+|---|---|---|---|
+| `scheduler_run_attempts` | Its run is purged, in the same transaction | Attempts are read only as part of their run. A run with a retry under way has no end time and stays, with all its attempts. The evidence archive, signed bundles and `reconstruct` read the governance tables, not these. | Scheduler, outcome consumer |
+| `scheduler_run_attempts` without a run | Left by versions before v1.6.7, which purged only the run | An attempt is written in its run's transaction, so it is never waiting for one | Scheduler, outcome consumer |
+| `artio_orchestra_bus_messages` | Every consumer group known for its topic has committed it | A pending, claimed or redeliverable message is above its group's committed offset. Duplicates are recognised by message id in other tables, not from the bus. | Outcome consumer, on the PostgreSQL transport. An Agent's role may not delete messages. |
+| `agent_managed_results` | No execution still under way has its handle | A result is read by the handle in the journal until the execution completes, and never after | Agent |
+| `agent_consumer_retries` | Its record is acknowledged (`COMPLETED`), which includes a poison message once it is in the dead letters | An acknowledged record is not redelivered. `RETRYING` and `EXHAUSTED` rows stay whatever their age: without its row a poison message would start its attempts again. | Agent |
+
+On the PostgreSQL transport this means:
+
+- **An idle consumer group keeps its topic's messages.** That is what lets an Agent return after a long absence. When you retire an Agent, remove its groups, or its project's topics grow: `DELETE FROM artio_orchestra_bus_offsets WHERE consumer_group IN ('artio-orchestra-agent-<id>', 'artio-orchestra-agent-<id>-control')`.
+- **An Agent becomes known at its first poll.** A dispatch to an Agent that has never connected can be purged after the retention period, if another Agent of the project has read the topic.
+- **Dead letters are never purged** (topic `artio-orchestra.<tenant>.dead-letter`). No consumer group reads them on this transport, and the row is the only copy of the message that failed. Delete them once you have dealt with them.
 
 ## Live Projections
 

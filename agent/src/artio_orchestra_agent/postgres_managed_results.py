@@ -11,7 +11,12 @@ from typing import Optional
 import psycopg
 
 from artio_orchestra_agent.drivers import DriverResult
-from artio_orchestra_kafka.postgres_schema import AGENT_MANAGED_RESULTS_SCHEMA, ensure_relations
+from artio_orchestra_kafka.postgres_schema import (
+    AGENT_EXECUTIONS_SCHEMA,
+    AGENT_MANAGED_RESULTS_SCHEMA,
+    ensure_journal_index,
+    ensure_relations,
+)
 from artio_orchestra_agent.managed_results import decode_result, encode_result
 
 _RELATIONS = ("agent_managed_results",)
@@ -51,6 +56,9 @@ class PostgresManagedResultStore:
         connection = self._connection_or_reconnect()
         with connection.cursor() as cursor:
             ensure_relations(cursor, _RELATIONS, (AGENT_MANAGED_RESULTS_SCHEMA,))
+            ensure_journal_index(cursor, "idx_agent_managed_results_created_at")
+            # The purge reads it.
+            ensure_relations(cursor, ("agent_executions",), (AGENT_EXECUTIONS_SCHEMA,))
 
     def put(self, handle: str, result: DriverResult) -> None:
         if not handle.strip():
@@ -95,6 +103,11 @@ class PostgresManagedResultStore:
         return result
 
     def purge_completed(self, before: datetime, limit: int = 1000) -> int:
+        """Remove old results that no execution still under way names.
+
+        An execution reads its result by the handle in the journal until it
+        completes, however long the Agent was away; nothing reads it after.
+        """
         if before.tzinfo is None:
             raise ValueError("retention cutoff must be timezone-aware")
         if limit < 1:
@@ -105,12 +118,17 @@ class PostgresManagedResultStore:
                 cursor.execute(
                     """
                     DELETE FROM agent_managed_results
-                    WHERE ctid IN (
-                        SELECT ctid FROM agent_managed_results
-                        WHERE created_at < %s
-                        ORDER BY created_at ASC
+                    WHERE ctid = ANY (ARRAY(
+                        SELECT r.ctid FROM agent_managed_results r
+                        WHERE r.created_at < %s
+                          AND r.handle NOT IN (
+                              SELECT e.remote_handle FROM agent_executions e
+                              WHERE e.status = 'ACTIVE' AND e.remote_handle IS NOT NULL
+                          )
+                        ORDER BY r.created_at ASC
                         LIMIT %s
-                    )
+                        FOR UPDATE OF r SKIP LOCKED
+                    ))
                     """,
                     (before.astimezone(timezone.utc), limit),
                 )

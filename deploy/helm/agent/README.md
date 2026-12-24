@@ -126,3 +126,15 @@ match Kafka, object-store, secret-provider, or managed-runtime DNS names. Supply
 all required CIDR, port, and protocol tuples in `egressRules` before enabling it;
 DNS to `kube-system` is allowed automatically and the schema rejects an empty
 allowlist. Dynamic destinations require CNI FQDN policy or an egress proxy.
+
+## Retention
+
+| Value | Default | Covers |
+|---|---|---|
+| `agent.retention.days` | 30 | Completed executions, the retry history of acknowledged records, and managed-runtime results no execution still needs (`ARTIO_ORCHESTRA_RETENTION_DAYS`) |
+| `agent.retention.batchSize` | 1000 | Rows a purge removes from one table in one transaction (`ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE`) |
+| `agent.retention.purgeIntervalSeconds` | 3600 | Seconds between purges when nothing is overdue; while rows are, ten (`ARTIO_ORCHESTRA_RETENTION_PURGE_INTERVAL_SECONDS`) |
+
+All are whole numbers, at least 1. They win over the same variables from
+`agent.extraEnvFrom`. Agents that share a journal database purge each other's
+rows, so give them the same `days`. docs/retention.md says what is never purged.

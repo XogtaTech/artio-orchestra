@@ -13,7 +13,12 @@ can create them in the bus database before an Agent without DDL rights
 connects (``PostgresBus(..., agent_journal=True)``).
 """
 
+import logging
 from typing import Iterable, Sequence
+
+from psycopg.errors import InsufficientPrivilege
+
+LOGGER = logging.getLogger(__name__)
 
 AGENT_EXECUTIONS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_executions (
@@ -44,12 +49,23 @@ CREATE INDEX IF NOT EXISTS idx_agent_executions_completed_at
 ON agent_executions (completed_at) WHERE status = 'COMPLETED'
 """
 
+# The executions still under way: what the purge of managed results must spare.
+AGENT_EXECUTIONS_ACTIVE_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_agent_executions_active
+ON agent_executions (message_id) WHERE status = 'ACTIVE'
+"""
+
 AGENT_MANAGED_RESULTS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS agent_managed_results (
     handle TEXT PRIMARY KEY,
     result TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL
 )
+"""
+
+AGENT_MANAGED_RESULTS_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_agent_managed_results_created_at
+ON agent_managed_results (created_at)
 """
 
 AGENT_CONSUMER_RETRIES_SCHEMA = """
@@ -70,6 +86,11 @@ CREATE TABLE IF NOT EXISTS agent_consumer_retries (
 )
 """
 
+AGENT_CONSUMER_RETRIES_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_agent_consumer_retries_completed_at
+ON agent_consumer_retries (updated_at) WHERE status = 'COMPLETED'
+"""
+
 # The jti of each identity token the Agent delivered to a run, until the
 # token expires: a token is delivered to one dispatch only, by any replica.
 AGENT_WORKLOAD_TOKENS_SCHEMA = """
@@ -85,8 +106,11 @@ CREATE TABLE IF NOT EXISTS agent_workload_tokens (
 AGENT_JOURNAL = (
     ("agent_executions", AGENT_EXECUTIONS_SCHEMA),
     ("idx_agent_executions_completed_at", AGENT_EXECUTIONS_COMPLETED_INDEX),
+    ("idx_agent_executions_active", AGENT_EXECUTIONS_ACTIVE_INDEX),
     ("agent_managed_results", AGENT_MANAGED_RESULTS_SCHEMA),
+    ("idx_agent_managed_results_created_at", AGENT_MANAGED_RESULTS_INDEX),
     ("agent_consumer_retries", AGENT_CONSUMER_RETRIES_SCHEMA),
+    ("idx_agent_consumer_retries_completed_at", AGENT_CONSUMER_RETRIES_INDEX),
     ("agent_workload_tokens", AGENT_WORKLOAD_TOKENS_SCHEMA),
 )
 
@@ -114,3 +138,16 @@ def ensure_relations(cursor, relations: Sequence[str], statements: Iterable[str]
     cursor.execute(";\n".join(
         ("SELECT pg_advisory_xact_lock(hashtext('artio-orchestra-bus-schema'))", *statements)
     ))
+
+
+def ensure_journal_index(cursor, name: str) -> None:
+    """An Agent's own step for one of the journal's purge indexes."""
+    try:
+        ensure_relations(cursor, (name,), (dict(AGENT_JOURNAL)[name],))
+    except InsufficientPrivilege:
+        # The Master's role owns the table, and this Agent was upgraded first.
+        # Only the retention purge is slower without the index.
+        LOGGER.warning(
+            "index %s is missing and this Agent's role may not create it; "
+            "a Master of this version creates it when it starts", name,
+        )

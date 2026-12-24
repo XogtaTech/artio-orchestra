@@ -155,7 +155,7 @@ def test_agent_drains_a_journal_backlog_and_returns_early_while_any_is_left(monk
             return count
 
     clock = iter(range(1000))
-    monkeypatch.setattr("artio_orchestra_agent.app.time.monotonic", lambda: next(clock) * 0.4)
+    monkeypatch.setattr("artio_orchestra_core.retention.monotonic", lambda: next(clock) * 0.4)
     journal = Journal(45)
     application = AgentApplication(
         AgentSettings.from_environment(

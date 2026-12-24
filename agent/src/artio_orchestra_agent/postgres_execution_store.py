@@ -5,7 +5,6 @@ It lives in a shared database so every replica of an agent (same
 deduplication state across pod restarts and failovers.
 """
 
-import logging
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -14,12 +13,10 @@ import psycopg
 from artio_orchestra_core import RuntimeType, attempt_id as derive_attempt_id
 from artio_orchestra_agent.execution_store import ExecutionRecord
 from artio_orchestra_kafka.postgres_schema import (
-    AGENT_EXECUTIONS_COMPLETED_INDEX,
     AGENT_EXECUTIONS_SCHEMA,
+    ensure_journal_index,
     ensure_relations,
 )
-
-LOGGER = logging.getLogger(__name__)
 
 
 class PostgresExecutionStore:
@@ -61,19 +58,8 @@ class PostgresExecutionStore:
         connection = self._connection_or_reconnect()
         with connection.cursor() as cursor:
             ensure_relations(cursor, ("agent_executions",), (AGENT_EXECUTIONS_SCHEMA,))
-            try:
-                ensure_relations(
-                    cursor,
-                    ("idx_agent_executions_completed_at",),
-                    (AGENT_EXECUTIONS_COMPLETED_INDEX,),
-                )
-            except psycopg.errors.InsufficientPrivilege:
-                # The Master's role owns the table, and this Agent was upgraded
-                # first. Only the retention purge is slower without the index.
-                LOGGER.warning(
-                    "index idx_agent_executions_completed_at is missing and this Agent's "
-                    "role may not create it; a Master of this version creates it when it starts"
-                )
+            ensure_journal_index(cursor, "idx_agent_executions_completed_at")
+            ensure_journal_index(cursor, "idx_agent_executions_active")
 
     def start(
         self,

@@ -424,6 +424,45 @@ class PostgresSchedulerStateStore:
         return self._run_from_row(row)
 
     def purge_runs(self, before: datetime, limit: int = 1000) -> int:
+        """Remove finished runs, each with its attempts; returns the runs."""
+        if before.tzinfo is None:
+            raise ValueError("retention cutoff must be timezone-aware")
+        if limit < 1:
+            raise ValueError("retention purge limit must be positive")
+        with self._lock, self._connection:
+            row = self._connection.execute(
+                """
+                WITH purged AS (
+                    DELETE FROM scheduler_runs
+                    WHERE ctid = ANY (ARRAY(
+                        SELECT ctid FROM scheduler_runs
+                        WHERE ended_at IS NOT NULL AND ended_at < %s
+                        ORDER BY ended_at ASC, run_id ASC
+                        LIMIT %s
+                        FOR UPDATE SKIP LOCKED
+                    ))
+                    RETURNING project_id, run_id
+                ), attempts AS (
+                    DELETE FROM scheduler_run_attempts a
+                    USING purged
+                    WHERE a.project_id = purged.project_id
+                      AND a.schedule_instance_id = purged.run_id
+                )
+                SELECT count(*) FROM purged
+                """,
+                (before.astimezone(timezone.utc).isoformat(), limit),
+            ).fetchone()
+            return int(row[0])
+
+    def purge_orphaned_attempts(self, before: datetime, limit: int = 1000) -> int:
+        """Remove old attempts whose run is gone: versions before v1.6.7
+        purged a run and left them, and nothing reads them without it.
+
+        An attempt is written in its run's transaction, so one without a run
+        is never waiting for it. Attempts newer than the oldest finished run
+        are left for later, so that a backlog of runs, whose attempts go with
+        them, is not read here.
+        """
         if before.tzinfo is None:
             raise ValueError("retention cutoff must be timezone-aware")
         if limit < 1:
@@ -431,18 +470,23 @@ class PostgresSchedulerStateStore:
         with self._lock, self._connection:
             cursor = self._connection.execute(
                 """
-                DELETE FROM scheduler_runs
+                DELETE FROM scheduler_run_attempts
                 WHERE ctid = ANY (ARRAY(
-                    SELECT ctid FROM scheduler_runs
-                    WHERE ended_at IS NOT NULL AND ended_at < %s
-                    ORDER BY ended_at ASC, run_id ASC
+                    SELECT a.ctid FROM scheduler_run_attempts a
+                    WHERE a.updated_at < LEAST(%s, (SELECT min(ended_at) FROM scheduler_runs))
+                      AND NOT EXISTS (
+                          SELECT 1 FROM scheduler_runs r
+                          WHERE r.project_id = a.project_id AND r.run_id = a.schedule_instance_id
+                      )
+                    ORDER BY a.updated_at ASC
                     LIMIT %s
-                    FOR UPDATE SKIP LOCKED
+                    FOR UPDATE OF a SKIP LOCKED
                 ))
                 """,
                 (before.astimezone(timezone.utc).isoformat(), limit),
             )
             return cursor.rowcount
+
     def _run_from_row(self, row: PostgresRow) -> RunRecord:
         def timestamp(name: str) -> Optional[datetime]:
             return datetime.fromisoformat(row[name]) if row[name] else None

@@ -12,7 +12,11 @@ from typing import Optional
 import psycopg
 
 from artio_orchestra_kafka.bus import BusRecord
-from artio_orchestra_kafka.postgres_schema import AGENT_CONSUMER_RETRIES_SCHEMA, ensure_relations
+from artio_orchestra_kafka.postgres_schema import (
+    AGENT_CONSUMER_RETRIES_SCHEMA,
+    ensure_journal_index,
+    ensure_relations,
+)
 from artio_orchestra_kafka.retry import ConsumerRetryRecord
 
 _RELATIONS = ("agent_consumer_retries",)
@@ -45,6 +49,7 @@ class PostgresConsumerRetryStore:
         connection = self._connection_or_reconnect()
         with connection.cursor() as cursor:
             ensure_relations(cursor, _RELATIONS, (AGENT_CONSUMER_RETRIES_SCHEMA,))
+            ensure_journal_index(cursor, "idx_agent_consumer_retries_completed_at")
 
     def get(self, record: BusRecord, consumer_group: str) -> Optional[ConsumerRetryRecord]:
         with self._lock:
@@ -143,6 +148,12 @@ class PostgresConsumerRetryStore:
                 raise
 
     def purge_completed(self, before: datetime, limit: int = 1000) -> int:
+        """Remove the history of records acknowledged long ago.
+
+        RETRYING and EXHAUSTED rows stay whatever their age: their record is
+        not acknowledged, and without its row a poison message would start its
+        attempts again when it is redelivered.
+        """
         if before.tzinfo is None:
             raise ValueError("retention cutoff must be timezone-aware")
         if limit < 1:
@@ -154,12 +165,13 @@ class PostgresConsumerRetryStore:
                     cursor.execute(
                         """
                         DELETE FROM agent_consumer_retries
-                        WHERE ctid IN (
+                        WHERE ctid = ANY (ARRAY(
                             SELECT ctid FROM agent_consumer_retries
                             WHERE status = 'COMPLETED' AND updated_at < %s
                             ORDER BY updated_at ASC
                             LIMIT %s
-                        )
+                            FOR UPDATE SKIP LOCKED
+                        ))
                         """,
                         (before.astimezone(timezone.utc), limit),
                     )

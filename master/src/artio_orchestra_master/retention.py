@@ -2,19 +2,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from threading import RLock
-from time import monotonic
 from typing import Callable, Dict, Optional, Set
 
+from artio_orchestra_core.retention import BACKLOG_INTERVAL_SECONDS, drain
 from artio_orchestra_master.postgres import PostgresConnection
 from artio_orchestra_master.postgres_migrations import migrate_postgres_component
-
-
-# A run purges in batches, one table after another, for about a second in all,
-# and while any table still has overdue rows the next run follows ten seconds
-# later. A backlog drains without holding up the scheduler or the consumer,
-# whose own thread runs the purge.
-PURGE_SECONDS = 1.0
-BACKLOG_INTERVAL_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -156,6 +148,7 @@ class MasterRetentionCoordinator:
         notification_outbox=None,
         audit_store=None,
         metrics_store=None,
+        message_bus=None,
     ) -> None:
         self._policy = policy
         self._state_store = state_store
@@ -163,6 +156,7 @@ class MasterRetentionCoordinator:
         self._notification_outbox = notification_outbox
         self._audit_store = audit_store
         self._metrics_store = metrics_store
+        self._message_bus = message_bus
         # The domains whose last batch was full: rows may still be overdue.
         self._backlog: Set[str] = set()
         self._next_full_run: Optional[datetime] = None
@@ -185,7 +179,7 @@ class MasterRetentionCoordinator:
         else:
             self._next_full_run = current + timedelta(seconds=self._policy.purge_interval_seconds)
         try:
-            purged = self._drain(purges)
+            purged, self._backlog = drain(purges, self._policy.batch_size)
             report = RetentionReport(purged)
             if self._metrics_store is not None:
                 self._metrics_store.record(report, current)
@@ -202,6 +196,9 @@ class MasterRetentionCoordinator:
         purges: Dict[str, Callable[[], int]] = {}
         if self._state_store is not None:
             purges["scheduler_runs"] = partial(self._state_store.purge_runs, cutoff, limit)
+            purges["scheduler_run_attempts"] = partial(
+                self._state_store.purge_orphaned_attempts, cutoff, limit
+            )
             purges["scheduler_events"] = partial(self._state_store.purge_consumed_events, cutoff, limit)
             purges["resource_reservations"] = partial(
                 self._state_store.purge_released_reservations, cutoff, limit
@@ -210,31 +207,13 @@ class MasterRetentionCoordinator:
             purges["dispatch_outbox"] = partial(self._dispatch_outbox.purge_sent, cutoff, limit)
         if self._notification_outbox is not None:
             purges["notification_outbox"] = partial(self._notification_outbox.purge_sent, cutoff, limit)
+        if self._message_bus is not None:
+            purges["bus_messages"] = partial(self._message_bus.purge_consumed_before, cutoff, limit)
         if self._audit_store is not None:
             purges["audit_records"] = partial(
                 self._audit_store.purge_before, _cutoff(current, self._policy.audit_days), limit
             )
         return purges
-
-    def _drain(self, purges: Dict[str, Callable[[], int]]) -> Dict[str, int]:
-        """Batches, each its own short transaction, until none is due or time is up.
-
-        A pass takes one batch from every domain still behind, so each gets
-        at least one a run and none can use up the others' time.
-        """
-        deadline = monotonic() + PURGE_SECONDS
-        purged = {name: 0 for name in purges}
-        behind = dict(purges)
-        while behind:
-            for name, purge in list(behind.items()):
-                count = purge()
-                purged[name] += count
-                if count < self._policy.batch_size:
-                    del behind[name]
-            if monotonic() >= deadline:
-                break
-        self._backlog = set(behind)
-        return purged
 
 
 def _cutoff(current: datetime, days: int) -> datetime:

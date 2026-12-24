@@ -12,11 +12,17 @@ from artio_orchestra_master.retention import (
     PostgresRetentionMetrics,
 )
 from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
+from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
+from artio_orchestra_kafka.postgres_bus import PostgresBus
+from artio_orchestra_kafka.postgres_retry import PostgresConsumerRetryStore
 from artio_orchestra_master.audit import PostgresAuditStore
 from artio_orchestra_master.dispatch_outbox import PostgresDispatchOutbox
 from artio_orchestra_master.notifications import PostgresNotificationOutbox
 from artio_orchestra_master.state_store import PostgresSchedulerStateStore
 from tests.unit.test_audit_chain import _tamper
+
+STATE_PURGES = (
+    "purge_runs", "purge_orphaned_attempts", "purge_consumed_events", "purge_released_reservations")
 
 
 class PurgeStore:
@@ -36,9 +42,10 @@ class PurgeStore:
 
 
 def test_coordinator_purges_the_audit_log_on_its_own_cutoff_and_the_rest_on_another() -> None:
-    state = PurgeStore(("purge_runs", "purge_consumed_events", "purge_released_reservations"))
+    state = PurgeStore(STATE_PURGES)
     dispatch = PurgeStore(("purge_sent",))
     notifications = PurgeStore(("purge_sent",))
+    bus = PurgeStore(("purge_consumed_before",))
     audit = PurgeStore(("purge_before",))
     coordinator = MasterRetentionCoordinator(
         RetentionPolicy(terminal_days=30, audit_days=365, purge_interval_seconds=120, batch_size=7),
@@ -46,24 +53,28 @@ def test_coordinator_purges_the_audit_log_on_its_own_cutoff_and_the_rest_on_anot
         dispatch_outbox=dispatch,
         notification_outbox=notifications,
         audit_store=audit,
+        message_bus=bus,
     )
     now = datetime(2026, 7, 30, 12, 0, tzinfo=timezone.utc)
 
     report = coordinator.run_once(now)
 
     expected_cutoff = datetime(2026, 6, 30, 12, 0, tzinfo=timezone.utc)
-    assert report.total == 9
+    assert report.total == 14
     assert report.purged == {
         "scheduler_runs": 1,
-        "scheduler_events": 2,
-        "resource_reservations": 3,
+        "scheduler_run_attempts": 2,
+        "scheduler_events": 3,
+        "resource_reservations": 4,
         "dispatch_outbox": 1,
         "notification_outbox": 1,
+        "bus_messages": 1,
         "audit_records": 1,
     }
     assert all(call[1:] == (expected_cutoff, 7) for call in state.calls)
     assert dispatch.calls == [("purge_sent", expected_cutoff, 7)]
     assert notifications.calls == [("purge_sent", expected_cutoff, 7)]
+    assert bus.calls == [("purge_consumed_before", expected_cutoff, 7)]
     assert audit.calls == [("purge_before", datetime(2025, 7, 30, 12, 0, tzinfo=timezone.utc), 7)]
     assert coordinator.purge_interval_seconds == 120
 
@@ -102,7 +113,7 @@ def test_postgres_retention_metrics_accumulate_and_render(postgres_dsn) -> None:
 
 @pytest.mark.parametrize(("run_days", "audit_days"), ((30, 365), (400, 7)))
 def test_each_setting_moves_only_its_own_cutoff(run_days, audit_days) -> None:
-    state = PurgeStore(("purge_runs", "purge_consumed_events", "purge_released_reservations"))
+    state = PurgeStore(STATE_PURGES)
     audit = PurgeStore(("purge_before",))
     now = datetime(2026, 7, 30, tzinfo=timezone.utc)
     MasterRetentionCoordinator(
@@ -123,7 +134,7 @@ def test_a_period_longer_than_the_calendar_purges_nothing() -> None:
 
 
 def test_an_audit_backlog_drains_in_batches_and_brings_the_next_run_forward(monkeypatch) -> None:
-    import artio_orchestra_master.retention as retention
+    import artio_orchestra_core.retention as retention
 
     class Audit:
         def __init__(self, overdue):
@@ -137,7 +148,7 @@ def test_an_audit_backlog_drains_in_batches_and_brings_the_next_run_forward(monk
 
     clock = iter(range(1000))
     monkeypatch.setattr(retention, "monotonic", lambda: next(clock) * 0.4)  # three batches a run
-    state = PurgeStore(("purge_runs", "purge_consumed_events", "purge_released_reservations"))
+    state = PurgeStore(STATE_PURGES)
     audit = Audit(45)
     coordinator = MasterRetentionCoordinator(
         RetentionPolicy(batch_size=10), state_store=state, audit_store=audit)
@@ -149,13 +160,13 @@ def test_an_audit_backlog_drains_in_batches_and_brings_the_next_run_forward(monk
     assert coordinator.run_once(now + timedelta(seconds=10)).purged == {"audit_records": 15}
     assert audit.batches == [10, 10, 10, 10, 5]
     assert coordinator.purge_interval_seconds == 3600
-    assert len(state.calls) == 3
+    assert len(state.calls) == 4
     coordinator.run_once(now + timedelta(hours=1))
-    assert len(state.calls) == 6
+    assert len(state.calls) == 8
 
 
 def test_every_table_behind_gets_a_batch_in_turn_until_it_catches_up(monkeypatch) -> None:
-    import artio_orchestra_master.retention as retention
+    import artio_orchestra_core.retention as retention
 
     order = []
 
@@ -179,16 +190,17 @@ def test_every_table_behind_gets_a_batch_in_turn_until_it_catches_up(monkeypatch
     monkeypatch.setattr(retention, "monotonic", lambda: next(clock) * 0.4)  # three passes a run
     coordinator = MasterRetentionCoordinator(
         RetentionPolicy(batch_size=10),
-        state_store=Table(purge_runs=45, purge_consumed_events=5, purge_released_reservations=20),
+        state_store=Table(purge_runs=45, purge_orphaned_attempts=0, purge_consumed_events=5,
+                          purge_released_reservations=20),
         dispatch_outbox=Table(purge_sent=31),
     )
     now = datetime(2026, 7, 30, tzinfo=timezone.utc)
 
     assert coordinator.run_once(now).purged == {
-        "scheduler_runs": 30, "scheduler_events": 5, "resource_reservations": 20, "dispatch_outbox": 30,
+        "scheduler_runs": 30, "scheduler_run_attempts": 0, "scheduler_events": 5,
+        "resource_reservations": 20, "dispatch_outbox": 30,
     }
-    assert order[:4] == [
-        "purge_runs", "purge_consumed_events", "purge_released_reservations", "purge_sent"]
+    assert order[:5] == [*STATE_PURGES, "purge_sent"]
     assert coordinator.purge_interval_seconds == 10
     # The early run visits only the tables still behind.
     assert coordinator.run_once(now + timedelta(seconds=10)).purged == {
@@ -221,6 +233,18 @@ def _overdue_rows(dsn) -> None:
             connection.execute(
                 "INSERT INTO agent_executions (message_id, run_id, runtime_type, started_at, status, completed_at) "
                 "VALUES (%s, 'r', 'PYTHON', %s, 'COMPLETED', %s)", (day, at, at))
+            connection.execute(
+                "INSERT INTO scheduler_run_attempts (project_id, schedule_instance_id, attempt_id, "
+                "attempt_number, status, updated_at) "
+                "VALUES ('q', %s, %s, 0, 'SUCCESS', '2025-01-01T00:00:00+00:00')", (day, day))
+            connection.execute(
+                "INSERT INTO artio_orchestra_bus_messages (topic, key, payload, published_at) "
+                "VALUES ('t', 'k', '', %s)", (at,))
+            connection.execute("INSERT INTO agent_managed_results VALUES (%s, '{}', %s)", (day, at))
+            connection.execute(
+                "INSERT INTO agent_consumer_retries (consumer_group, topic, partition_id, offset_id, status, "
+                "attempt_count, updated_at) VALUES ('g', 't', 0, %s, 'COMPLETED', 1, %s)", (day, at))
+        connection.execute("INSERT INTO artio_orchestra_bus_offsets VALUES ('t', 'g', 1000)")
 
 
 @pytest.mark.parametrize(("store", "purge", "table"), (
@@ -230,10 +254,14 @@ def _overdue_rows(dsn) -> None:
     (PostgresDispatchOutbox, "purge_sent", "dispatch_outbox"),
     (PostgresNotificationOutbox, "purge_sent", "notification_outbox"),
     (PostgresExecutionStore, "purge_completed", "agent_executions"),
+    (PostgresSchedulerStateStore, "purge_orphaned_attempts", "scheduler_run_attempts"),
+    (PostgresBus, "purge_consumed_before", "artio_orchestra_bus_messages"),
+    (PostgresManagedResultStore, "purge_completed", "agent_managed_results"),
+    (PostgresConsumerRetryStore, "purge_completed", "agent_consumer_retries"),
 ))
 def test_two_purges_at_once_take_different_rows(postgres_dsn, store, purge, table) -> None:
     for each in (PostgresSchedulerStateStore, PostgresDispatchOutbox, PostgresNotificationOutbox,
-                 PostgresExecutionStore):
+                 PostgresExecutionStore, PostgresManagedResultStore, PostgresConsumerRetryStore, PostgresBus):
         each(postgres_dsn)
     _overdue_rows(postgres_dsn)
     # The second waits at most two seconds for a lock, so a purge that queues

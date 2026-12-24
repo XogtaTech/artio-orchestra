@@ -38,6 +38,7 @@ class CancellationConsumer:
                     record, self._consumer_group,
                     self._retries.exhausted_error(retry),
                 )
+                self._retries.succeeded(record, self._consumer_group)
                 return None
         try:
             return self._process_record(record)
@@ -51,6 +52,7 @@ class CancellationConsumer:
                 record, self._consumer_group,
                 self._retries.exhausted_error(retry),
             )
+            self._retries.succeeded(record, self._consumer_group)
             return None
 
     def _process_record(self, record) -> Optional[Outcome]:

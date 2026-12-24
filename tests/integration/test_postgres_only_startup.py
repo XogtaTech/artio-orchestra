@@ -8,6 +8,7 @@ builds its journal, retry history and result stores in that database.
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import psycopg
@@ -96,7 +97,8 @@ def test_master_api_refuses_to_start_without_a_postgres_dsn() -> None:
     assert "ARTIO_ORCHESTRA_POSTGRES_DSN is required" in result.stderr
 
 
-def test_agent_with_a_journal_database_keeps_its_state_in_postgres(tmp_path) -> None:
+def test_agent_with_a_journal_database_keeps_its_state_in_postgres(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("artio_orchestra_agent.managed_wiring.build_managed_clients", lambda *_, **__: {})
     with psycopg.connect(DSN, autocommit=True) as connection:
         for table in ("agent_consumer_retries", "agent_managed_results", "agent_executions"):
             # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query, python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query -- test fixture against a throwaway test database; identifiers are composed with psycopg.sql or are constant table names
@@ -109,10 +111,15 @@ def test_agent_with_a_journal_database_keeps_its_state_in_postgres(tmp_path) -> 
     settings = AgentSettings.from_environment({
         **AGENT,
         "ARTIO_ORCHESTRA_JOURNAL_DATABASE_FILE": secret_file(DSN),
+        "ARTIO_ORCHESTRA_MANAGED_RUNTIMES": "lambda",
     })
     application = AgentApplication(settings, bus=Bus(), ready_file=tmp_path / "ready")
     try:
-        assert isinstance(application._execution_store, PostgresExecutionStore)
+        assert isinstance(application._purged_stores["agent_executions"], PostgresExecutionStore)
+        # What the retention purge covers.
+        assert set(application._purged_stores) == {
+            "agent_executions", "agent_consumer_retries", "agent_managed_results"}
+        assert application._purge_journal(datetime.now(timezone.utc)) is False
     finally:
         application.close()
     # Managed runtimes need a provider SDK to start; their result store is

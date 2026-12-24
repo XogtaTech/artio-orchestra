@@ -2,6 +2,10 @@ import ast
 import json
 from pathlib import Path
 
+import pytest
+import yaml
+
+from tests.deployment.test_master_chart import _render
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
 CHART_ROOT = REPOSITORY_ROOT / "deploy/helm/agent"
@@ -238,3 +242,25 @@ def test_local_pod_isolation_and_the_job_environment_allowlist_are_settings():
     artio = re.compile(agent["jobEnvAllowlist"]["items"]["not"]["pattern"])
     assert name.match("AWS_REGION") and name.match("VENDOR_*")
     assert not name.match("BAD-NAME") and artio.match("ARTIO_ORCHESTRA_BUS_DATABASE")
+
+
+@pytest.mark.parametrize(("retention", "days", "batch", "interval"), (
+    ("absent", "30", "1000", "3600"),  # `helm upgrade --reuse-values` from v1.6.6
+    (None, "30", "1000", "3600"),
+    ({}, "30", "1000", "3600"),
+    ({"days": 90}, "90", "1000", "3600"),
+    ({"days": 7, "batchSize": 1000000, "purgeIntervalSeconds": 60}, "7", "1000000", "60"),
+))
+def test_chart_sets_the_journal_retention_with_or_without_the_values(
+    tmp_path, retention, days, batch, interval
+) -> None:
+    values = yaml.safe_load(read("values.yaml"))
+    assert values["agent"].pop("retention") == {"days": 30, "batchSize": 1000, "purgeIntervalSeconds": 3600}
+    if retention != "absent":
+        values["agent"]["retention"] = retention
+    settings, _ = _render(tmp_path, values, chart_root=CHART_ROOT)
+    assert list(settings.values()) == [{
+        "ARTIO_ORCHESTRA_RETENTION_DAYS": days,
+        "ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE": batch,
+        "ARTIO_ORCHESTRA_RETENTION_PURGE_INTERVAL_SECONDS": interval,
+    }]

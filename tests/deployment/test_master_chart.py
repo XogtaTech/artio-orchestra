@@ -302,7 +302,7 @@ def test_chart_sets_run_history_and_audit_retention_separately() -> None:
             "value: {{ include \"artio-orchestra-master.auditRetentionDays\" . | quote }}") in outcome
 
 
-def _render(tmp_path, chart_values, *options):
+def _render(tmp_path, chart_values, *options, chart_root=CHART_ROOT):
     """Render the chart with ``chart_values`` as its only values.
 
     That is what `helm upgrade --reuse-values` does: the release's earlier
@@ -313,7 +313,7 @@ def _render(tmp_path, chart_values, *options):
         assert not os.environ.get("CI"), "CI renders the chart, so it needs helm"
         pytest.skip("helm is not installed")
     chart = tmp_path / "chart"
-    shutil.copytree(CHART_ROOT, chart, ignore=shutil.ignore_patterns("charts", "Chart.lock"))
+    shutil.copytree(chart_root, chart, ignore=shutil.ignore_patterns("charts", "Chart.lock"))
     metadata = yaml.safe_load((chart / "Chart.yaml").read_text(encoding="utf-8"))
     del metadata["dependencies"]
     (chart / "Chart.yaml").write_text(yaml.safe_dump(metadata), encoding="utf-8")

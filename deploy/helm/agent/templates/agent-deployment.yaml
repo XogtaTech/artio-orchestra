@@ -84,6 +84,7 @@ spec:
               value: {{ .Values.agent.consumerRetry.baseBackoffSeconds | quote }}
             - name: ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_SECONDS
               value: {{ .Values.agent.consumerRetry.maxBackoffSeconds | quote }}
+            {{- include "artio-orchestra-agent.retentionEnv" . | nindent 12 }}
             - name: ARTIO_ORCHESTRA_AIRFLOW_VERSION
               value: {{ .Values.agent.airflowVersion | quote }}
             - name: ARTIO_ORCHESTRA_AIRFLOW_EXECUTOR
