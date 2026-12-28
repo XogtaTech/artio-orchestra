@@ -101,6 +101,7 @@ class OutcomeConsumer:
                 if self._retries is not None:
                     self._retries.succeeded(record, self._consumer_group)
                 return None
+        outcome = run_evidence.judged(outcome, bundle)
         recorded = self._record(outcome, bundle)
         return self._after_record(record, outcome, recorded)
 

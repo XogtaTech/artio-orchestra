@@ -271,6 +271,9 @@ class PostRunActionExecutor:
             return
         events = self._events(outcome, scheduled)
         job = getattr(scheduled, "job", None)
+        # An Agent before v1.6.8 can say nothing at all of a governed run it lost.
+        outcome = run_evidence.judged(
+            outcome, governed=run_evidence.is_governed(getattr(job, "extra_attributes", b"")))
         policy = getattr(job, "recovery_policy", None)
         policy_actions = policy.actions_for(outcome) if policy is not None else ()
         actions = tuple(scheduled.actions) + policy_actions

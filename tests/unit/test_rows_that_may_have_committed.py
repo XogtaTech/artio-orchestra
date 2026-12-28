@@ -10,6 +10,7 @@ import json
 import sys
 import time
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,15 +29,34 @@ from artio_orchestra_agent.drivers import InterruptibleLocalCommandDriver, JobNo
 from artio_orchestra_agent.governance import EVIDENCE_KEY, GovernanceEvidenceCollector, GovernanceHandoffManager
 from artio_orchestra_agent.run_state import RUN_STATE_KEY
 from artio_orchestra_core import (
+    ActionEvent,
+    ActionType,
     CapacityClass,
     ContractCodec,
     ExecutionMode,
+    JobAction,
     OutcomeStatus,
     RuntimeResources,
     RuntimeType,
 )
 from artio_orchestra_kafka import InMemoryBus, TopicNames
-from tests.unit.test_committed_pending import NATIVE_RUN_ID, SIGNER, signed_bundle, spool, write_run_state
+from artio_orchestra_master import run_evidence
+from artio_orchestra_master.actions import (
+    NotificationEnqueuer,
+    PostRunActionExecutor,
+    PostgresActionExecutionStore,
+)
+from artio_orchestra_master.notifications import PostgresNotificationOutbox
+from artio_orchestra_master.recovery_policy import RecoveryPolicy
+from tests.unit.test_committed_pending import (
+    NATIVE_RUN_ID,
+    SIGNER,
+    Master,
+    committed_outcome,
+    signed_bundle,
+    spool,
+    write_run_state,
+)
 from tests.unit.test_resumable_delivery import ROOT, work_request
 
 SPECIFICATION = {
@@ -262,3 +282,81 @@ def test_a_remote_job_that_was_never_submitted_may_be_sent_again() -> None:
     outcome = to_its_end(agent(bus, ManagedServiceDriver({RuntimeType.DATABRICKS: Refuses()})))
 
     assert state_of(outcome)["rows_must_not_be_resent"] is False
+
+
+# ── the Master: what an Agent leaves unsaid ────────────────────────────────
+
+
+GOVERNED_JOB = json.dumps({"artio_orchestra_governance": SPECIFICATION}).encode()
+
+
+def acted_on(dsn: str, outcome, job_attributes: bytes = b"") -> tuple:
+    """What a Master does by itself about a failed run, and what it says."""
+    calls = []
+    notifications = PostgresNotificationOutbox(dsn)
+    policy = RecoveryPolicy(restart=True, compensating_job_id="reverse", escalation_channels=("pager",))
+    executor = PostRunActionExecutor(
+        SimpleNamespace(get=lambda project, job: SimpleNamespace(
+            actions=(JobAction(ActionEvent.FAILURE, ActionType.RERUN),),
+            job=SimpleNamespace(recovery_policy=policy, extra_attributes=job_attributes),
+        )),
+        PostgresActionExecutionStore(dsn), None,
+        rerun_dispatcher=lambda *arguments: calls.append("rerun"),
+        downstream_enqueuer=lambda *arguments: calls.append("compensate"),
+        notification_enqueuer=NotificationEnqueuer(notifications),
+    )
+    executor.execute(outcome)
+    return calls, [item.message for item in notifications.list_for_project("finance", 10)]
+
+
+def failed(attributes: dict = None):
+    value = committed_outcome(status=OutcomeStatus.FAILED, exit_code=1, error=None)
+    return replace(value, envelope=replace(
+        value.envelope, extra_attributes=json.dumps(attributes).encode() if attributes else b""))
+
+
+@pytest.mark.parametrize(("attributes", "job"), (
+    (None, GOVERNED_JOB),
+    ({EVIDENCE_KEY: {"schema_version": "1.0.0"}}, b""),
+    ({RUN_STATE_KEY: {"bundle_received": False}}, b""),
+))
+def test_a_governed_run_whose_agent_does_not_say_is_not_sent_again(postgres_dsn, attributes, job) -> None:
+    calls, [message] = acted_on(postgres_dsn, failed(attributes), job)
+
+    assert calls == []
+    assert "may have committed rows" in message
+
+
+@pytest.mark.parametrize(("attributes", "job"), (
+    (None, b""),
+    (None, b"not json"),
+    ({RUN_STATE_KEY: {"rows_must_not_be_resent": False, "bundle_received": True}}, GOVERNED_JOB),
+))
+def test_an_ungoverned_run_and_one_that_committed_nothing_are_sent_again(postgres_dsn, attributes, job) -> None:
+    assert "rerun" in acted_on(postgres_dsn, failed(attributes), job)[0]
+
+
+@pytest.mark.parametrize("said", (None, False))
+def test_a_failed_runs_own_bundle_can_say_that_its_rows_must_not_be_resent(postgres_dsn, said) -> None:
+    master = Master(postgres_dsn)
+    seen = []
+    master.consumer._action_executor = SimpleNamespace(execute=seen.append)
+    value = failed()
+    bundle = signed_bundle(value.envelope.correlation_id)
+    attributes = {EVIDENCE_KEY: {"schema_version": "1.0.0", "bundle": bundle, "attestation": SIGNER.sign(bundle)}}
+    if said is not None:
+        attributes[RUN_STATE_KEY] = {"rows_must_not_be_resent": said, "bundle_received": True}
+
+    master.receive(replace(value, envelope=replace(value.envelope, extra_attributes=json.dumps(attributes).encode())))
+
+    [acted] = seen
+    assert run_evidence.may_have_committed(acted)
+    evidence = master.run()["evidence"]
+    assert evidence["evidence"] == "DELIVERED"
+    assert evidence["run_state"]["rows_must_not_be_resent"] is True
+
+
+def test_a_failed_run_whose_evidence_is_refused_says_it_as_well() -> None:
+    refused = run_evidence.rejected(failed({EVIDENCE_KEY: {"schema_version": "1.0.0"}}), "no such dataset")
+
+    assert run_evidence.run_state(refused)["rows_must_not_be_resent"] is True
