@@ -66,6 +66,8 @@ runs, and what it does not, is in the README; the limits are in the README's
 	travels as `ARTIO_ORCHESTRA_MARKER_FILE` for the job to reconcile what it promises
 	(records, bytes, sha256/md5/sha1/crc32), and the Agent renames a released
 	marker `<name>.used` after its run succeeds; a failed run leaves it alone.
+	Of several markers that are there together each dispatch takes one, the
+	oldest first.
 	An arrival releases one run, across restarts and in every replica: the
 	journal keeps each file's path, size and modification time. A marker is read only as
 	a regular file directly in the watch directory, never through a symlink

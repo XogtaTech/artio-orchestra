@@ -88,8 +88,9 @@ class LocalConditionEvaluator:
     among them. Files already present when a job is first watched count as
     arrivals — an agent restart must not lose a feed that landed while it
     was down. With a journal (``arrivals``) that holds across processes: a
-    file releases one run, whichever of them looks. The files that released a run are kept so the consumer can hand
-    them to the job in its environment."""
+    file releases one run, whichever of them looks. The files that released a
+    run are kept so the consumer can hand them to the job in its
+    environment."""
 
     def __init__(self, arrivals: Optional[WatchArrivals] = None) -> None:
         #: What the files have released, in the journal: memory alone forgets

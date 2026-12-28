@@ -1,3 +1,4 @@
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -144,3 +145,45 @@ def test_a_used_marker_is_renamed_after_success_and_no_longer_matches(tmp_path):
     assert ev3.ready(plan3, t0) is True
     (landing / "card_txn_2026-09-06.ctl").unlink()
     assert ev3.consumed(plan3) == ()
+
+
+def test_a_file_that_comes_between_a_failed_run_and_its_retry_is_the_next_runs(tmp_path):
+    details = {"watch_path": str(tmp_path), "file_pattern": "*.csv"}
+    ev, now = LocalConditionEvaluator(), datetime.now(timezone.utc)
+    failed = _Plan("m1", details)
+    (tmp_path / "day1.csv").write_text("1")
+    assert ev.ready(failed, now)
+    (tmp_path / "day2.csv").write_text("2")
+    retry = _Plan("m2", {**details, "action_type": "RERUN", "origin_correlation_id": "m1"})
+    assert ev.ready(retry, now)
+    assert ev.released_files(retry) == (str(tmp_path / "day1.csv"),)
+
+    following = _Plan("m3", details)
+    assert ev.ready(following, now)
+
+    assert ev.released_files(following) == (str(tmp_path / "day2.csv"),)
+    assert not ev.ready(_Plan("m4", details), now)  # each once
+
+
+@pytest.mark.parametrize("restarted", (False, True))
+def test_of_control_files_that_are_there_together_each_gets_a_run_of_its_own(tmp_path, restarted):
+    """As after a weekend or an outage. A run has the parameters of one."""
+    details = {"watch_path": str(tmp_path), "file_pattern": "*.ctl", "marker": "json"}
+    now = datetime.now(timezone.utc)
+    for name, day, age in (("b.ctl", 1, 30), ("c.ctl", 2, 20), ("a.ctl", 3, 10)):  # not in the order of their names
+        path = tmp_path / name
+        path.write_text('{{"business_date": "2026-12-0{}"}}'.format(day))
+        os.utime(path, (now.timestamp() - age,) * 2)
+    ev, days = LocalConditionEvaluator(), []
+    for number in range(3):
+        plan = _Plan("m{}".format(number), details)
+        if number == 1:  # one that fails, and is retried
+            assert ev.ready(plan, now)
+            ev = LocalConditionEvaluator() if restarted else ev
+            plan = _Plan("retry", {**details, "action_type": "RERUN", "origin_correlation_id": "m1"})
+        assert ev.ready(plan, now)
+        days.append(ev.environment_for(plan)["ARTIO_ORCHESTRA_PARAM_BUSINESS_DATE"])
+        assert len(ev.consumed(plan)) == 1
+
+    assert days == ["2026-12-01", "2026-12-02", "2026-12-03"]
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["a.ctl.used", "b.ctl.used", "c.ctl.used"]

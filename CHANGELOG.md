@@ -21,7 +21,8 @@ releases one run and its retry.
 - **A failed run has used its file.** A restart no longer releases it again. Its retry runs
   on it; to have it loaded otherwise, `touch` it. A file that is moved out and in again, or
   copied, can have kept its time, and then releases nothing. If it was written again before
-  the retry began, the retry loads it as it is now, unless another run has.
+  the retry began, the retry loads it as it is now, unless another run has. A control file
+  whose `.used` you take off its name again has to be touched too.
 - A retry finds the files of the failed attempt in the journal. In another process it had
   to take what was there.
 - **Upgrade the Master first, and then run `deploy/postgres/bus-agent-grants.sql` again** if
@@ -66,6 +67,35 @@ releases one run and its retry.
   was there. The file is looked at first.
 - The handle of a managed job that could not be stored right after the job was submitted
   was lost, and the job could be submitted again.
+
+## v1.7.1
+
+### Fixed: files that were never loaded, without a word
+
+**Who is affected:** jobs that wait for a file (`arrival`), in every version before this
+one. Upgrade the Agents; the Master is unchanged, and the order does not matter.
+
+- **Several control files that were there together** (a watch with `marker`), as after a
+  weekend or an outage: one run had the parameters of one of them, and after its success
+  all of them were renamed `.used`. The others were never loaded. Now each dispatch takes
+  one, the oldest first, and the others stay for the next dispatches.
+- **A file that came after a run had failed and before its retry began:** the retry took it
+  for used, and it released no run until the Agent was restarted. Now it releases the next
+  dispatch.
+
+**What to do**
+
+- Look in the watched directories for control files named `.used` whose data was not
+  loaded: compare their business dates with the runs. To have one loaded, upgrade the Agent
+  and then take the `.used` off its name again.
+- Until the Agents are upgraded, put one control file at a time, and the next once the one
+  before is renamed.
+- **One control file is taken for each time the schedule comes round.** After several days
+  without runs, a job that runs once a day stays as many days behind. Let its schedule come
+  round more often until it has caught up. The Agent logs a warning when more than one
+  control file waits.
+- A control file that is refused still holds up those after it: each dispatch ends
+  `SKIPPED` and names it. Correct it, or move it away.
 
 ## v1.7.0
 
