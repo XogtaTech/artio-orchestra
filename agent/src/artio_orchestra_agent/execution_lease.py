@@ -16,6 +16,8 @@ from uuid import uuid4
 
 import psycopg
 
+from artio_orchestra_kafka.outage import connect as network_connect
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -24,7 +26,7 @@ class ExecutionLease:
         self,
         dsn: str,
         seconds: float = 60.0,
-        connect: Callable = psycopg.connect,
+        connect: Callable = network_connect,
     ) -> None:
         self._dsn = dsn
         self._connect = connect
@@ -41,7 +43,7 @@ class ExecutionLease:
         self._network = {
             "connect_timeout": max(2, patience), "keepalives": 1, "keepalives_idle": patience,
             "keepalives_interval": max(1, patience // 3), "keepalives_count": 3,
-            "tcp_user_timeout": patience * 1000,
+            "tcp_user_timeout": patience * 1000, "answer_seconds": max(1.0, self._renew_seconds),
         }
         self._over = threading.Event()
         self._thread = threading.Thread(target=self._keep, name="execution-lease", daemon=True)

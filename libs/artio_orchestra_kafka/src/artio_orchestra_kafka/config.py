@@ -13,6 +13,9 @@ class KafkaClientConfig:
     sasl_mechanism: str = "SCRAM-SHA-512"
     client_id: str = "artio-orchestra"
     security_protocol: str = "SASL_SSL"
+    #: How long a message is tried before publishing it fails; 0 is
+    #: librdkafka's own, five minutes. The process stands still meanwhile.
+    delivery_timeout_seconds: int = 0
 
     def __post_init__(self) -> None:
         for name in ("bootstrap_servers", "client_id"):
@@ -57,6 +60,7 @@ class KafkaClientConfig:
             "enable.idempotence": True,
             "acks": "all",
             "compression.type": "zstd",
+            **({"message.timeout.ms": self.delivery_timeout_seconds * 1000} if self.delivery_timeout_seconds else {}),
         }
 
     def consumer_properties(self, consumer_group: str) -> Dict[str, object]:

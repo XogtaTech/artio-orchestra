@@ -2,16 +2,18 @@ import json
 import logging
 import os
 import stat
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from fnmatch import fnmatch
 from pathlib import Path
 from threading import Lock
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from artio_orchestra_core import CapacityClass, TriggerType
 
 from artio_orchestra_agent.generic_dag import ExecutionPlan
+from artio_orchestra_agent.governance import is_governed, is_repeatable
+from artio_orchestra_agent.watch_arrivals import Arrival, Watch, WatchArrivals, kept_path
 
 LOGGER = logging.getLogger(__name__)
 
@@ -46,6 +48,37 @@ class MarkerRefused(WatchExpired):
     conflicting values picked silently."""
 
 
+class WatchUndecided(Exception):
+    """Files that were in the directory before the Agent kept what it has run
+    for: whether they were loaded is for a person to say."""
+
+    def __init__(self, watch_path: Path, paths: List[str]) -> None:
+        names = [Path(path).name for path in paths]
+        super().__init__(
+            "{} file(s) were in {} before this version of the Agent first looked there, and it is not known whether "
+            "they were loaded: {}{}. Nothing was run. Touch those that are to be loaded: that releases the next "
+            "run".format(len(names), watch_path, ", ".join(names[:20]), ", ..." if len(names) > 20 else ""))
+
+
+def _job(plan: ExecutionPlan) -> Tuple[str, str]:
+    return getattr(plan, "project_id", ""), getattr(plan, "job_id", "")
+
+
+def _oldest_first(signature):
+    return sorted(signature, key=lambda entry: (entry[2], entry[0]))
+
+
+def _watch(plan: ExecutionPlan) -> Watch:
+    attributes = getattr(plan, "extra_attributes", b"")
+    return Watch(
+        getattr(plan, "project_id", ""), getattr(plan, "job_id", ""), plan.message_id,
+        asks=is_governed(attributes) and not is_repeatable(attributes))
+
+
+def _arrivals(watch_path: Path, signature) -> List[Arrival]:
+    return [Arrival(str(watch_path / name), size, modified) for name, size, modified in signature]
+
+
 class LocalConditionEvaluator:
     """Holds a dispatched job until its local condition is met.
 
@@ -54,13 +87,20 @@ class LocalConditionEvaluator:
     later dispatch of the same job is released only by a file that was not
     among them. Files already present when a job is first watched count as
     arrivals — an agent restart must not lose a feed that landed while it
-    was down — and the run itself is the guard against ingesting a file
-    twice. The files that released a run are kept so the consumer can hand
-    them to the job in its environment."""
+    was down. With a journal (``arrivals``) that holds across processes: a
+    file releases one run, whichever of them looks. The files that released a
+    run are kept so the consumer can hand them to the job in its
+    environment."""
 
-    def __init__(self) -> None:
+    def __init__(self, arrivals: Optional[WatchArrivals] = None) -> None:
+        #: What the files have released, in the journal: memory alone forgets
+        #: it at every start, and is another in each replica.
+        self.arrivals = arrivals
         self._watches: Dict[str, _WatchState] = {}
-        # (project_id, job_id) -> the files still there that a run was released on
+        # message_id -> files that the journal has for another dispatch
+        self._others: Dict[str, Set[Tuple[str, int, int]]] = {}
+        # (project_id, job_id) -> the files that released a run and are still
+        # there, for a watch without a journal
         self._baseline: Dict[Tuple[str, str], Tuple[Tuple[str, int, int], ...]] = {}
         # message_id -> the files that released it, as absolute paths
         self._released: Dict[str, Tuple[str, ...]] = {}
@@ -91,46 +131,129 @@ class LocalConditionEvaluator:
         elif current.signature != signature:
             current = _WatchState(current.first_checked_at, signature, at, True)
             self._watches[plan.message_id] = current
-        if timeout and (at - current.first_checked_at).total_seconds() >= timeout:
-            raise WatchExpired(
-                "local file watch timed out: no file matching {} arrived in {} within {}s".format(
-                    pattern, watch_path, timeout
+        if event == "arrival" and self.arrivals is not None:
+            undecided = self.arrivals.undecided(_watch(plan), _arrivals(watch_path, signature))
+            if undecided:
+                raise WatchUndecided(watch_path, undecided)
+        # The file is looked at first: it can have come while nobody looked.
+        released = self._what_releases(plan, event, signature, current, at, stable_for, watch_path)
+        if released is None:
+            if timeout and (at - current.first_checked_at).total_seconds() >= timeout:
+                self._others.pop(plan.message_id, None)
+                raise WatchExpired(
+                    "local file watch timed out: no file matching {} arrived in {} within {}s{}".format(
+                        pattern, watch_path, timeout,
+                        "; the {} there released a run before".format(len(signature))
+                        if signature and event == "arrival" and not stable_for else "",
+                    )
                 )
-            )
-        if event == "delete":
-            return not signature
-        if not signature:
             return False
-        if event == "modify" and not current.changed:
-            return False
-        if (at - current.stable_since).total_seconds() < stable_for:
-            return False
-        key = (getattr(plan, "project_id", ""), getattr(plan, "job_id", ""))
-        if event == "arrival":
-            seen = set(self._baseline.get(key, ()))
-            new = tuple(entry for entry in signature if entry not in seen)
-            if not new:
-                return False
-            released = _one_control_file(plan, new)
-        else:
-            released = signature
-        self._release(plan, watch_path, signature, tuple(str(watch_path / name) for name, _, _ in released))
+        if event != "delete":
+            self._release(plan, watch_path, signature, tuple(str(watch_path / name) for name, _, _ in released))
         return True
+
+    def paused(self, seconds: float) -> None:
+        """Nobody looked for so long: no watch's time limit counts it."""
+        for message_id, watch in self._watches.items():
+            self._watches[message_id] = replace(
+                watch, first_checked_at=watch.first_checked_at + timedelta(seconds=seconds))
+
+    def _what_releases(self, plan: ExecutionPlan, event: str, signature, current: _WatchState, at: datetime,
+                       stable_for: int, watch_path: Path):
+        """The files that release the dispatch now; None when nothing does."""
+        if event == "delete":
+            return None if signature else ()
+        if not signature:
+            return None
+        if event == "modify" and not current.changed:
+            return None
+        if (at - current.stable_since).total_seconds() < stable_for:
+            return None
+        if event != "arrival":
+            return signature
+        return self._new(plan, watch_path, signature) or None
+
+    @property
+    def _journal(self) -> Optional[WatchArrivals]:
+        return self.arrivals if self.arrivals is not None and self.arrivals.kept else None
+
+    def _new(self, plan: ExecutionPlan, watch_path: Path, signature):
+        """The files that release this dispatch, and no other. Of control
+        files it is one, the oldest: a run has the parameters of one."""
+        journal, single = self._journal, _is_marker_watch(plan.trigger_context.details)
+        if journal is None:
+            seen = self._baseline.get(_job(plan), ())
+            new = tuple(entry for entry in signature if entry not in seen)
+            return self._oldest(plan, new) if single else new
+        others = self._others.setdefault(plan.message_id, set())
+        candidates = tuple(entry for entry in signature if entry not in others)
+        if not candidates:
+            return ()
+        watch = _watch(plan)
+        if not single:
+            taken = {each.path for each in journal.take(watch, _arrivals(watch_path, candidates))}
+            mine = tuple(entry for entry in candidates if str(watch_path / entry[0]) in taken)
+            others.update(set(candidates) - set(mine))
+            return mine
+        had = {(each.path, each.size, each.modified_ns) for each in journal.that_released(watch, plan.message_id)}
+        for entry in _oldest_first(candidates):
+            [arrival] = _arrivals(watch_path, (entry,))
+            if (arrival.kept_path, arrival.size, arrival.modified_ns) in had:
+                return (entry,)  # it was released by this one before, elsewhere
+        for entry in _oldest_first(candidates):
+            if journal.take(watch, _arrivals(watch_path, (entry,))):
+                return self._oldest(plan, tuple(each for each in candidates if each == entry or each not in others))
+            others.add(entry)
+        return ()
+
+    @staticmethod
+    def _oldest(plan: ExecutionPlan, files):
+        """Of control files that are there together a run gets the oldest,
+        and each of the others a run of its own."""
+        if len(files) > 1:
+            LOGGER.warning("%d control files are there for job %s: this run takes the oldest, and each of the others "
+                           "waits for the next dispatch", len(files), _job(plan)[1])
+        return tuple(_oldest_first(files)[:1])
 
     def _retry_ready(self, plan: ExecutionPlan, watch_path: Path, event: str, signature) -> bool:
         """A retry does not wait for a file: it runs on the one that released
         the attempt that failed, which that attempt left where it was."""
-        released = self._released.get(plan.trigger_context.details.get("origin_correlation_id", ""))
-        if released is None:
-            # Another Agent process had it. The files here are the ones, unless
-            # a run of this process has taken them since.
-            seen = self._baseline.get((getattr(plan, "project_id", ""), getattr(plan, "job_id", "")), ())
-            new = tuple(entry for entry in signature if entry not in seen)
-            released = tuple(str(watch_path / entry[0]) for entry in _one_control_file(plan, new))
+        origin, journal = plan.trigger_context.details.get("origin_correlation_id", ""), self._journal
+        missing = ValueError("the file that released the failed attempt is no longer in {}".format(watch_path))
+        kept = journal.that_released(_watch(plan), origin) if journal is not None and event == "arrival" else []
+        if kept:
+            released = self._as_they_are(plan, watch_path, kept, missing)
+        else:
+            released = self._released.get(origin)
+            if released is None:
+                # From before the journal had it. The files here are the ones,
+                # unless a run has taken them since.
+                entries = signature if event != "arrival" else self._new(plan, watch_path, signature)
+                released = tuple(str(watch_path / entry[0]) for entry in entries)
         if event != "delete" and (not released or not all(Path(path).is_file() for path in released)):
-            raise ValueError("the file that released the failed attempt is no longer in {}".format(watch_path))
+            raise missing
         self._release(plan, watch_path, signature, released)
         return True
+
+    def _as_they_are(self, plan: ExecutionPlan, watch_path: Path, kept: List[Arrival], missing: ValueError):
+        """The failed attempt's files, as they are now. One that was written
+        again since is another arrival: the retry loads it, so it is the
+        retry's, unless another run has it."""
+        here = {kept_path(str(path)): path for path in watch_path.iterdir()} if watch_path.is_dir() else {}
+        paths = []
+        for arrival in kept:
+            path = here.get(arrival.path)
+            if path is None or not path.is_file():
+                raise missing
+            now = path.stat()
+            present = Arrival(str(path), now.st_size, now.st_mtime_ns)
+            if (present.size, present.modified_ns) != (arrival.size, arrival.modified_ns) and not self.arrivals.take(
+                _watch(plan), [present]
+            ):
+                raise ValueError("the file that released the failed attempt, {}, was written again since, and "
+                                 "released another run".format(present.kept_path))
+            paths.append(str(path))
+        return tuple(paths)
 
     def _release(self, plan: ExecutionPlan, watch_path: Path, signature, released_paths: Tuple[str, ...]) -> None:
         details = plan.trigger_context.details
@@ -142,16 +265,19 @@ class LocalConditionEvaluator:
                 parameters = marker_parameters(released_paths[0], str(watch_path))
             except ValueError as error:
                 self._watches.pop(plan.message_id, None)
+                if self.arrivals is not None:
+                    self.arrivals.give_back(_watch(plan))
                 raise MarkerRefused(
                     "control file {} refused: {}".format(released_paths[0], error)
                 ) from None
             self._marker_parameters[plan.message_id] = parameters
-        # Only what this run has, and what others had: a file that has come
-        # since the failed attempt, or a second control file, is the next one's.
-        key = (getattr(plan, "project_id", ""), getattr(plan, "job_id", ""))
-        seen = self._baseline.get(key, ())
-        self._baseline[key] = tuple(
-            entry for entry in signature if entry in seen or str(watch_path / entry[0]) in released_paths)
+        if self._journal is None:
+            # Only what this one runs on, and what others did: a file that has
+            # come since belongs to the next.
+            seen = self._baseline.get(_job(plan), ())
+            self._baseline[_job(plan)] = tuple(
+                entry for entry in signature if entry in seen or str(watch_path / entry[0]) in released_paths)
+        self._others.pop(plan.message_id, None)
         self._released[plan.message_id] = released_paths
 
     def released_files(self, plan: ExecutionPlan) -> Tuple[str, ...]:
@@ -199,14 +325,14 @@ class LocalConditionEvaluator:
         longer matches the watch. A job that archived the marker itself
         (artio-run with ``archive_to``) has already moved it, and nothing is
         renamed. A failed run leaves the marker as it was, so the operator
-        can see what was not taken and a restarted Agent will release it
-        again. Only watches that declared ``marker`` are treated this way; a
+        can see what was not taken; it releases no other run unless it is
+        touched. Only watches that declared ``marker`` are treated this way; a
         watch on a data file leaves the data alone.
         """
         if plan.trigger_context.trigger_type is not TriggerType.FILE_WATCH:
             return ()
         details = plan.trigger_context.details
-        if not str(details.get("marker", "")).strip():
+        if not _is_marker_watch(details):
             return ()
         renamed = []
         self._marker_parameters.pop(plan.message_id, None)
@@ -278,18 +404,10 @@ class LocalResourceManager:
             self._in_use[lease.pool] = remaining
 
 
-def _one_control_file(plan: ExecutionPlan, files):
-    """A run has the parameters of one control file. Of several that are
-    there together it gets the oldest, and each of the others a run of its own."""
-    if len(files) < 2 or not _is_marker_watch(plan.trigger_context.details):
-        return files
-    LOGGER.warning("%d control files are there for job %s: this run takes the oldest, and each of the others waits "
-                   "for the next dispatch", len(files), getattr(plan, "job_id", ""))
-    return (min(files, key=lambda entry: (entry[2], entry[0])),)
-
-
 def _is_marker_watch(details) -> bool:
-    return str(details.get("marker", "")).lower() in ("json", "true", "1", "yes")
+    """Whether the files are control files: with any ``marker`` but a no. The
+    same answer decides that a run gets one of them, and that it is renamed."""
+    return str(details.get("marker", "")).strip().lower() not in ("", "false", "0", "no")
 
 
 def _refuse_duplicate_keys(pairs):

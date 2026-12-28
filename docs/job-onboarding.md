@@ -55,7 +55,17 @@ starts at the first failure. There is no `retries` field: the API refuses a valu
 other than 0.
 
 A job that waits for a file is retried on the file that released it. If that file
-is gone, the retry fails and says so. Such a job cannot be started with "run now",
+is gone, the retry fails and says so. A file releases one run and, with its retry, no
+other, whether that run succeeded or failed, whichever replica looks, and however often
+the Agent was started since. A file that is written again under the same name is a new
+arrival; so is one that you `touch`, which is how you have a file loaded once more. Moving
+it out and in again, or copying it, can keep its old time, and then releases nothing. The
+Agent forgets a file 400 days after it last saw it.
+
+A watch of control files (`marker`) takes one for each dispatch, the oldest first, because
+a run has the parameters of one. With several replicas, or after an Agent was killed, a later
+file can be run before an earlier one that still waits for its dispatch: a job that needs
+its days in order has to look at the business date itself. Such a job cannot be started with "run now",
 which answers `409`: put the file in the watched directory.
 
 ## Add a trigger

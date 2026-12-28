@@ -1,10 +1,11 @@
 import logging
 from threading import Lock
 from time import monotonic
-from typing import Any, Callable, Dict, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from artio_orchestra_kafka.bus import BusRecord
 from artio_orchestra_kafka.config import KafkaClientConfig
+from artio_orchestra_kafka.outage import BrokerUnavailable
 
 
 # While an idle loop waits, how long it blocks on one topic before it looks at
@@ -42,7 +43,20 @@ RECOVERABLE_CONSUME_ERRORS = frozenset({
 })
 
 
-class TopicNotAvailable(RuntimeError):
+#: What librdkafka and the brokers say of an outage without calling it
+#: retriable: it has tried for as long as it was told to.
+UNAVAILABLE_ERRORS = frozenset({
+    "_TRANSPORT", "_ALL_BROKERS_DOWN", "_RESOLVE", "_TIMED_OUT", "_MSG_TIMED_OUT", "_WAIT_COORD",
+    "_PURGE_QUEUE", "_PURGE_INFLIGHT", "_QUEUE_FULL",
+})
+
+#: The partition is another consumer's by now, and so is the record.
+LOST_PARTITION_ERRORS = frozenset({
+    "UNKNOWN_MEMBER_ID", "ILLEGAL_GENERATION", "REBALANCE_IN_PROGRESS", "FENCED_INSTANCE_ID", "_ASSIGNMENT_LOST",
+})
+
+
+class TopicNotAvailable(BrokerUnavailable):
     """A message was not published because its topic does not exist (yet)."""
 
 
@@ -78,6 +92,8 @@ class KafkaBus:
         # and messages that arrived for one topic while another was polled.
         self._quiet: Set[Tuple[str, str]] = set()
         self._arrived: Dict[Tuple[str, str], Any] = {}
+        # Messages that arrived while nothing was to be taken (``hold``).
+        self._held_back: Dict[Tuple[str, str], List[Any]] = {}
         self._lock = Lock()
 
     @classmethod
@@ -105,15 +121,18 @@ class KafkaBus:
                 raise TopicNotAvailable("Kafka delivery failed: {}".format(error)) from error
             if self._is_too_large(error.args[0] if error.args else None):
                 raise MessageTooLarge("Kafka delivery failed: {}".format(error)) from error
+            if self._is_unavailable(error.args[0] if error.args else None) or isinstance(error, BufferError):
+                raise BrokerUnavailable("Kafka delivery failed: {}".format(error)) from error
             raise
         remaining = self._producer.flush()
         if remaining:
-            raise TimeoutError("{} Kafka message(s) were not delivered".format(remaining))
+            raise BrokerUnavailable("{} Kafka message(s) were not delivered".format(remaining))
         if delivered.get("error") is not None:
             error = delivered["error"]
             failure = (
                 TopicNotAvailable if self._is_unknown_topic(error)
                 else MessageTooLarge if self._is_too_large(error)
+                else BrokerUnavailable if self._is_unavailable(error)
                 else RuntimeError
             )
             raise failure("Kafka delivery failed: {}".format(error))
@@ -134,7 +153,7 @@ class KafkaBus:
         """
         polled = (topic, consumer_group)
         consumer = self._consumer(topic, consumer_group)
-        message = self._arrived.pop(polled, None)
+        message = self._held_back[polled].pop(0) if self._held_back.get(polled) else self._arrived.pop(polled, None)
         if message is None:  # a message with an empty value is false
             message = consumer.poll(0)
         if message is None and polled in self._quiet:
@@ -155,7 +174,8 @@ class KafkaBus:
                     error,
                 )
                 return None
-            raise RuntimeError("Kafka consume failed: {}".format(error))
+            failure = BrokerUnavailable if self._is_unavailable(error) else RuntimeError
+            raise failure("Kafka consume failed: {}".format(error))
         self._quiet.clear()
         record = self._record(message)
         with self._lock:
@@ -178,9 +198,15 @@ class KafkaBus:
         consumer.pause(consumer.assignment())
         message = consumer.poll(0)
         if message is not None and message.error() is None:
-            # From a partition given to this process just now. No commit made
-            # here passes it, so whoever has the partition next gets it.
+            # From a partition given to this process just now: for a later poll.
+            self._held_back.setdefault((topic, consumer_group), []).append(message)
             consumer.pause(consumer.assignment())
+
+    def go_on(self, topic: str, consumer_group: str) -> None:
+        """Take records again after ``hold``."""
+        consumer = self._consumers.get((topic, consumer_group))
+        if consumer is not None:
+            consumer.resume(consumer.assignment())
 
     def _wait(self, polled: Tuple[str, str], consumer: Any) -> Optional[Any]:
         each = self._poll_timeout_seconds
@@ -210,26 +236,41 @@ class KafkaBus:
         A Kafka commit covers every record before it, so committing one that
         finished first would drop an earlier one still running, or waiting for
         its file, if this process stopped. A record read and acknowledged on
-        its own is committed at once.
+        its own is committed at once. When the commit fails, the record is
+        still in hand, and can be acknowledged again.
         """
         identity = (record.topic, consumer_group, record.partition, record.offset)
         with self._lock:
             try:
-                message = self._inflight.pop(identity)
+                message = self._inflight[identity]
             except KeyError as error:
                 raise ValueError("record is not awaiting acknowledgement") from error
             uncommitted = self._uncommitted.get((record.topic, consumer_group, record.partition), {})
+            done = []
+            for offset, acknowledged in uncommitted.items():
+                acknowledged = message if offset == record.offset else acknowledged
+                if acknowledged is None:
+                    break
+                done.append((offset, acknowledged))
+        self._quiet.clear()
+        if done:
+            try:
+                self._consumer(record.topic, consumer_group).commit(message=done[-1][1], asynchronous=False)
+            except Exception as error:
+                name = getattr(error.args[0] if error.args else None, "name", lambda: None)()
+                if name not in LOST_PARTITION_ERRORS:
+                    if self._is_unavailable(error.args[0] if error.args else None):
+                        raise BrokerUnavailable("Kafka commit failed: {}".format(error)) from error
+                    raise
+                _LOGGER.warning(
+                    "%s offset %d is acknowledged too late: its partition is another consumer's (%s)",
+                    record.topic, record.offset, name)
+        with self._lock:
+            self._inflight.pop(identity, None)
             if record.offset in uncommitted:
                 uncommitted[record.offset] = message
-            message = None
-            for offset, done in list(uncommitted.items()):
-                if done is None:
-                    break
-                message = uncommitted.pop(offset)
-        self._quiet.clear()
-        if message is not None:
-            consumer = self._consumer(record.topic, consumer_group)
-            consumer.commit(message=message, asynchronous=False)
+            for offset, _ in done:
+                uncommitted.pop(offset, None)
 
     def close(self) -> None:
         with self._lock:
@@ -237,6 +278,7 @@ class KafkaBus:
             self._consumers.clear()
             self._inflight.clear()
             self._arrived.clear()
+            self._held_back.clear()
             self._uncommitted.clear()
         for consumer in consumers:
             consumer.close()
@@ -257,6 +299,11 @@ class KafkaBus:
     def _is_unknown_topic(error: Any) -> bool:
         name = getattr(error, "name", None)
         return callable(name) and name() in ("UNKNOWN_TOPIC_OR_PART", "_UNKNOWN_TOPIC")
+
+    @staticmethod
+    def _is_unavailable(error: Any) -> bool:
+        name, retriable = getattr(error, "name", None), getattr(error, "retriable", None)
+        return (callable(name) and name() in UNAVAILABLE_ERRORS) or bool(callable(retriable) and retriable())
 
     @staticmethod
     def _is_too_large(error: Any) -> bool:

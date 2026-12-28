@@ -369,18 +369,18 @@ class PostgresTokenReplayCache:
     token is refused on its expiry alone."""
 
     def __init__(self, dsn: str, connect=None) -> None:
-        import psycopg
-
+        from artio_orchestra_kafka.outage import connect as network_connect
         from artio_orchestra_kafka.postgres_schema import AGENT_WORKLOAD_TOKENS_SCHEMA, ensure_relations
 
-        self._connection = (connect or psycopg.connect)(dsn, autocommit=True)
+        self._dsn, self._connect = dsn, connect or network_connect
+        self._connection = self._connect(dsn, autocommit=True)
         with self._connection.cursor() as cursor:
             ensure_relations(cursor, ("agent_workload_tokens",), (AGENT_WORKLOAD_TOKENS_SCHEMA,))
         self._lock = threading.Lock()
 
     def claim(self, jti: str, message_id: str, expires_at: datetime, now: Optional[datetime] = None) -> None:
         now = now or datetime.now(timezone.utc)
-        with self._lock, self._connection.cursor() as cursor:
+        with self._lock, self._connected().cursor() as cursor:
             cursor.execute("DELETE FROM agent_workload_tokens WHERE expires_at <= %s", (now,))
             cursor.execute(
                 "INSERT INTO agent_workload_tokens (jti, message_id, expires_at, delivered_at) "
@@ -393,9 +393,14 @@ class PostgresTokenReplayCache:
             raise _replayed(_fingerprint(jti))
 
     def contains(self, jti: str) -> bool:
-        with self._lock, self._connection.cursor() as cursor:
+        with self._lock, self._connected().cursor() as cursor:
             cursor.execute("SELECT 1 FROM agent_workload_tokens WHERE jti = %s", (jti,))
             return cursor.fetchone() is not None
+
+    def _connected(self):
+        if getattr(self._connection, "closed", False):
+            self._connection = self._connect(self._dsn, autocommit=True)
+        return self._connection
 
     def close(self) -> None:
         self._connection.close()

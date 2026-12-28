@@ -3,6 +3,7 @@ from typing import Any, Dict, Mapping, Optional
 
 from artio_orchestra_agent.drivers import DriverResult
 from artio_orchestra_agent.governance import managed_handoff
+from artio_orchestra_agent.managed_results import store_result
 from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
 from artio_orchestra_agent.provider_retry import call_with_retries
 from artio_orchestra_agent.remote_drivers import RemoteStatus
@@ -58,8 +59,7 @@ class AzureFunctionManagedClient:
             ),
         )
         self._results[handle] = result
-        if self._result_store is not None:
-            self._result_store.put(handle, result)
+        store_result(self._result_store, handle, result)
         return handle
 
     def poll_status(self, handle: str) -> RemoteStatus:

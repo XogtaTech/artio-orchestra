@@ -696,6 +696,8 @@ class ChildHeartbeatView(BaseModel):
     executor: str
     triggerer_enabled: bool
     generic_dag_version: str
+    paused_since: Optional[datetime] = None
+    paused_reason: Optional[str] = None
 
 
 class ChildAirflowHealthView(BaseModel):
@@ -708,6 +710,8 @@ class ChildAirflowHealthView(BaseModel):
     executor: Optional[str] = None
     triggerer_enabled: Optional[bool] = None
     generic_dag_version: Optional[str] = None
+    paused_since: Optional[datetime] = None
+    paused_reason: Optional[str] = None
 
 
 class ChildAirflowHealthSummaryView(BaseModel):
@@ -715,6 +719,7 @@ class ChildAirflowHealthSummaryView(BaseModel):
     evaluated_at: datetime
     stale_after_seconds: float
     healthy: int
+    paused: int = 0
     stale: int
     unreported: int
     children: List[ChildAirflowHealthView]
@@ -1272,7 +1277,7 @@ def create_api(
         os.environ.get("ARTIO_ORCHESTRA_TRANSPORT", "kafka").strip().lower() == "postgres"
     ):
         metrics_bus_database = secretenv.load("ARTIO_ORCHESTRA_BUS_DATABASE", dsn=True)
-    application = FastAPI(title="Artio Orchestra Master API", version="1.7.1")
+    application = FastAPI(title="Artio Orchestra Master API", version="1.8.0")
     checks = readiness_checks or {
         "registry": lambda: registry.list_for_project("__artio_orchestra_health__"),
         "schedules": lambda: tuple(schedules.scheduled_jobs()),
@@ -1931,6 +1936,7 @@ def create_api(
             evaluated_at=evaluated_at,
             stale_after_seconds=heartbeat_stale_seconds,
             healthy=counts[ChildHealthStatus.HEALTHY],
+            paused=counts[ChildHealthStatus.PAUSED],
             stale=counts[ChildHealthStatus.STALE],
             unreported=counts[ChildHealthStatus.UNREPORTED],
             children=[ChildAirflowHealthView(**asdict(item)) for item in children],

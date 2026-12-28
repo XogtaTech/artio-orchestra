@@ -1,8 +1,14 @@
+import json
 from datetime import datetime, timezone
+from typing import Optional
 from uuid import uuid4
 
 from artio_orchestra_core import ChildHeartbeat, ContractCodec, Envelope, MessageType
 from artio_orchestra_kafka import MessageBus, TopicNames
+
+
+#: The heartbeat's extra attribute that says why an Agent takes no work.
+PAUSED_KEY = "artio_orchestra_paused"
 
 
 class ChildHeartbeatReporter:
@@ -30,7 +36,14 @@ class ChildHeartbeatReporter:
         self._triggerer_enabled = triggerer_enabled
         self._generic_dag_version = generic_dag_version
 
-    def publish(self, reported_at=None) -> ChildHeartbeat:
+    def publish(
+        self, reported_at=None, paused_since: Optional[datetime] = None, paused_reason: str = "",
+    ) -> ChildHeartbeat:
+        attributes = b""
+        if paused_since is not None:
+            attributes = json.dumps({PAUSED_KEY: {
+                "since": paused_since.isoformat(), "reason": paused_reason,
+            }}, separators=(",", ":"), sort_keys=True).encode("utf-8")
         timestamp = reported_at or _utc_now_millis()
         heartbeat = ChildHeartbeat(
             envelope=Envelope(
@@ -42,6 +55,7 @@ class ChildHeartbeatReporter:
                 target="master.heartbeat-consumer",
                 project_id=self._project_id,
                 tenant_id=self._tenant_id,
+                extra_attributes=attributes,
             ),
             child_airflow_ref=self._child_airflow_ref,
             airflow_version=self._airflow_version,

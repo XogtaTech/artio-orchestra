@@ -1,8 +1,9 @@
+import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from threading import RLock
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, Tuple
 
 from artio_orchestra_core import ChildHeartbeat, ContractCodec, ContractDecodeError
 from artio_orchestra_kafka import ConsumerRetryCoordinator, DeadLetterPublisher, MessageBus, TopicNames
@@ -20,10 +21,15 @@ class ChildHeartbeatRecord:
     executor: str
     triggerer_enabled: bool
     generic_dag_version: str
+    #: Since when the Agent takes no work, and why.
+    paused_since: Optional[datetime] = None
+    paused_reason: Optional[str] = None
 
 
 class ChildHealthStatus(str, Enum):
     HEALTHY = "HEALTHY"
+    #: It lives and takes no work: its database or broker does not answer.
+    PAUSED = "PAUSED"
     STALE = "STALE"
     UNREPORTED = "UNREPORTED"
 
@@ -39,6 +45,20 @@ class ChildAirflowHealth:
     executor: Optional[str] = None
     triggerer_enabled: Optional[bool] = None
     generic_dag_version: Optional[str] = None
+    paused_since: Optional[datetime] = None
+    paused_reason: Optional[str] = None
+
+
+def _paused(heartbeat: ChildHeartbeat) -> Tuple[Optional[str], Optional[str]]:
+    """What a paused Agent says in its heartbeat's extra attributes."""
+    try:
+        said = json.loads(heartbeat.envelope.extra_attributes or b"{}")["artio_orchestra_paused"]
+        since = datetime.fromisoformat(said["since"])
+        if since.tzinfo is None:
+            return None, None
+        return since.isoformat(), str(said.get("reason", ""))[:512]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None, None
 
 
 class PostgresHeartbeatStore:
@@ -58,21 +78,25 @@ class PostgresHeartbeatStore:
             heartbeat.executor,
             int(heartbeat.triggerer_enabled),
             heartbeat.generic_dag_version,
+            *_paused(heartbeat),
         )
         with self._lock, self._connection:
             cursor = self._connection.execute(
                 """
                 INSERT INTO child_heartbeats (
                     project_id, child_airflow_ref, agent_id, reported_at,
-                    airflow_version, executor, triggerer_enabled, generic_dag_version
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    airflow_version, executor, triggerer_enabled, generic_dag_version,
+                    paused_since, paused_reason
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT(project_id, child_airflow_ref) DO UPDATE SET
                     agent_id = excluded.agent_id,
                     reported_at = excluded.reported_at,
                     airflow_version = excluded.airflow_version,
                     executor = excluded.executor,
                     triggerer_enabled = excluded.triggerer_enabled,
-                    generic_dag_version = excluded.generic_dag_version
+                    generic_dag_version = excluded.generic_dag_version,
+                    paused_since = excluded.paused_since,
+                    paused_reason = excluded.paused_reason
                 WHERE excluded.reported_at > child_heartbeats.reported_at
                 """,
                 values,
@@ -111,9 +135,9 @@ class PostgresHeartbeatStore:
             if reported_at.tzinfo is None:
                 reported_at = reported_at.replace(tzinfo=timezone.utc)
             status = (
-                ChildHealthStatus.HEALTHY
-                if now - reported_at <= stale_after
-                else ChildHealthStatus.STALE
+                ChildHealthStatus.STALE if now - reported_at > stale_after
+                else ChildHealthStatus.PAUSED if heartbeat.paused_since is not None
+                else ChildHealthStatus.HEALTHY
             )
             result.append(ChildAirflowHealth(
                 project_id=heartbeat.project_id,
@@ -125,6 +149,8 @@ class PostgresHeartbeatStore:
                 executor=heartbeat.executor,
                 triggerer_enabled=heartbeat.triggerer_enabled,
                 generic_dag_version=heartbeat.generic_dag_version,
+                paused_since=heartbeat.paused_since,
+                paused_reason=heartbeat.paused_reason,
             ))
         return result
 
@@ -142,6 +168,8 @@ class PostgresHeartbeatStore:
             executor=row["executor"],
             triggerer_enabled=bool(row["triggerer_enabled"]),
             generic_dag_version=row["generic_dag_version"],
+            paused_since=datetime.fromisoformat(row["paused_since"]) if row["paused_since"] else None,
+            paused_reason=row["paused_reason"],
         )
 
 

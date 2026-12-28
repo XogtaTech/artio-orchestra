@@ -124,6 +124,67 @@ CREATE TABLE IF NOT EXISTS agent_workload_tokens (
 )
 """
 
+# When each Agent first started with a version that keeps what its file watches
+# have run for, and whether it had run jobs before.
+AGENT_WATCH_AGENTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_watch_agents (
+    agent_id TEXT PRIMARY KEY,
+    since TIMESTAMPTZ NOT NULL,
+    upgraded BOOLEAN NOT NULL
+)
+"""
+
+# The jobs whose watch was looked at since, and the dispatch that asked a
+# person about the files that were there before.
+AGENT_WATCHED_JOBS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_watched_jobs (
+    agent_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    asked_by TEXT,
+    looked_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (agent_id, project_id, job_id)
+)
+"""
+
+# Each arrival of a file, and the dispatch it released; '' for one that a
+# person was asked about. The key has the path's digest: a path can be longer
+# than an index entry may be.
+AGENT_WATCH_ARRIVALS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS agent_watch_arrivals (
+    agent_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    size BIGINT NOT NULL,
+    modified_ns BIGINT NOT NULL,
+    message_id TEXT NOT NULL,
+    taken_at TIMESTAMPTZ NOT NULL,
+    seen_at TIMESTAMPTZ NOT NULL
+)
+"""
+AGENT_WATCH_ARRIVALS_KEY = """
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_watch_arrivals_once
+ON agent_watch_arrivals (agent_id, project_id, job_id, md5(path), size, modified_ns)
+"""
+AGENT_WATCH_ARRIVALS_MESSAGE_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_agent_watch_arrivals_message
+ON agent_watch_arrivals (agent_id, project_id, job_id, message_id)
+"""
+AGENT_WATCH_ARRIVALS_SEEN_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_agent_watch_arrivals_seen
+ON agent_watch_arrivals (seen_at)
+"""
+
+AGENT_WATCH = (
+    ("agent_watch_agents", AGENT_WATCH_AGENTS_SCHEMA),
+    ("agent_watched_jobs", AGENT_WATCHED_JOBS_SCHEMA),
+    ("agent_watch_arrivals", AGENT_WATCH_ARRIVALS_SCHEMA),
+    ("idx_agent_watch_arrivals_once", AGENT_WATCH_ARRIVALS_KEY),
+    ("idx_agent_watch_arrivals_message", AGENT_WATCH_ARRIVALS_MESSAGE_INDEX),
+    ("idx_agent_watch_arrivals_seen", AGENT_WATCH_ARRIVALS_SEEN_INDEX),
+)
+
 # (relation, statement) for every table and index of the Agent's journal.
 AGENT_JOURNAL = (
     ("agent_executions", AGENT_EXECUTIONS_SCHEMA),
@@ -134,6 +195,7 @@ AGENT_JOURNAL = (
     ("agent_consumer_retries", AGENT_CONSUMER_RETRIES_SCHEMA),
     ("idx_agent_consumer_retries_completed_at", AGENT_CONSUMER_RETRIES_INDEX),
     ("agent_workload_tokens", AGENT_WORKLOAD_TOKENS_SCHEMA),
+    *AGENT_WATCH,
 )
 
 
@@ -145,9 +207,17 @@ def run_ddl(cursor, statements: Iterable[str]) -> None:
     start together, so the DDL runs under a lock, held for the one transaction
     that a string of several statements is.
     """
-    cursor.execute(";\n".join(
-        ("SELECT pg_advisory_xact_lock(hashtext('artio-orchestra-bus-schema'))", *statements)
-    ))
+    connection = getattr(cursor, "connection", None)
+    limit = getattr(connection, "answer_seconds", None)
+    if limit is not None:
+        connection.answer_seconds = None  # an index on a large table takes its time
+    try:
+        cursor.execute(";\n".join(
+            ("SELECT pg_advisory_xact_lock(hashtext('artio-orchestra-bus-schema'))", *statements)
+        ))
+    finally:
+        if limit is not None:
+            connection.answer_seconds = limit
 
 
 def relations_present(cursor, relations: Sequence[str]) -> bool:
@@ -188,6 +258,32 @@ def ensure_journal_outcomes(cursor) -> None:
             "may not add it: until a Master of this version has started, a job whose outcome cannot be published may run "
             "again, and a governed job that was waiting its turn when an Agent stopped is ended as failed"
         )
+
+
+def ensure_watch_tables(cursor) -> bool:
+    """Whether this Agent can keep what its file watches have run for; makes
+    the tables if it may."""
+    try:
+        ensure_relations(cursor, [name for name, _ in AGENT_WATCH], [statement for _, statement in AGENT_WATCH])
+    except InsufficientPrivilege:
+        LOGGER.warning(
+            "the tables of the file watches (agent_watch_arrivals) are missing and this Agent's role may not create "
+            "them: start a Master of this version, run bus-agent-grants.sql again, and then restart the Agent. Until "
+            "then a file that stays in its directory releases another run after a restart, and in each replica"
+        )
+        return False
+    cursor.execute(
+        "SELECT bool_and(has_table_privilege(name, privilege)) FROM "
+        "unnest(ARRAY['agent_watch_agents', 'agent_watched_jobs', 'agent_watch_arrivals']) AS t(name), "
+        "unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) AS p(privilege)")
+    row = cursor.fetchone()
+    if row is not None and row[0]:
+        return True
+    LOGGER.warning(
+        "this Agent's role may not use the tables of the file watches (agent_watch_arrivals): run "
+        "bus-agent-grants.sql again, and then restart the Agent. Until then a file that stays in its directory releases another run after a "
+        "restart, and in each replica")
+    return False
 
 
 def ensure_journal_index(cursor, name: str) -> None:

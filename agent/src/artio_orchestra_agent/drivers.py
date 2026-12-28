@@ -59,6 +59,9 @@ class DriverResult:
     interrupted: bool = False
     #: Nothing of the job ran in this attempt; ``error`` says why.
     not_started: bool = False
+    #: What a person does about a run that waits for one, when it is not what
+    #: such runs have in common.
+    guidance: str = ""
     preemption: Optional[PreemptionNotice] = None
 
 
@@ -385,6 +388,8 @@ class _LocalProcess:
     captures: Optional[tuple] = None
     readers: Optional[list] = None
     log_file: Optional[Any] = None
+    #: Its process is in the journal, or has no journal to be in.
+    journalled: bool = False
 
     def running(self) -> bool:
         """Its first process, or whatever still holds its output: that one
@@ -489,9 +494,17 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
             self._held.discard(plan.message_id)
             execution = self._launch(plan)
             self._processes[plan.message_id] = execution
-            if not self._journal_process(plan.message_id, execution.process.pid):
-                self.let_go(plan.message_id)
-                raise TakenOver("another process of this Agent has dispatch {}".format(plan.message_id))
+        if not execution.journalled and not self._journal_process(plan.message_id, execution):
+            self.let_go(plan.message_id)
+            raise TakenOver("another process of this Agent has dispatch {}".format(plan.message_id))
+        return self.look_at(plan.message_id)
+
+    def look_at(self, message_id: str) -> Optional[DriverResult]:
+        """How a job that runs here ended, by itself or because its time is
+        up. This needs nothing but this host."""
+        execution = self._processes.get(message_id)
+        if execution is None:
+            return None
         if execution.running():
             if (
                 execution.timeout_seconds is not None
@@ -499,11 +512,11 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
             ):
                 if end_groups([execution.process]):
                     LOGGER.error("the job of dispatch %s timed out and cannot be ended: process %d",
-                                 plan.message_id, execution.process.pid)
+                                 message_id, execution.process.pid)
                     return None
-                return self._interrupted(plan.message_id, execution, "local execution timed out")
+                return self._interrupted(message_id, execution, "local execution timed out")
             return None
-        return self._finish(plan.message_id, execution)
+        return self._finish(message_id, execution)
 
     def _running_other_than(self, message_id: str) -> bool:
         return any(
@@ -549,15 +562,17 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
             log_file=log_file,
         )
 
-    def _journal_process(self, message_id: str, pid: int) -> bool:
-        """False when another process has the dispatch by now."""
-        if self.journal is None:
-            return True
+    def _journal_process(self, message_id: str, execution: _LocalProcess) -> bool:
+        """False when another process has the dispatch by now. If the journal
+        does not answer it is tried again: only a later Agent process needs it."""
         try:
-            return self.journal.job_started(message_id, JobProcess.of(pid).to_text())
-        except Exception as error:  # noqa: BLE001 - the job runs; only a later Agent process would have used it
+            ours = self.journal is None or self.journal.job_started(
+                message_id, JobProcess.of(execution.process.pid).to_text())
+        except Exception as error:  # noqa: BLE001 - the job runs
             LOGGER.warning("the process of dispatch %s is not in the journal (%s)", message_id, type(error).__name__)
             return True
+        execution.journalled = True
+        return ours
 
     def _spawn(self, command: Sequence[str], environment: Mapping[str, str]) -> subprocess.Popen:
         try:

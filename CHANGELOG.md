@@ -1,5 +1,85 @@
 # Changelog
 
+## v1.8.0
+
+**A file releases one run, and an Agent waits for its database.** What an operator does:
+
+1. Empty the watched directories of what has been loaded.
+2. Upgrade the Master. It adds two columns to `child_heartbeats` and three tables to the
+   Agents' journal; Master processes of an earlier version then refuse to start.
+3. If the Agents have database roles of their own, run
+   `deploy/postgres/bus-agent-grants.sql` again.
+4. Replace all replicas of each Agent together.
+
+### Fixed: a file that stays in its directory was loaded again after a restart
+
+**Who is affected:** jobs that wait for a file (`arrival`) and leave it where it is.
+Watches of a control file, and `artio-run` with `archive_to`, move theirs away after
+a success.
+
+Which files a watch had run for was only in the Agent's memory. After any restart, and in
+each replica, a file that was still there released another run. It is in the journal now,
+written before the run is released. One arrival (path, size and modification time)
+releases one run and its retry.
+
+- **Before the upgrade, empty the watched directories of what has been loaded.** Nobody
+  knows whether a file that is there when the new version first looks was loaded. For a
+  governed job that is not declared repeatable, the first dispatch that finds such files
+  ends as `FAILED`, once, names them and runs nothing: `touch` those that are to be loaded.
+  Other jobs run on them, as after every restart before.
+- **A failed run has used its file.** A restart no longer releases it again. Its retry runs
+  on it; to have it loaded otherwise, `touch` it. A file that is moved out and in again, or
+  copied, can have kept its time, and then releases nothing. If it was written again before
+  the retry began, the retry loads it as it is now, unless another run has. A control file
+  whose `.used` you take off its name again has to be touched too.
+- A retry finds the files of the failed attempt in the journal. In another process it had
+  to take what was there.
+- **Upgrade the Master first, and then run `deploy/postgres/bus-agent-grants.sql` again** if
+  the Agents have roles of their own: there are three new tables. An Agent that started
+  before that logs a warning and goes on from memory: restart it then. The file is all or
+  nothing now; run too early, it left some grants out. Replace all replicas of an Agent
+  together.
+- Known: a directory that gets another name, or a watch with another `watch_path`, makes
+  all files there new arrivals. A file that has not been seen for 400 days is forgotten.
+- Watches for `modify` and `delete` are as they were.
+- A watch with any `marker` other than `false`, `0` or `no` is one of control files: a run
+  gets one, and that one is renamed. With a value such as `ctl` a run got all that were
+  there, and all were renamed.
+
+### Changed: an Agent waits for a database or a broker that does not answer
+
+- One failed statement was enough: the Agent took no new work until its local jobs had
+  ended, hours perhaps, and was then started again. It now waits, and goes on where it was
+  when the answer comes. Its local jobs run on, with their time limits, and what ended
+  meanwhile is reported afterwards.
+- An outage no longer counts as a failed attempt at a dispatch, and no longer sends one to
+  the dead letters.
+- A paused Agent is `PAUSED` in the health projection and the console, with since when and
+  why, when its heartbeat can still be sent. Upgrade the Master first: `child_heartbeats`
+  gets two columns.
+- A password that is refused, or a database that is not there, is no outage: the Agent
+  ends, as before. So does one with nothing in hand after ten minutes. A password or DSN
+  in a file is read again for each new connection.
+- An Agent that is about to stop and waits for its local jobs is shown as `PAUSED` too,
+  with the reason. It looked healthy, and took no work.
+- A run whose identity cannot be had because the token service does not answer waits, for
+  up to an hour, while the others go on. It stopped the Agent. So did an identity that the
+  service refused; that fails the run.
+- A server that takes the connection and then does not answer is given up after 60
+  seconds.
+- Every connection of the Agent to PostgreSQL has a limit on how long it can hang
+  (`connect_timeout`, keepalives, `tcp_user_timeout`); what the DSN says itself stands. On
+  Kafka the Agent tries a message for 20 seconds at a time instead of 300.
+
+### Fixed
+
+- An Agent that stops tries to store a result until 30 seconds after its stop limit. It
+  gave up 30 seconds after its last job had ended.
+- A file watch whose time limit passed while nobody looked was `SKIPPED` though its file
+  was there. The file is looked at first.
+- The handle of a managed job that could not be stored right after the job was submitted
+  was lost, and the job could be submitted again.
+
 ## v1.7.1
 
 ### Fixed: files that were never loaded, without a word

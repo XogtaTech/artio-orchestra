@@ -251,7 +251,10 @@ export type Notification = {
 export type ChildAirflowHealth = {
   project_id: string;
   child_airflow_ref: string;
-  status: "HEALTHY" | "STALE" | "UNREPORTED";
+  status: "HEALTHY" | "PAUSED" | "STALE" | "UNREPORTED";
+  /** Since when the Agent takes no work, and why. */
+  paused_since?: string | null;
+  paused_reason?: string | null;
   agent_id: string | null;
   reported_at: string | null;
   airflow_version: string | null;
@@ -265,6 +268,7 @@ export type ChildAirflowHealthSummary = {
   evaluated_at: string;
   stale_after_seconds: number;
   healthy: number;
+  paused?: number;
   stale: number;
   unreported: number;
   children: ChildAirflowHealth[];

@@ -661,6 +661,9 @@ COMPONENT_SCHEMAS: Mapping[str, Tuple[str, ...]] = {
             PRIMARY KEY (project_id, child_airflow_ref)
         )
         """,
+        # Since when, and why, the reporting Agent takes no work.
+        "ALTER TABLE child_heartbeats ADD COLUMN IF NOT EXISTS paused_since TEXT",
+        "ALTER TABLE child_heartbeats ADD COLUMN IF NOT EXISTS paused_reason TEXT",
     ),
     "retention-metrics": (
         """
@@ -851,6 +854,7 @@ COMPONENT_VERSIONS["consumer-retries"] = 2  # idx_consumer_retries_completed_at
 COMPONENT_VERSIONS["governance-evidence"] = 3  # archive_xid, archive_seq and their indexes; governance_signed_bundles
 COMPONENT_VERSIONS["audit"] = 2                # operator_audit_records hash chain, operator_audit_chains, operator_audit_checkpoints
 COMPONENT_VERSIONS["evidence-archive"] = 2     # evidence_archive_segments replaces evidence_archives
+COMPONENT_VERSIONS["child_heartbeats"] = 2      # child_heartbeats.paused_since, child_heartbeats.paused_reason
 COMPONENT_VERSIONS["notifications"] = 2         # notification_outbox.via_proxy, notification_outbox.proxy
 
 
