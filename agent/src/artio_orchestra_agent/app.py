@@ -654,7 +654,7 @@ class AgentApplication:
                 if consumer.local_jobs():
                     LOGGER.error("%d local job(s) could not be ended", len(consumer.local_jobs()))
                 break
-            steps = [consumer.tend, self._send_heartbeat, self._take_cancellation, consumer.process_once]
+            steps = [self._send_heartbeat, self._take_cancellation, consumer.process_once]
             if over and consumer.local_jobs():
                 LOGGER.warning("ending %d local job(s): the Agent has to stop", len(consumer.local_jobs()))
                 steps.insert(0, partial(consumer.end_local_jobs, _STOPPED))
@@ -664,7 +664,9 @@ class AgentApplication:
                 except Exception as error:  # noqa: BLE001 - one that fails must not keep a job from being reported
                     LOGGER.warning("while the Agent stops: %s", type(error).__name__)
                     time.sleep(0.5)
-            mark_ready(self._ready_file)
+                # After each: a database that hangs takes a minute of every one.
+                consumer.tend()
+                mark_ready(self._ready_file)
 
     def _purge_journal(self, now: datetime) -> bool:
         """Purge every journal table this Agent uses; True if rows may remain."""
