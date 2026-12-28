@@ -219,6 +219,22 @@ describe("Artio Orchestra dashboard", () => {
     expect(screen.getByText("Data Committed")).toBeInTheDocument();
   });
 
+  it("shows since when and why an Agent takes no work", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      const body = path.includes("/child-airflows/health") ? {
+        project_id: "finance", evaluated_at: new Date().toISOString(), stale_after_seconds: 90, healthy: 0, paused: 1, stale: 0, unreported: 0,
+        children: [{ project_id: "finance", child_airflow_ref: "finance-child", status: "PAUSED", agent_id: "agent-a", reported_at: "2026-12-27T12:00:00Z", airflow_version: "3.2.2", executor: "KubernetesExecutor", triggerer_enabled: true, generic_dag_version: "1.0.0", paused_since: "2026-12-27T11:50:00Z", paused_reason: "the database does not answer (OperationalError)" }],
+      } : path.includes("/schedules") ? [{ project_id: "finance", job_id: "daily-ledger", version: 1, tenant_id: "xogta", child_airflow_ref: "finance-child", environment_name: "production", dependencies: [], dependency_logic: "ALL", local_trigger_details: {}, actions: [], misfire_policy: "SKIP" }] : [];
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    render(<App />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Airflow" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Airflow" }));
+    await waitFor(() => expect(screen.getByText("● Paused")).toBeInTheDocument());
+    expect(screen.getByText(/Takes no work since .*: the database does not answer \(OperationalError\)/)).toBeInTheDocument();
+  });
+
   it("says which governed jobs are declared repeatable", () => {
     const job = (value: unknown) => ({ extra_attributes_base64: btoa(JSON.stringify(value)) });
     expect(repeatable(job({ artio_orchestra_governance: { repeatable: true } }))).toBe(true);

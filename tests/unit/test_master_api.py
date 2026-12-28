@@ -316,6 +316,8 @@ def test_child_heartbeat_api_reads_kafka_projection_by_project(postgres_dsn) -> 
         "executor": "KubernetesExecutor",
         "triggerer_enabled": True,
         "generic_dag_version": "1.0.0",
+        "paused_since": None,
+        "paused_reason": None,
     }]
     assert client.get(
         "/projects/other/child-airflows/heartbeats",
@@ -328,6 +330,7 @@ def test_child_airflow_health_summarizes_routed_children(monkeypatch, postgres_d
     store = PostgresHeartbeatStore(postgres_dsn)
     for child_ref, reported_at in (
         ("healthy-child", now - timedelta(seconds=30)),
+        ("paused-child", now - timedelta(seconds=30)),
         ("stale-child", now - timedelta(seconds=120)),
     ):
         store.record(ChildHeartbeat(
@@ -340,6 +343,8 @@ def test_child_airflow_health_summarizes_routed_children(monkeypatch, postgres_d
                 target="master.heartbeat-consumer",
                 project_id="finance",
                 tenant_id="xogta",
+                extra_attributes=b"" if child_ref == "healthy-child" else json.dumps({"artio_orchestra_paused": {
+                    "since": reported_at.isoformat(), "reason": "the database does not answer"}}).encode(),
             ),
             child_airflow_ref=child_ref,
             airflow_version="3.2.2",
@@ -355,7 +360,7 @@ def test_child_airflow_health_summarizes_routed_children(monkeypatch, postgres_d
                     child_airflow_ref=child_ref,
                     job=SimpleNamespace(project_id="finance"),
                 )
-                for child_ref in ("unreported-child", "stale-child", "healthy-child")
+                for child_ref in ("unreported-child", "stale-child", "paused-child", "healthy-child")
             ]
 
     monkeypatch.setenv("ARTIO_ORCHESTRA_HEARTBEAT_STALE_SECONDS", "90")
@@ -373,12 +378,13 @@ def test_child_airflow_health_summarizes_routed_children(monkeypatch, postgres_d
     assert response.status_code == 200
     body = response.json()
     assert body["stale_after_seconds"] == 90
-    assert (body["healthy"], body["stale"], body["unreported"]) == (1, 1, 1)
+    assert (body["healthy"], body["paused"], body["stale"], body["unreported"]) == (1, 1, 1, 1)
     assert [child["status"] for child in body["children"]] == [
-        "HEALTHY", "STALE", "UNREPORTED",
+        "HEALTHY", "PAUSED", "STALE", "UNREPORTED",
     ]
+    assert body["children"][1]["paused_reason"] == "the database does not answer"
     assert body["children"][0]["agent_id"] == "healthy-child-agent"
-    assert body["children"][2]["reported_at"] is None
+    assert body["children"][3]["reported_at"] is None
     assert client.get(
         "/projects/finance/child-airflows/health",
         headers=headers("other"),
