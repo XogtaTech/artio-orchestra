@@ -60,7 +60,7 @@ class LocalConditionEvaluator:
 
     def __init__(self) -> None:
         self._watches: Dict[str, _WatchState] = {}
-        # (project_id, job_id) -> the signature a run was last released on
+        # (project_id, job_id) -> the files still there that a run was released on
         self._baseline: Dict[Tuple[str, str], Tuple[Tuple[str, int, int], ...]] = {}
         # message_id -> the files that released it, as absolute paths
         self._released: Dict[str, Tuple[str, ...]] = {}
@@ -111,7 +111,7 @@ class LocalConditionEvaluator:
             new = tuple(entry for entry in signature if entry not in seen)
             if not new:
                 return False
-            released = new
+            released = _one_control_file(plan, new)
         else:
             released = signature
         self._release(plan, watch_path, signature, tuple(str(watch_path / name) for name, _, _ in released))
@@ -125,7 +125,8 @@ class LocalConditionEvaluator:
             # Another Agent process had it. The files here are the ones, unless
             # a run of this process has taken them since.
             seen = self._baseline.get((getattr(plan, "project_id", ""), getattr(plan, "job_id", "")), ())
-            released = tuple(str(watch_path / entry[0]) for entry in signature if entry not in seen)
+            new = tuple(entry for entry in signature if entry not in seen)
+            released = tuple(str(watch_path / entry[0]) for entry in _one_control_file(plan, new))
         if event != "delete" and (not released or not all(Path(path).is_file() for path in released)):
             raise ValueError("the file that released the failed attempt is no longer in {}".format(watch_path))
         self._release(plan, watch_path, signature, released)
@@ -145,7 +146,12 @@ class LocalConditionEvaluator:
                     "control file {} refused: {}".format(released_paths[0], error)
                 ) from None
             self._marker_parameters[plan.message_id] = parameters
-        self._baseline[(getattr(plan, "project_id", ""), getattr(plan, "job_id", ""))] = signature
+        # Only what this run has, and what others had: a file that has come
+        # since the failed attempt, or a second control file, is the next one's.
+        key = (getattr(plan, "project_id", ""), getattr(plan, "job_id", ""))
+        seen = self._baseline.get(key, ())
+        self._baseline[key] = tuple(
+            entry for entry in signature if entry in seen or str(watch_path / entry[0]) in released_paths)
         self._released[plan.message_id] = released_paths
 
     def released_files(self, plan: ExecutionPlan) -> Tuple[str, ...]:
@@ -270,6 +276,16 @@ class LocalResourceManager:
             if remaining < 0:
                 raise ValueError("local resource lease released more than acquired")
             self._in_use[lease.pool] = remaining
+
+
+def _one_control_file(plan: ExecutionPlan, files):
+    """A run has the parameters of one control file. Of several that are
+    there together it gets the oldest, and each of the others a run of its own."""
+    if len(files) < 2 or not _is_marker_watch(plan.trigger_context.details):
+        return files
+    LOGGER.warning("%d control files are there for job %s: this run takes the oldest, and each of the others waits "
+                   "for the next dispatch", len(files), getattr(plan, "job_id", ""))
+    return (min(files, key=lambda entry: (entry[2], entry[0])),)
 
 
 def _is_marker_watch(details) -> bool:
