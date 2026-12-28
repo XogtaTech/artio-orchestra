@@ -42,3 +42,25 @@ class ExecutionRecord:
     @property
     def may_have_started(self) -> bool:
         return self.local_job != HELD
+
+
+class JobJournal:
+    """What a driver tells the execution journal about the jobs it starts,
+    in the name of the Agent process it belongs to."""
+
+    def __init__(self, store, owner: str) -> None:
+        self._store = store
+        self._owner = owner
+
+    def job_starts(self, message_id: str) -> bool:
+        """Before a job is started: from here on it may have run. False when
+        the execution is not this process's any more: the job must not be
+        started. This is the last thing between two processes and one job."""
+        return self._store.set_local_job(message_id, self._owner, None)
+
+    def job_held(self, message_id: str) -> None:
+        """It was certainly not started after all."""
+        self._store.set_local_job(message_id, self._owner, HELD)
+
+    def job_started(self, message_id: str, process: str) -> None:
+        self._store.set_local_job(message_id, self._owner, process)

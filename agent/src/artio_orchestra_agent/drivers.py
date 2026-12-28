@@ -70,6 +70,15 @@ class JobNotStarted(ValueError):
     never one of these: another attempt, or another Agent, can run the job."""
 
 
+class TakenOver(RuntimeError):
+    """Another process of this Agent has the dispatch now: its job is not to be
+    started here."""
+
+
+#: How long what a job left behind may hold its output once its first process
+#: has ended. After that it is ended, and the job is over.
+LEFT_BEHIND_SECONDS = 60.0
+
 #: Why the operating system will not start a program, when the program named is
 #: the reason. Anything else (no memory, no processes, no files left) is the
 #: host's.
@@ -380,15 +389,21 @@ class _LocalProcess:
     captures: Optional[tuple] = None
     readers: Optional[list] = None
     log_file: Optional[Any] = None
+    ended_at: Optional[float] = None
 
     def running(self) -> bool:
         """Its first process, or whatever still holds its output: that one
         can have left others at work behind it."""
         if self.process.poll() is None:
             return True
+        if self.ended_at is None:
+            self.ended_at = monotonic()
         for reader in self.readers or []:
             reader.join(timeout=0.2)
-        return any(reader.is_alive() for reader in self.readers or [])
+        return any(reader.is_alive() for reader in self.readers or []) and not self.left_behind()
+
+    def left_behind(self) -> bool:
+        return self.ended_at is not None and monotonic() - self.ended_at >= LEFT_BEHIND_SECONDS
 
     def collect(self, timeout: Optional[float] = None) -> tuple:
         for reader in self.readers or []:
@@ -412,7 +427,7 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
         self._cancelled = set()
         self._held = set()
         self._launching = True
-        #: The execution journal (``PostgresExecutionStore``), told before a
+        #: The execution journal (``JobJournal``), told before a
         #: job is started and what process it is. A dispatch that is not in
         #: ``_processes`` and that the journal has as held was never started.
         self.journal: Optional[Any] = None
@@ -428,6 +443,11 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
     def running(self) -> List[str]:
         """The dispatches whose job was started here and is not reported yet."""
         return list(self._processes)
+
+    def ended(self, message_id: str) -> Optional[DriverResult]:
+        """How a job ended, if it has by itself."""
+        execution = self._processes.get(message_id)
+        return None if execution is None or execution.running() else self._finish(message_id, execution)
 
     def interrupt(self, reason: str) -> Dict[str, DriverResult]:
         """End every job, all at once, and say how each ended. One whose
@@ -511,9 +531,8 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
         command = self._isolation.wrap(self._command(prepared), self._visible_paths(prepared, environment))
         environment = self._job_environment(environment, prepared.extra_attributes)
         try:
-            if self.journal is not None:
-                # From here on the job may have run, whatever happens to this process.
-                self.journal.job_starts(plan.message_id)
+            if self.journal is not None and not self.journal.job_starts(plan.message_id):
+                raise TakenOver("another process of this Agent has dispatch {}".format(plan.message_id))
             try:
                 process = self._spawn(command, environment)
             except Exception:
@@ -580,7 +599,9 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
             execution.governance_handoff.cleanup()
 
     def _finish(self, message_id: str, execution: _LocalProcess) -> DriverResult:
-        stdout, stderr = execution.collect()
+        if execution.left_behind() and end_groups([execution.process]):
+            LOGGER.error("what the job of dispatch %s left behind cannot be ended", message_id)
+        stdout, stderr = execution.collect(timeout=5)
         self._processes.pop(message_id, None)
         return DriverResult(
             exit_code=execution.process.returncode,

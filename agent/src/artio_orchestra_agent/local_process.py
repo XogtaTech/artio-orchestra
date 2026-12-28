@@ -83,10 +83,12 @@ class JobProcess:
     host: str
     #: The boot and the process namespace the number belongs to.
     space: str
+    #: When it was started, by this host's clock.
+    at: float = 0.0
 
     @staticmethod
     def of(pid: int) -> "JobProcess":
-        return JobProcess(pid, _started(pid) or "", _host(), _space())
+        return JobProcess(pid, _started(pid) or "", _host(), _space(), time.time())
 
     def to_text(self) -> str:
         return json.dumps(asdict(self), sort_keys=True)

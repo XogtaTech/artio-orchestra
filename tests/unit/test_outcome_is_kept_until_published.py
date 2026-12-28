@@ -104,7 +104,7 @@ def test_the_next_process_publishes_it_with_its_evidence(tmp_path, postgres_dsn,
     with pytest.raises(ConnectionError):
         first.process_once()
     kept = store.get(request.envelope.message_id)
-    # An Agent before v1.6.8 acknowledges a COMPLETED dispatch without a word.
+    # An Agent before v1.7.0 acknowledges a COMPLETED dispatch without a word.
     assert kept.status == "ACTIVE"
     assert store.purge_completed(datetime(2100, 1, 1, tzinfo=timezone.utc)) == 0
 

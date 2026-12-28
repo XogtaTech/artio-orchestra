@@ -35,6 +35,14 @@ class ExecutionLease:
         #: renews within this once it can.
         self.patience_seconds = seconds / 2
         self.owner = "agent-{}".format(uuid4())
+        # A connection that has silently gone must fail in time for another to
+        # renew the lease before it runs out.
+        patience = max(1, int(self._renew_seconds))
+        self._network = {
+            "connect_timeout": max(2, patience), "keepalives": 1, "keepalives_idle": patience,
+            "keepalives_interval": max(1, patience // 3), "keepalives_count": 3,
+            "tcp_user_timeout": patience * 1000,
+        }
         self._over = threading.Event()
         self._thread = threading.Thread(target=self._keep, name="execution-lease", daemon=True)
 
@@ -47,7 +55,7 @@ class ExecutionLease:
         while not self._over.wait(self._renew_seconds):
             try:
                 if connection is None or connection.closed:
-                    connection = self._connect(self._dsn, autocommit=True)
+                    connection = self._connect(self._dsn, autocommit=True, **self._network)
                 connection.execute(
                     "UPDATE agent_executions SET lease_expires_at = now() + %s * interval '1 second' "
                     "WHERE owner = %s AND status = 'ACTIVE'", (self.seconds, self.owner))
@@ -67,7 +75,7 @@ class ExecutionLease:
         if self._thread.is_alive():
             self._thread.join(timeout=5)
         try:
-            with self._connect(self._dsn, autocommit=True) as connection:
+            with self._connect(self._dsn, autocommit=True, **self._network) as connection:
                 connection.execute(
                     "UPDATE agent_executions SET owner = '', lease_expires_at = NULL "
                     "WHERE owner = %s AND status = 'ACTIVE'", (self.owner,))

@@ -194,6 +194,12 @@ def test_an_agent_upgraded_before_the_master_keeps_outcomes_once_the_master_has_
             journal.start("m-1", "run-1", RuntimeType.PYTHON, NOW)
             assert journal.finish("m-1", b"outcome") == b"outcome"
             assert journal.get("m-1").final_outcome is None
+            journal.start("m-2", "run-2", RuntimeType.PYTHON, NOW, held=True)
+            assert journal.get("m-2").may_have_started  # it cannot be told that it was not
+            assert journal.request_cancellation("m-2", b"command") is False
+            assert journal.complete("m-2", NOW).status == "COMPLETED"
+            assert journal.ended_elsewhere(["m-1", "m-2"], "") == [("m-2", False, None)]
+            assert journal.set_local_job("m-1", "", None) and not journal.set_local_job("m-1", "another", None)
             PostgresBus(bus_database["owner"], idle_pause_seconds=0.0, agent_journal=True).close()
             journal.finish("m-1", b"outcome")
             assert journal.get("m-1").final_outcome == b"outcome"

@@ -6,7 +6,7 @@ from typing import Dict, Mapping, Optional, Protocol
 
 from artio_orchestra_core import ExecutionMode, RuntimeType
 
-from artio_orchestra_agent.drivers import DriverResult, JobNotStarted
+from artio_orchestra_agent.drivers import DriverResult, JobNotStarted, TakenOver
 from artio_orchestra_agent.generic_dag import ExecutionPlan
 from artio_orchestra_agent.governance import GovernanceHandoffManager
 from artio_orchestra_agent.provider_retry import is_definite
@@ -101,7 +101,7 @@ class ManagedServiceDriver:
         self._unanswered_seconds = unanswered_seconds
         self._unanswered: Dict[str, _Unanswered] = {}
         #: The execution journal: a dispatch it has as held was never submitted.
-        self.journal = execution_store
+        self.journal = None
 
     @property
     def runtime_types(self):
@@ -109,7 +109,7 @@ class ManagedServiceDriver:
 
     @property
     def journals_launches(self) -> bool:
-        return getattr(self.journal, "job_starts", None) is not None
+        return self.journal is not None
 
     def advance(self, plan: ExecutionPlan):
         if plan.execution_mode is not ExecutionMode.REMOTE:
@@ -135,8 +135,8 @@ class ManagedServiceDriver:
                 )
                 self._executions[plan.message_id] = execution
         if execution is None:
-            if self.journals_launches:
-                self.journal.job_starts(plan.message_id)
+            if self.journal is not None and not self.journal.job_starts(plan.message_id):
+                raise TakenOver("another process of this Agent has dispatch {}".format(plan.message_id))
             try:
                 handle = client.submit(
                     plan.target_ref,

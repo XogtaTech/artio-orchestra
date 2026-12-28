@@ -87,7 +87,7 @@ def governed(spot: bool = False, code: str = "pass", repeatable: bool = False, *
     )
 
 
-def agent(bus, driver, store=None) -> WorkConsumer:
+def agent(bus, driver, store=None, lease=None, identities=None) -> WorkConsumer:
     codec = ContractCodec(ROOT)
     registry = DriverRegistry()
     registry.register(getattr(driver, "runtime_types", driver.SUPPORTED_RUNTIMES), driver)
@@ -95,7 +95,7 @@ def agent(bus, driver, store=None) -> WorkConsumer:
         "finance-agent-a", "xogta", "finance", bus, codec, LocalCommandDriver(),
         OutcomeReporter(
             "finance-agent-a", bus, codec, governance=GovernanceEvidenceCollector(signer=SIGNER), tenant_id="xogta"),
-        driver_registry=registry, execution_store=store,
+        driver_registry=registry, execution_store=store, lease=lease, credential_sessions=identities,
         local_resources=LocalResourceManager({"spot": 1, "on-demand": 1}),
     )
 
