@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## v1.8.0
+
+**A file releases one run, and an Agent waits for its database.** What an operator does:
+
+1. Empty the watched directories of what has been loaded.
+2. Upgrade the Master. It adds two columns to `child_heartbeats` and three tables to the
+   Agents' journal; Master processes of an earlier version then refuse to start.
+3. If the Agents have database roles of their own, run
+   `deploy/postgres/bus-agent-grants.sql` again.
+4. Replace all replicas of each Agent together.
 
 ### Fixed: a file that stays in its directory was loaded again after a restart
 
