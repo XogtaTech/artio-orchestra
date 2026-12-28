@@ -38,11 +38,14 @@ curl -X PUT 'http://localhost:8000/projects/finance/jobs/daily-ledger?expected_v
 
 **Set `restart` or `RERUN` only for a job that can be repeated.** Orchestra knows
 that a run may have committed rows from two kinds of job only: a governed one
-(docs/governance-handoff.md), and one that runs `artio-run` and passes its output
+([governance handoff](governance-handoff.md)), and one that runs `artio-run` and passes its output
 on. Of any other job it knows the exit code. When such a job fails, is killed, or
 is stopped by its timeout, it is retried as configured, whatever it had done by
-then. A job that appends rows and is neither of the two has to be safe to run
-twice, or must have no retry.
+then, and it is run again when its Agent ended under it. A job that appends rows and
+is neither of the two has to be safe to run twice, or must have no retry.
+
+A governed job is retried only with proof that nothing was committed. One that can be
+repeated declares it with `repeatable`, and is then retried as configured.
 
 A `RERUN` action on the schedule follows the same limit, and a job with both a
 `RERUN` action and `restart` is still retried once. Other actions on the

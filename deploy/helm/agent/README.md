@@ -77,6 +77,12 @@ where output reaches disk while the job is still running and memory capture
 stays bounded at 1 MiB per stream. Log files follow the state-claim lifecycle;
 size the claim for expected log retention.
 
+`agent.stopLimitSeconds` (600) is how long an Agent that is told to stop lets its
+local jobs run on; it takes no new work meanwhile. The pod's
+`terminationGracePeriodSeconds` is that and 60 seconds, so an upgrade can take as
+long. Set it to what your longest local job needs. See "When an Agent ends under a
+local job" in [docs/governance-handoff.md](../../../docs/governance-handoff.md).
+
 The Agent writes an atomic local readiness heartbeat after a successful consume
 cycle. Its readiness and liveness probes reject stale progress after
 `agent.health.workerMaxAgeSeconds`, so a blocked Kafka or execution loop is not
