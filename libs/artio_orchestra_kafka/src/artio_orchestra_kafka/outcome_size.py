@@ -2,15 +2,19 @@
 
 How a run ended must arrive: an outcome that no attempt can send leaves its
 run open for ever, and with it the job. So it goes out shorter, step by step:
-first what is there for reading only, at last everything but how it ended.
+first what is there for reading only, at last everything but how it ended and
+what other jobs start with. A run whose parameters or signals cannot be sent
+does not stay a success: whatever depends on it would run without them.
 """
 
 import json
 import logging
 from dataclasses import replace
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterable, Iterator, Optional
 
 from artio_orchestra_core import Outcome, OutcomeStatus
+from artio_orchestra_core.outcome_attributes import EVIDENCE_KEY, RUN_STATE_KEY
+from artio_orchestra_identity.own_link import EGRESS_PROXY_ATTRIBUTE
 
 from artio_orchestra_kafka.kafka_bus import MessageTooLarge
 
@@ -18,13 +22,14 @@ LOGGER = logging.getLogger(__name__)
 
 #: What is kept of the end of a job's error, of all its outputs together, and
 #: of its lists of artifacts and datasets together. It says last how it ended.
+#: And how large the signals may be in the last form.
 SHORTENED_BYTES = 32_768
 #: What is kept of each text in the last form.
 _LAST_TEXT = 1024
 
-_EVIDENCE = "artio_orchestra_evidence"
-_RUN_STATE = "artio_orchestra_run_state"
-_EGRESS_PROXY = "artio_orchestra_egress_proxy"
+#: A job that depends on this one runs with these outputs as its parameters:
+#: they go whole or not at all.
+_PARAMETER = "param."
 
 
 def publish_outcome(bus, codec, topic: str, key: str, outcome: Outcome, value: Optional[bytes] = None) -> Outcome:
@@ -48,14 +53,24 @@ def publish_outcome(bus, codec, topic: str, key: str, outcome: Outcome, value: O
 
 
 def shorter(outcome: Outcome) -> Iterator[Outcome]:
-    """The outcome in fewer and fewer bytes. The last has a few KiB, whatever
-    was in it."""
+    """The outcome in fewer and fewer bytes. The last has at most some tens of
+    KiB, whatever was in it."""
     texts = replace(
         outcome, error=_end(outcome.error, SHORTENED_BYTES) if outcome.error else outcome.error,
         outputs=_outputs(outcome.outputs))
     yield texts
     yield _without_long_lists(texts)
     yield _how_it_ended(outcome)
+    if _parameters(outcome):
+        yield _how_it_ended(outcome, parameters=False)
+
+
+def _size(texts: Iterable[str]) -> int:
+    return sum(len(text.encode("utf-8", "replace")) for text in texts)
+
+
+def _parameters(outcome: Outcome) -> Dict[str, str]:
+    return {name: value for name, value in outcome.outputs.items() if name.startswith(_PARAMETER)}
 
 
 def _end(text: str, limit: int) -> str:
@@ -68,14 +83,14 @@ def _end(text: str, limit: int) -> str:
 
 
 def _outputs(outputs: Dict[str, str]) -> Dict[str, str]:
-    """All of them within one limit, the shortest first: what a short one
-    leaves goes to the long ones."""
-    left, kept = SHORTENED_BYTES, {}
-    in_order = sorted(outputs, key=lambda name: len(outputs[name]))
+    """The parameters whole, and all others within one limit, the shortest
+    first: what a short one leaves goes to the long ones."""
+    left, kept = SHORTENED_BYTES, {name: value for name, value in outputs.items() if name.startswith(_PARAMETER)}
+    in_order = sorted((name for name in outputs if name not in kept), key=lambda name: len(outputs[name]))
     for number, name in enumerate(in_order):
         left -= len(name.encode("utf-8", "replace"))
         if left <= 0:
-            kept["artio_orchestra_outputs_left_out"] = "{} of {}".format(len(outputs) - number, len(outputs))
+            kept["artio_orchestra_outputs_left_out"] = "{} of {}".format(len(in_order) - number, len(in_order))
             break
         share = left // (len(in_order) - number)
         kept[name] = _end(outputs[name], share)
@@ -101,29 +116,44 @@ def _without_long_lists(outcome: Outcome) -> Outcome:
     return replace(outcome, **kept, metrics={}, outputs={**outcome.outputs, "artio_orchestra_shortened": dropped})
 
 
-def _how_it_ended(outcome: Outcome) -> Outcome:
-    """The status, and what is acted on: whether the rows may be sent again. A
-    run whose evidence cannot be sent has not succeeded without it: it is
-    committed, and its evidence is pending."""
+def _how_it_ended(outcome: Outcome, parameters: bool = True) -> Outcome:
+    """The status, and what is acted on: whether the rows may be sent again,
+    the parameters and the signals. A run that succeeded, and whose evidence,
+    parameters or signals cannot be sent, is committed-pending: it is not run
+    again, whatever depends on it does not start, and its alerts say so."""
     said = _object(outcome.envelope.extra_attributes)
-    evidence, state = said.get(_EVIDENCE), said.get(_RUN_STATE)
+    evidence, state = said.get(EVIDENCE_KEY), said.get(RUN_STATE_KEY)
+    inline = isinstance(evidence, dict) and "bundle" in evidence
+    signals = outcome.downstream_signals if _size(outcome.downstream_signals) <= SHORTENED_BYTES else []
+    missing = []
+    if outcome.downstream_signals and not signals:
+        missing.append("{} signals ({}, ...)".format(
+            len(outcome.downstream_signals), ", ".join(_start(each) for each in outcome.downstream_signals[:3])))
+    if not parameters:
+        names = sorted(_parameters(outcome))
+        missing.append("{} parameters ({}{})".format(
+            len(names), ", ".join(_start(each) for each in names[:3]), ", ..." if len(names) > 3 else ""))
+    error = _end(outcome.error, 4 * _LAST_TEXT) if outcome.error else outcome.error
+    if missing:
+        error = "[artio-orchestra: too large for one message of Kafka, and not sent: {}. What depends on them does not run]{}".format(
+            " and ".join(missing), "\n" + error if error else "")
     status = outcome.status
-    left_out = "too large for one message of Kafka, and left out: {} outputs, {} artifacts, {} datasets, {} signals".format(
-        len(outcome.outputs), len(outcome.artifact_refs), len(outcome.produced_datasets), len(outcome.downstream_signals))
+    if status is OutcomeStatus.SUCCESS and (inline or missing):
+        status = OutcomeStatus.COMMITTED_PENDING
     kept: Dict[str, Any] = {}
-    if isinstance(evidence, dict) and "bundle" not in evidence:
-        kept[_EVIDENCE] = evidence  # it says where the bundle is, and is small
-    if isinstance(evidence, dict) or isinstance(state, dict):
-        outstanding = [
-            item for item in ("checkpoint", "evidence", "archive")
-            if isinstance(state, dict) and isinstance(state.get("pending"), list) and item in state["pending"]]
+    if isinstance(evidence, dict) and not inline:
+        kept[EVIDENCE_KEY] = evidence  # it says where the bundle is, and is small
+    if isinstance(evidence, dict) or isinstance(state, dict) or status is not outcome.status:
+        state = state if isinstance(state, dict) else {}
+        pending = state.get("pending") if isinstance(state.get("pending"), list) else []
+        outstanding = [item for item in ("checkpoint", "evidence", "archive") if item in pending]
         state = {
             name: value if isinstance(value, bool) else _end(value, _LAST_TEXT)
-            for name, value in (state if isinstance(state, dict) else {}).items() if isinstance(value, (bool, str))
+            for name, value in state.items() if isinstance(value, (bool, str))
         }
-        if isinstance(evidence, dict) and "bundle" in evidence:
-            if status is OutcomeStatus.SUCCESS:
-                status = OutcomeStatus.COMMITTED_PENDING
+        if status is not outcome.status:
+            state["rows_must_not_be_resent"] = True
+        if inline:
             state.setdefault("rows_must_not_be_resent", True)
             state.update({
                 "bundle_received": False, "evidence": "failed",
@@ -132,17 +162,23 @@ def _how_it_ended(outcome: Outcome) -> Outcome:
             })
             outstanding = [*outstanding, *(["evidence"] if "evidence" not in outstanding else [])]
         state["pending"] = outstanding if status is OutcomeStatus.COMMITTED_PENDING else []
-        kept[_RUN_STATE] = state
-    if isinstance(said.get(_EGRESS_PROXY), str):
-        kept[_EGRESS_PROXY] = _end(said[_EGRESS_PROXY], _LAST_TEXT)
+        kept[RUN_STATE_KEY] = state
+    if isinstance(said.get(EGRESS_PROXY_ATTRIBUTE), str):
+        kept[EGRESS_PROXY_ATTRIBUTE] = _end(said[EGRESS_PROXY_ATTRIBUTE], _LAST_TEXT)
+    sent = _parameters(outcome) if parameters else {}
     return replace(
         outcome,
         envelope=replace(
             outcome.envelope, extra_attributes=json.dumps(kept, sort_keys=True).encode("utf-8") if kept else b""),
-        status=status, error=_end(outcome.error, 4 * _LAST_TEXT) if outcome.error else outcome.error,
-        metrics={}, outputs={"artio_orchestra_shortened": left_out},
-        artifact_refs=[], produced_datasets=[], downstream_signals=[],
+        status=status, error=error, metrics={}, artifact_refs=[], produced_datasets=[], downstream_signals=signals,
+        outputs={**sent, "artio_orchestra_shortened": (
+            "too large to report in full: {} outputs, {} artifacts and {} datasets are left out".format(
+                len(outcome.outputs) - len(sent), len(outcome.artifact_refs), len(outcome.produced_datasets)))},
     )
+
+
+def _start(text: str) -> str:
+    return text if len(text) <= 60 else text[:60] + "..."
 
 
 def _object(payload: bytes) -> Dict[str, Any]:

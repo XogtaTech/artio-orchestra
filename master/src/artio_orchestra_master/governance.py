@@ -14,9 +14,9 @@ from artio_orchestra_core import (
     Outcome,
     SignedBundle,
 )
+from artio_orchestra_core.outcome_attributes import EVIDENCE_KEY as EVIDENCE_KEY
 
 
-EVIDENCE_KEY = "artio_orchestra_governance_evidence"
 HANDOFF_SCHEMA_VERSION = "1.0.0"
 
 

@@ -173,6 +173,7 @@ sign with). Nothing is signed. The run ends by what the Agent can tell:
 | The job | The run | Retried |
 |---|---|---|
 | exited 0, or its `run-state.json` says the data committed | `COMMITTED_PENDING` | Never |
+| succeeded, and its bundle, parameters or signals are too large for one message of Kafka | `COMMITTED_PENDING` | Never |
 | failed, and the `run-state.json` of every artio-run run it started says that nothing committed; or it could not be started at all | `FAILED` | As the job configures |
 | failed in any other way | `FAILED`, `rows_must_not_be_resent` | Never: it may have committed. As for `COMMITTED_PENDING`, only `NOTIFY` actions and escalation channels fire. See "A run that waits for a person". |
 

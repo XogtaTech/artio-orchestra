@@ -7,16 +7,20 @@ from datetime import datetime, timezone
 import pytest
 
 from artio_orchestra_agent.governance import GovernanceEvidenceCollector
+from artio_orchestra_agent.governance import GovernanceHandoffManager
+from artio_orchestra_agent.drivers import InterruptibleLocalCommandDriver
 from artio_orchestra_core import OutcomeStatus
+from artio_orchestra_core.outcome_attributes import EVIDENCE_KEY, RUN_STATE_KEY
 from artio_orchestra_identity.own_link import attributes_json
-from artio_orchestra_kafka import TopicNames
+from artio_orchestra_kafka import InMemoryBus, TopicNames
 from artio_orchestra_kafka.kafka_bus import MessageTooLarge
 from artio_orchestra_kafka.outcome_size import publish_outcome, shorter
 from artio_orchestra_agent import evidence as evidence_cli
 from artio_orchestra_master.dispatch_outbox import DispatchPublisher, DispatchPublisherRun
-from tests.unit.test_committed_pending import CODEC, SIGNER, Master, committed_pending_run, signed_bundle
+from tests.unit.test_committed_pending import CODEC, SIGNER, Master, committed_pending_run, signed_bundle, spool
 from tests.unit.test_master_api import headers
 from tests.unit.test_retention_safety import OLD, outcome
+from tests.unit.test_rows_that_may_have_committed import LEAVES_A_LARGE_BUNDLE, agent, governed, publish, to_its_end
 
 LIMIT = 1_000_000
 
@@ -24,11 +28,11 @@ LIMIT = 1_000_000
 class Limited:
     """A bus that takes a message of up to a million bytes, as Kafka does."""
 
-    def __init__(self, bus=None) -> None:
-        self.bus, self.sent = bus, []
+    def __init__(self, bus=None, limit=LIMIT) -> None:
+        self.bus, self.sent, self.limit = bus, [], limit
 
     def publish(self, topic, key, value):
-        if len(value) > LIMIT:
+        if len(value) > self.limit:
             raise MessageTooLarge("Message size too large")
         self.sent.append(value)
         if self.bus is not None:
@@ -38,9 +42,9 @@ class Limited:
 def ended(status, bundle=None, state=None, **kept):
     attributes = {}
     if bundle is not None:
-        attributes["artio_orchestra_evidence"] = {"schema_version": "1.0.0", "attestation": {}, "bundle": bundle}
+        attributes[EVIDENCE_KEY] = {"schema_version": "1.0.0", "attestation": {}, "bundle": bundle}
     if state is not None:
-        attributes["artio_orchestra_run_state"] = state
+        attributes[RUN_STATE_KEY] = state
     run = outcome(status, OLD)
     return replace(run, envelope=replace(run.envelope, extra_attributes=attributes_json(attributes)), **kept)
 
@@ -63,7 +67,7 @@ def test_all_the_outputs_together_have_one_limit(letter, bundle) -> None:
 
     assert arrived.error.endswith("why") and arrived.outputs["short"] == "all of it"
     assert arrived.outputs["stdout"].endswith(letter)
-    assert ("bundle" in attributes.get("artio_orchestra_evidence", {})) is (bundle is not None)
+    assert ("bundle" in attributes.get(EVIDENCE_KEY, {})) is (bundle is not None)
 
 
 def test_a_great_many_outputs(tmp_path) -> None:
@@ -86,12 +90,63 @@ def test_a_bundle_that_never_fits_leaves_how_the_run_ended(status, ends) -> None
     arrived, attributes = sent(run)
 
     assert arrived.status is ends
-    said = attributes["artio_orchestra_run_state"]
+    said = attributes[RUN_STATE_KEY]
     assert said["rows_must_not_be_resent"] is (status is not OutcomeStatus.FAILED)
     assert said["repeatable"] is True and said["native_run_id"] == "r-1" and said["bundle_received"] is False
     assert "bundle has 1200" in said["evidence_error"] and "too large" in said["evidence_error"]
     assert said["pending"] == ([] if ends is OutcomeStatus.FAILED else ["evidence"])
-    assert "artio_orchestra_evidence" not in attributes
+    assert EVIDENCE_KEY not in attributes
+    assert arrived.downstream_signals == ["ledger.ready"]
+
+
+@pytest.mark.parametrize(("exit_code", "ends"), ((0, OutcomeStatus.COMMITTED_PENDING), (1, OutcomeStatus.FAILED)))
+def test_the_evidence_that_the_agent_collects_is_the_evidence_that_is_left_out(tmp_path, monkeypatch, exit_code, ends) -> None:
+    """From the job to the message: the keys are the Agent's own."""
+    bundle = signed_bundle("c-1", delivery={"data": "not_committed", "rows_must_not_be_resent": False})
+    bus = InMemoryBus()
+    publish(bus, governed(code=LEAVES_A_LARGE_BUNDLE.format(
+        bundle=json.dumps(bundle), letter="a", size=510_000).replace("sys.exit(1)", "sys.exit({})".format(exit_code))))
+    limited = Limited(limit=400_000)
+    publish_to = bus.publish
+    monkeypatch.setattr(bus, "publish", lambda topic, key, value: (limited.publish(topic, key, value), publish_to(topic, key, value)))
+
+    to_its_end(agent(bus, InterruptibleLocalCommandDriver(governance=GovernanceHandoffManager(spool(tmp_path)))))
+
+    arrived = CODEC.decode_outcome(limited.sent[-1])
+    said = json.loads(arrived.envelope.extra_attributes)
+    assert arrived.status is ends and EVIDENCE_KEY not in said
+    assert said[RUN_STATE_KEY]["bundle_received"] is False and "too large" in said[RUN_STATE_KEY]["evidence_error"]
+
+
+def test_where_the_evidence_of_a_managed_job_lies_is_kept() -> None:
+    pointer = {"schema_version": "1.0.0", "attestation": {"signature": "s"}, "transport": "URI", "evidence_uri": "s3://g/1.json"}
+    run = ended(OutcomeStatus.SUCCESS, metrics={"m{}".format(n): 1.0 for n in range(100_000)}, outputs={"param.many": "x" * 700_000},
+                produced_datasets=["d"])
+    run = replace(run, envelope=replace(run.envelope, extra_attributes=attributes_json({EVIDENCE_KEY: pointer})))
+
+    for form in shorter(run):
+        assert json.loads(form.envelope.extra_attributes)[EVIDENCE_KEY] == pointer
+
+
+def test_a_parameter_is_sent_whole_or_the_run_is_no_success() -> None:
+    """A job that depends on this one runs with it."""
+    day = {"param.business_date": "2026-12-27", "param.account_ids": ",".join(str(100_000 + n) for n in range(10_000))}
+    signals = ["s" * 90] * 15_000
+
+    arrived, _ = sent(ended(OutcomeStatus.SUCCESS, outputs={"stdout": "x" * 900_000, "stderr": "y" * 900_000, **day}))
+    assert arrived.status is OutcomeStatus.SUCCESS and day.items() <= arrived.outputs.items()
+
+    arrived, _ = sent(ended(OutcomeStatus.FAILED, {"text": "x" * 1_200_000}, {}, outputs=day))
+    assert day.items() <= arrived.outputs.items()
+
+    arrived, attributes = sent(ended(OutcomeStatus.SUCCESS, outputs={**day, "param.huge": "x" * 1_100_000}))
+    assert arrived.status is OutcomeStatus.COMMITTED_PENDING and attributes[RUN_STATE_KEY]["rows_must_not_be_resent"] is True
+    assert not [name for name in arrived.outputs if name.startswith("param.")]
+    assert "3 parameters (param.account_ids, param.business_date, param.huge)" in arrived.error
+
+    arrived, _ = sent(ended(OutcomeStatus.SUCCESS, outputs=day, downstream_signals=signals))
+    assert arrived.status is OutcomeStatus.COMMITTED_PENDING and arrived.downstream_signals == []
+    assert "15000 signals (sss" in arrived.error and day.items() <= arrived.outputs.items()
 
 
 def test_the_last_form_is_small_whatever_was_in_it() -> None:
@@ -103,7 +158,7 @@ def test_the_last_form_is_small_whatever_was_in_it() -> None:
 
     *_, last = shorter(run)
 
-    assert len(CODEC.encode(last)) < 32_768
+    assert len(CODEC.encode(last)) < 65_536
 
 
 def test_half_a_character_is_the_only_thing_that_is_escaped() -> None:

@@ -87,9 +87,16 @@ releases one run and its retry.
   - All outputs of a job together are cut to 32 KiB, and its error to as much, when the message is
     too large with them. It was 32,768 letters for each.
   - What is too large even so goes out as a last, short form: the status, whether the rows may be
-    sent again, `repeatable`, and in `evidence_error` that the bundle was too large, and its size. It
-    has no bundle, outputs, lists or signals. A run that succeeded is `COMMITTED_PENDING` then,
-    as its evidence is missing.
+    sent again, `repeatable`, the parameters and up to 32 KiB of signals, and in `evidence_error`
+    that the bundle was too large, and its size. The pointer to a managed job's evidence stays.
+  - A parameter (`param.<name>`) is never cut, as a job that depends on the run takes it. Where the
+    parameters do not fit even alone, or the signals have more than 32 KiB, they are left out
+    and `error` names the first of them.
+  - A run that succeeded, and whose bundle, parameters or signals were left out, is
+    `COMMITTED_PENDING`: its alerts are sent, it is not run again, and what depends on it does not start.
+- **A control file with half a character in it, such as `"caf\ud83d"`, held its run up for ever.** Neither
+  the Agent's journal nor a message takes such a text, and every attempt to report the run failed. It is
+  written out as `\ud83d` in the outcome now.
 - The limit of 512 KiB for a bundle counts its size as it is sent, in the Agent and in
   `POST .../runs/{run_id}/evidence`. The API counted escapes, and refused bundles that the Agent takes;
   the Agent counted the file, and white space in it.

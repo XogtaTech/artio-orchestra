@@ -11,6 +11,7 @@ from typing import Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
 from artio_orchestra_core import ExecutionMode
+from artio_orchestra_core.outcome_attributes import EVIDENCE_KEY
 from artio_orchestra_identity.own_link import attributes_json
 
 from artio_orchestra_agent.generic_dag import ExecutionPlan
@@ -18,7 +19,6 @@ from artio_orchestra_agent.run_state import RUN_STATE_KEY
 
 
 GOVERNANCE_KEY = "artio_orchestra_governance"
-EVIDENCE_KEY = "artio_orchestra_governance_evidence"
 HANDOFF_SCHEMA_VERSION = "1.0.0"
 BUNDLE_SCHEMA_VERSION = "1.1.0"
 

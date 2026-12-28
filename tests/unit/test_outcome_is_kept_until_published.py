@@ -226,7 +226,7 @@ def test_an_outcome_too_large_for_kafka_goes_out_with_the_end_of_the_output(post
     assert outcome.status is OutcomeStatus.FAILED
     assert outcome.error.endswith("why") and "too large to report" in outcome.error
     if "downstream_signals" in much:  # nothing shorter than how it ended has room
-        assert "15000 signals" in outcome.outputs["artio_orchestra_shortened"]
+        assert "15000 signals" in outcome.error
         return
     assert len(outcome.outputs["stdout"]) < 40_000
     assert outcome.downstream_signals == ["ledger.ready"]
