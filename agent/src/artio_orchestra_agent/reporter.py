@@ -244,7 +244,11 @@ class OutcomeReporter:
                 error=_shortened(outcome.error) if outcome.error else outcome.error,
                 outputs={name: _shortened(value) for name, value in outcome.outputs.items()},
             )
-            self._bus.publish(topic, project_id, self._codec.encode(outcome))
+            try:
+                self._bus.publish(topic, project_id, self._codec.encode(outcome))
+            except MessageTooLarge:
+                outcome = _without_long_lists(outcome)
+                self._bus.publish(topic, project_id, self._codec.encode(outcome))
         return outcome
 
     def _publish(self, *arguments) -> Outcome:
@@ -301,6 +305,24 @@ def _shortened(text: str) -> str:
         return text
     return "...[artio-orchestra: too large to report in full; the last {} characters follow]\n{}".format(
         SHORTENED_CHARACTERS, text[-SHORTENED_CHARACTERS:])
+
+
+def _without_long_lists(outcome: Outcome) -> Outcome:
+    """What of an outcome is for reading only, cut to what fits: the lists of
+    artifacts and datasets, and the metrics. Its status, evidence and signals,
+    which others act on, stay whole."""
+    left, kept = SHORTENED_CHARACTERS, {}
+    for name in ("artifact_refs", "produced_datasets"):
+        kept[name] = []
+        for item in getattr(outcome, name):
+            left -= len(item)
+            if left < 0:
+                break
+            kept[name].append(item)
+    dropped = "too large to report in full: {} artifacts, {} datasets and {} metrics are left out".format(
+        len(outcome.artifact_refs) - len(kept["artifact_refs"]),
+        len(outcome.produced_datasets) - len(kept["produced_datasets"]), len(outcome.metrics))
+    return replace(outcome, **kept, metrics={}, outputs={**outcome.outputs, "artio_orchestra_shortened": dropped})
 
 
 def _with_declaration(work: WorkDispatch, state: Optional[dict]) -> Optional[dict]:
