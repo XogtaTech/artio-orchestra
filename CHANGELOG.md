@@ -79,6 +79,10 @@ releases one run and its retry.
   was there. The file is looked at first.
 - The handle of a managed job that could not be stored right after the job was submitted
   was lost, and the job could be submitted again.
+- **On Kafka, a governed run whose evidence bundle had much text outside ASCII never ended.** Each such
+  letter was sent as an escape of six bytes, so a bundle within its limit of 512 KiB could become
+  larger than what Kafka takes in one message, and shortening the job's output did not help. Text goes
+  out as it is now, and the output is shortened by its bytes.
 
 ## v1.7.1
 

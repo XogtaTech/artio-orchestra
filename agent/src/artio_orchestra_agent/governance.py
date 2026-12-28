@@ -11,6 +11,7 @@ from typing import Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
 from artio_orchestra_core import ExecutionMode
+from artio_orchestra_identity.own_link import attributes_json
 
 from artio_orchestra_agent.generic_dag import ExecutionPlan
 from artio_orchestra_agent.run_state import RUN_STATE_KEY
@@ -237,7 +238,7 @@ def _with_run_state(run_state: Mapping[str, object], attributes: bytes) -> bytes
 def _payload(document: dict, producer_attributes: bytes) -> bytes:
     if producer_attributes:
         document["producer_extra_attributes_base64"] = b64encode(producer_attributes).decode("ascii")
-    return json.dumps(document, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return attributes_json(document)
 
 
 def validate_bundle(bundle: object) -> None:

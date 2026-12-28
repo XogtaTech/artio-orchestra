@@ -34,7 +34,7 @@ LOGGER = logging.getLogger(__name__)
 
 #: What is kept of the end of a job's output, and of anything else it said, in
 #: an outcome that Kafka refuses as too large. It says last how it ended.
-SHORTENED_CHARACTERS = 32_768
+SHORTENED_BYTES = 32_768
 
 
 def _not_before(started_at: datetime, ended_at: datetime) -> datetime:
@@ -301,21 +301,23 @@ class OutcomeReporter:
 
 
 def _shortened(text: str) -> str:
-    if len(text) <= SHORTENED_CHARACTERS:
+    # In bytes, as Kafka counts: a character can take four.
+    encoded = text.encode("utf-8", "replace")
+    if len(encoded) <= SHORTENED_BYTES:
         return text
-    return "...[artio-orchestra: too large to report in full; the last {} characters follow]\n{}".format(
-        SHORTENED_CHARACTERS, text[-SHORTENED_CHARACTERS:])
+    return "...[artio-orchestra: too large to report in full; the last {} bytes follow]\n{}".format(
+        SHORTENED_BYTES, encoded[-SHORTENED_BYTES:].decode("utf-8", "ignore"))
 
 
 def _without_long_lists(outcome: Outcome) -> Outcome:
     """What of an outcome is for reading only, cut to what fits: the lists of
     artifacts and datasets, and the metrics. Its status, evidence and signals,
     which others act on, stay whole."""
-    left, kept = SHORTENED_CHARACTERS, {}
+    left, kept = SHORTENED_BYTES, {}
     for name in ("artifact_refs", "produced_datasets"):
         kept[name] = []
         for item in getattr(outcome, name):
-            left -= len(item)
+            left -= len(item.encode("utf-8", "replace"))
             if left < 0:
                 break
             kept[name].append(item)
