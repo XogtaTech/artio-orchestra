@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import psycopg
 import pytest
 
-from artio_orchestra_agent import PostgresExecutionStore
+from artio_orchestra_agent import ManagedServiceDriver, PostgresExecutionStore
 from artio_orchestra_agent.app import AgentApplication, AgentSettings
 from artio_orchestra_agent.drivers import InterruptibleLocalCommandDriver, JobNotStarted
 from artio_orchestra_agent.execution_lease import ExecutionLease
@@ -25,7 +25,15 @@ from tests.unit.test_agent_app import environment
 from tests.unit.test_committed_pending import spool
 from tests.unit.test_outcome_is_kept_until_published import finals
 from tests.unit.test_resumable_delivery import SingleDeliveryBus
-from tests.unit.test_rows_that_may_have_committed import FailsByItself, agent, governed, publish, state_of, to_its_end
+from tests.unit.test_rows_that_may_have_committed import (
+    REMOTE,
+    FailsByItself,
+    agent,
+    governed,
+    publish,
+    state_of,
+    to_its_end,
+)
 
 NOW = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
 
@@ -267,6 +275,29 @@ def test_a_run_that_was_cancelled_does_not_end_again(tmp_path, postgres_dsn) -> 
 
     assert finals(bus) == []
     assert consumer._active_executions == {}
+
+
+def test_a_persons_cancellation_ends_a_remote_run_whatever_its_service_answers(postgres_dsn) -> None:
+    class Gone:
+        def submit(self, *arguments, **keywords):
+            return "h-1"
+
+        def poll_status(self, handle):
+            raise LookupError("404: no such run")
+
+        cancel = poll_status
+
+    bus, request, store = InMemoryBus(), governed(**REMOTE), PostgresExecutionStore(postgres_dsn)
+    publish(bus, request)
+    consumer = agent(bus, ManagedServiceDriver({RuntimeType.DATABRICKS: Gone()}, execution_store=store), store)
+    assert consumer.process_once() is None
+
+    outcome = consumer.cancel_execution(cancellation(request))
+
+    assert outcome.status is OutcomeStatus.CANCELLED
+    assert outcome.error == "wrong day; the service did not cancel it (LookupError): it may still be running there"
+    assert finals(bus) == [outcome]
+    assert store.get(request.envelope.message_id).status == "COMPLETED"
 
 
 def test_a_cancellation_left_for_a_process_that_then_died_is_carried_out(postgres_dsn) -> None:
