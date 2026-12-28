@@ -223,6 +223,25 @@ def test_a_retry_runs_on_its_files_in_any_process_and_on_no_others(feed) -> None
     assert feed.releases(feed.process(), feed.dispatch()) == []
 
 
+def test_a_retry_has_the_parameters_of_its_own_control_file(feed) -> None:
+    """A later one can be the older by its time: copies keep that."""
+    feed.file("day1.csv", json.dumps({"day": 1}), age=60)
+    failed = feed.dispatch(marker="json")
+    assert feed.releases(feed.process(), failed) == ["day1.csv"]
+    feed.file("day2.csv", json.dumps({"day": 2}), age=DAY)
+
+    days = []
+    for request in (
+        feed.dispatch(marker="json", action_type="RERUN", origin_correlation_id=failed.envelope.message_id),
+        feed.dispatch(marker="json"),
+    ):
+        process = feed.process()
+        assert len(feed.releases(process, request)) == 1
+        days.append(process.environment_for(GenericDagInterpreter().interpret(request))["ARTIO_ORCHESTRA_PARAM_DAY"])
+
+    assert days == ["1", "2"]
+
+
 def test_a_retry_that_finds_its_file_written_again_uses_that_up_too(feed) -> None:
     feed.file(text="a part of it", age=60)
     failed = feed.dispatch()
