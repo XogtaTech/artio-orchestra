@@ -261,6 +261,15 @@ def is_governed(payload: bytes) -> bool:
         return True
 
 
+def is_repeatable(payload: bytes) -> bool:
+    """Whether the dispatch's job declares that running it a second time does
+    no harm (``artio_orchestra_governance.repeatable``). Not said: it does."""
+    try:
+        return (_governance_specification(payload) or {}).get("repeatable") is True
+    except ValueError:
+        return False
+
+
 def _state_for_bundle(run_state: Mapping[str, object], bundle: Mapping[str, object]) -> dict:
     """The run state, if it is for the run this dispatch's bundle is for.
 
@@ -299,6 +308,8 @@ def _context(plan: ExecutionPlan, specification: Mapping[str, object]) -> Mappin
         raise ValueError(
             "artio_orchestra_governance container_image_digest must be sha256:<64 lowercase hex>"
         )
+    if not isinstance(specification.get("repeatable", False), bool):
+        raise ValueError("artio_orchestra_governance repeatable must be true or false")
     context = {
         "tenant_id": plan.tenant_id,
         "project_id": plan.project_id,

@@ -11,7 +11,7 @@ from typing import Optional
 import psycopg
 
 from artio_orchestra_core import RuntimeType, attempt_id as derive_attempt_id
-from artio_orchestra_agent.execution_store import ExecutionRecord
+from artio_orchestra_agent.execution_store import HELD, ExecutionRecord
 from artio_orchestra_kafka.postgres_schema import (
     AGENT_EXECUTIONS_SCHEMA,
     ensure_journal_index,
@@ -83,7 +83,12 @@ class PostgresExecutionStore:
         attempt_id: Optional[str] = None,
         attempt_number: int = 0,
         parent_attempt_id: Optional[str] = None,
+        held: bool = False,
+        owner: str = "",
+        lease_seconds: Optional[float] = None,
     ) -> ExecutionRecord:
+        """``held``: whoever runs the job will say when it starts it
+        (``job_starts``); until then it is certain that it did not run."""
         if started_at.tzinfo is None:
             raise ValueError("execution start timestamp must be timezone-aware")
         if not message_id or not run_id:
@@ -96,15 +101,17 @@ class PostgresExecutionStore:
             raise ValueError("retry attempt requires parent_attempt_id")
         connection = self._connection_or_reconnect()
         with connection.cursor() as cursor:
+            held = held and self._keeps_outcomes(cursor)
             cursor.execute(
                 """
                 INSERT INTO agent_executions (
                     message_id, run_id, runtime_type, started_at, status,
                     selected_pool, schedule_instance_id, attempt_id,
-                    attempt_number, parent_attempt_id
-                ) VALUES (%s, %s, %s, %s, 'ACTIVE', %s, %s, %s, %s, %s)
+                    attempt_number, parent_attempt_id, owner, lease_expires_at{}
+                ) VALUES (%s, %s, %s, %s, 'ACTIVE', %s, %s, %s, %s, %s,
+                          %s, now() + %s * interval '1 second'{})
                 ON CONFLICT (message_id) DO NOTHING
-                """,
+                """.format(", local_job" if held else "", ", '" + HELD + "'" if held else ""),
                 (
                     message_id,
                     run_id,
@@ -115,6 +122,8 @@ class PostgresExecutionStore:
                     resolved_attempt_id,
                     attempt_number,
                     parent_attempt_id,
+                    owner,
+                    lease_seconds,
                 ),
             )
         record = self.get(message_id)
@@ -125,16 +134,17 @@ class PostgresExecutionStore:
     def get(self, message_id: str) -> ExecutionRecord:
         connection = self._connection_or_reconnect()
         with connection.cursor() as cursor:
-            outcome = "final_outcome" if self._keeps_outcomes(cursor) else "NULL"
+            added = "final_outcome, local_job" if self._keeps_outcomes(cursor) else "NULL, NULL"
             cursor.execute(
                 """
                 SELECT message_id, run_id, runtime_type, started_at, status,
                        remote_handle, completed_at, selected_pool, resume_pool,
                        checkpoint_ref, preemption_count, preemption_reason,
                        schedule_instance_id, attempt_id, attempt_number,
-                       parent_attempt_id, {}
+                       parent_attempt_id, owner,
+                       COALESCE(lease_expires_at <= now(), TRUE), {}
                 FROM agent_executions WHERE message_id = %s
-                """.format(outcome),
+                """.format(added),
                 (message_id,),
             )
             row = cursor.fetchone()
@@ -171,6 +181,40 @@ class PostgresExecutionStore:
                 if existing.remote_handle != handle:
                     raise ValueError("execution already has a different remote handle")
         return self.get(message_id)
+
+    def job_held(self, message_id: str) -> None:
+        self._set_local_job(message_id, HELD)
+
+    def job_starts(self, message_id: str) -> None:
+        self._set_local_job(message_id, None)
+
+    def job_started(self, message_id: str, process: str) -> None:
+        self._set_local_job(message_id, process)
+
+    def _set_local_job(self, message_id: str, value: Optional[str]) -> None:
+        connection = self._connection_or_reconnect()
+        with connection.cursor() as cursor:
+            if self._keeps_outcomes(cursor):
+                cursor.execute(
+                    "UPDATE agent_executions SET local_job = %s WHERE message_id = %s AND status = 'ACTIVE'",
+                    (value, message_id),
+                )
+
+    def claim(self, message_id: str, owner: str, lease_seconds: float) -> bool:
+        """Take an execution another Agent process had. False while that one
+        still renews its lease; whoever is first of two gets it."""
+        connection = self._connection_or_reconnect()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE agent_executions
+                SET owner = %s, lease_expires_at = now() + %s * interval '1 second'
+                WHERE message_id = %s AND status = 'ACTIVE'
+                  AND (owner IN ('', %s) OR lease_expires_at IS NULL OR lease_expires_at <= now())
+                """,
+                (owner, lease_seconds, message_id, owner),
+            )
+            return cursor.rowcount == 1
 
     def finish(self, message_id: str, outcome: bytes) -> bytes:
         """Keep how the execution ended until it is published; returns what
@@ -297,5 +341,8 @@ class PostgresExecutionStore:
             attempt_id=row[13] or derive_attempt_id(row[12] or row[1], row[14] or 0),
             attempt_number=row[14] or 0,
             parent_attempt_id=row[15],
-            final_outcome=None if row[16] is None else bytes(row[16]),
+            owner=row[16],
+            lease_over=row[17],
+            final_outcome=None if row[18] is None else bytes(row[18]),
+            local_job=row[19],
         )

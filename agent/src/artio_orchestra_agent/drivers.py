@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from os import environ
 from os import killpg
 from pathlib import Path
-from signal import SIGKILL, SIGTERM
+from signal import SIGKILL
 from time import monotonic
 from typing import (
     Any,
@@ -28,6 +28,7 @@ from artio_orchestra_agent.generic_dag import ExecutionPlan
 from artio_orchestra_agent.governance import GovernanceHandoff, GovernanceHandoffManager
 from artio_orchestra_agent.isolation import Isolation, job_environment
 from artio_orchestra_agent.isolation import unavailable as isolation_unavailable
+from artio_orchestra_agent.local_process import JobProcess, end_groups
 
 LOGGER = logging.getLogger(__name__)
 
@@ -109,6 +110,9 @@ class DriverRegistry:
             if runtime_type in self._drivers:
                 raise ValueError("driver already registered for {}".format(runtime_type.value))
             self._drivers[runtime_type] = driver
+
+    def drivers(self) -> List[object]:
+        return list({id(driver): driver for driver in self._drivers.values()}.values())
 
     def resolve(self, runtime_type: RuntimeType) -> object:
         try:
@@ -201,7 +205,9 @@ def _drain(
     if log_file is not None:
         for capture in captures:
             capture.tee_to(log_file)
-    threads = [threading.Thread(target=capture.run) for capture in captures]
+    # Daemons: a process that left the job's group can hold a pipe open for
+    # ever, and must not hold the Agent.
+    threads = [threading.Thread(target=capture.run, daemon=True) for capture in captures]
     for thread in threads:
         thread.start()
     return captures, threads
@@ -374,9 +380,18 @@ class _LocalProcess:
     readers: Optional[list] = None
     log_file: Optional[Any] = None
 
-    def collect(self) -> tuple:
+    def running(self) -> bool:
+        """Its first process, or whatever still holds its output: that one
+        can have left others at work behind it."""
+        if self.process.poll() is None:
+            return True
         for reader in self.readers or []:
-            reader.join()
+            reader.join(timeout=0.2)
+        return any(reader.is_alive() for reader in self.readers or [])
+
+    def collect(self, timeout: Optional[float] = None) -> tuple:
+        for reader in self.readers or []:
+            reader.join(timeout)
         if self.log_file is not None:
             self.log_file.close()
             self.log_file = None
@@ -395,6 +410,47 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
         self._processes: Dict[str, _LocalProcess] = {}
         self._cancelled = set()
         self._held = set()
+        self._launching = True
+        #: The execution journal (``PostgresExecutionStore``), told before a
+        #: job is started and what process it is. A dispatch that is not in
+        #: ``_processes`` and that the journal has as held was never started.
+        self.journal: Optional[Any] = None
+
+    @property
+    def journals_launches(self) -> bool:
+        return self.journal is not None
+
+    def hold_launches(self) -> None:
+        """Start no job from here on; those that run go on."""
+        self._launching = False
+
+    def running(self) -> List[str]:
+        """The dispatches whose job was started here and is not reported yet."""
+        return list(self._processes)
+
+    def interrupt(self, reason: str) -> Dict[str, DriverResult]:
+        """End every job, all at once, and say how each ended. One whose
+        processes could not be ended is not among them: it may still commit."""
+        executions = dict(self._processes)
+        still = set(end_groups(execution.process for execution in executions.values()))
+        results = {}
+        for message_id, execution in executions.items():
+            if execution.process.pid in still:
+                LOGGER.error("the job of dispatch %s cannot be ended: process %d", message_id, execution.process.pid)
+                continue
+            results[message_id] = self._interrupted(message_id, execution, reason)
+        return results
+
+    def _interrupted(self, message_id: str, execution: _LocalProcess, reason: str) -> DriverResult:
+        self._cancelled.add(message_id)
+        self._processes.pop(message_id, None)
+        stdout, _ = execution.collect(timeout=5)
+        # Its handoff goes with it, so that a governed job stopped while it
+        # was committing is not taken for one that failed.
+        return DriverResult(
+            exit_code=1, error=reason, outputs={"stdout": stdout or ""},
+            governance_handoff=execution.governance_handoff, interrupted=True,
+        )
 
     def advance(self, plan: ExecutionPlan) -> Optional[DriverResult]:
         if plan.execution_mode is not ExecutionMode.LOCAL_POD:
@@ -404,6 +460,8 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
         if plan.message_id in self._cancelled:
             return DriverResult(exit_code=1, error="local execution cancelled")
         execution = self._processes.get(plan.message_id)
+        if execution is None and not self._launching:
+            return None
         if execution is None:
             if not self._isolation.available and self._running_other_than(plan.message_id):
                 # Without isolation one job could read another's credentials:
@@ -419,26 +477,23 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
             self._held.discard(plan.message_id)
             execution = self._launch(plan)
             self._processes[plan.message_id] = execution
-        if execution.process.poll() is None:
+            self._journal_process(plan.message_id, execution.process.pid)
+        if execution.running():
             if (
                 execution.timeout_seconds is not None
                 and monotonic() - execution.started_at >= execution.timeout_seconds
             ):
-                self._cancelled.add(plan.message_id)
-                self._processes.pop(plan.message_id, None)
-                stdout, _ = self._stop(execution)
-                # Its handoff goes with it, so that a governed job stopped
-                # while it was committing is not taken for one that failed.
-                return DriverResult(
-                    exit_code=1, error="local execution timed out", outputs={"stdout": stdout or ""},
-                    governance_handoff=execution.governance_handoff, interrupted=True,
-                )
+                if end_groups([execution.process]):
+                    LOGGER.error("the job of dispatch %s timed out and cannot be ended: process %d",
+                                 plan.message_id, execution.process.pid)
+                    return None
+                return self._interrupted(plan.message_id, execution, "local execution timed out")
             return None
         return self._finish(plan.message_id, execution)
 
     def _running_other_than(self, message_id: str) -> bool:
         return any(
-            other != message_id and execution.process.poll() is None
+            other != message_id and execution.running()
             for other, execution in self._processes.items()
         )
 
@@ -455,7 +510,15 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
         command = self._isolation.wrap(self._command(prepared), self._visible_paths(prepared, environment))
         environment = self._job_environment(environment, prepared.extra_attributes)
         try:
-            process = self._spawn(command, environment)
+            if self.journal is not None:
+                # From here on the job may have run, whatever happens to this process.
+                self.journal.job_starts(plan.message_id)
+            try:
+                process = self._spawn(command, environment)
+            except Exception:
+                if self.journal is not None:
+                    self.journal.job_held(plan.message_id)
+                raise
         except Exception:
             if handoff is not None:
                 handoff.cleanup()
@@ -472,6 +535,14 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
             readers=readers,
             log_file=log_file,
         )
+
+    def _journal_process(self, message_id: str, pid: int) -> None:
+        if self.journal is None:
+            return
+        try:
+            self.journal.job_started(message_id, JobProcess.of(pid).to_text())
+        except Exception as error:  # noqa: BLE001 - the job runs; only a later Agent process would have used it
+            LOGGER.warning("the process of dispatch %s is not in the journal (%s)", message_id, type(error).__name__)
 
     def _spawn(self, command: Sequence[str], environment: Mapping[str, str]) -> subprocess.Popen:
         try:
@@ -495,29 +566,17 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
             raise JobNotStarted(str(error)) from error
 
     def cancel(self, message_id: str) -> None:
+        execution = self._processes.get(message_id)
+        if execution is not None and end_groups([execution.process]):
+            raise RuntimeError("the job's process {} cannot be ended".format(execution.process.pid))
         self._cancelled.add(message_id)
         self._held.discard(message_id)
-        execution = self._processes.pop(message_id, None)
+        self._processes.pop(message_id, None)
         if execution is None:
             return
+        execution.collect(timeout=5)
         if execution.governance_handoff is not None:
             execution.governance_handoff.cleanup()
-        self._stop(execution)
-
-    @staticmethod
-    def _stop(execution: _LocalProcess) -> tuple:
-        """End the job's process group; returns what it had written."""
-        try:
-            if execution.process.poll() is None:
-                killpg(execution.process.pid, SIGTERM)
-                try:
-                    execution.process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    killpg(execution.process.pid, SIGKILL)
-                    execution.process.wait()
-        finally:
-            captured = execution.collect()
-        return captured
 
     def _finish(self, message_id: str, execution: _LocalProcess) -> DriverResult:
         stdout, stderr = execution.collect()

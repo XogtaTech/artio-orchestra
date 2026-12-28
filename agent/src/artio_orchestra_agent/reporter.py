@@ -18,7 +18,7 @@ from artio_orchestra_kafka.kafka_bus import MessageTooLarge
 
 from artio_orchestra_identity.own_link import with_egress_proxy_attribute
 from artio_orchestra_agent.drivers import DriverResult
-from artio_orchestra_agent.governance import GovernanceEvidenceCollector, is_governed
+from artio_orchestra_agent.governance import GovernanceEvidenceCollector, is_governed, is_repeatable
 from artio_orchestra_agent.run_state import (
     COMMITTED_PENDING_EXIT_CODE,
     after_an_earlier_attempt,
@@ -126,7 +126,7 @@ class OutcomeReporter:
         committed, state = committed_pending(result, started_at)
         stopped = result.interrupted or result.exit_code < 0 or result.exit_code > 128
         if not committed and result.exit_code != 0:
-            state = _failed_state(work, result, started_at, stopped)
+            state = _with_declaration(work, _failed_state(work, result, started_at, stopped))
             if state is not None and taken_before:
                 state = after_an_earlier_attempt(state)
         try:
@@ -148,8 +148,10 @@ class OutcomeReporter:
             committed, state = without_evidence(
                 result.exit_code, stopped, result.outputs.get("stdout"), result.error, started_at, reason,
             )
-            if not committed and taken_before:
-                state = after_an_earlier_attempt(state)
+            if not committed:
+                state = _with_declaration(work, state)
+                if taken_before:
+                    state = after_an_earlier_attempt(state)
             LOGGER.error(
                 "dispatch %s for job %s left no evidence that can be signed: %s",
                 work.envelope.message_id, work.job_id, reason,
@@ -294,6 +296,14 @@ def _shortened(text: str) -> str:
         return text
     return "...[artio-orchestra: too large to report in full; the last {} characters follow]\n{}".format(
         SHORTENED_CHARACTERS, text[-SHORTENED_CHARACTERS:])
+
+
+def _with_declaration(work: WorkDispatch, state: Optional[dict]) -> Optional[dict]:
+    """What the job declared goes with what became of its run: whether it may
+    be run again is for the Master to decide by both."""
+    if state is None or not is_governed(work.envelope.extra_attributes):
+        return state
+    return {**state, "repeatable": is_repeatable(work.envelope.extra_attributes)}
 
 
 def _failed_state(

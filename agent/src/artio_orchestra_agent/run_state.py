@@ -70,7 +70,12 @@ _MAXIMUM_TEXT = 4096
 
 _EARLIER_ATTEMPT = (
     "An earlier attempt at this run was started, and how it ended is not known: its rows may be in the "
-    "destination, whatever the last attempt says of its own. Look there before you run it again."
+    "destination, whatever the last attempt says of its own. Look there. If they are not, start the job again "
+    "on purpose: Run now, with the parameters this run had."
+)
+_REPEATABLE = (
+    "An earlier attempt at this run was started, and how it ended is not known. The job is declared "
+    "repeatable, so it may be run again."
 )
 
 
@@ -179,7 +184,8 @@ def after_an_earlier_attempt(state: Mapping[str, Any]) -> Dict[str, Any]:
     """A failed run's state when an earlier attempt at it was started and
     nobody knows how that one ended. What this attempt's own run-state.json
     says, and its guidance, are about this attempt only."""
-    return {**state, "rows_must_not_be_resent": True, "guidance": _EARLIER_ATTEMPT}
+    guidance = _REPEATABLE if state.get("repeatable") is True else _EARLIER_ATTEMPT
+    return {**state, "rows_must_not_be_resent": True, "guidance": guidance}
 
 
 def run_state(

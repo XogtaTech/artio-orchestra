@@ -69,9 +69,9 @@ SPECIFICATION = {
 URIS = {"context_uri": "s3://g/context/1.json", "evidence_uri": "s3://g/evidence/1.json"}
 
 
-def governed(spot: bool = False, code: str = "pass", **launch):
+def governed(spot: bool = False, code: str = "pass", repeatable: bool = False, **launch):
     request = work_request()
-    specification = {**SPECIFICATION, **(URIS if launch.get("execution_mode") is ExecutionMode.REMOTE else {})}
+    specification = {**SPECIFICATION, **({"repeatable": True} if repeatable else {}), **(URIS if launch.get("execution_mode") is ExecutionMode.REMOTE else {})}
     resources = RuntimeResources(
         pool="spot", capacity_class=CapacityClass.SPOT_FIRST, fallback_pool="on-demand",
     ) if spot else RuntimeResources()
@@ -158,7 +158,7 @@ def test_the_attempt_after_another_agent_process_does_not_answer_for_it(tmp_path
     """Not even when its own run-state.json says that nothing committed."""
     run_dir = tmp_path / "runs" / "r1"
     write_run_state(run_dir, data="not_committed", rows_must_not_be_resent=False, guidance="running it again is safe.")
-    bus, request, store = InMemoryBus(), governed(), PostgresExecutionStore(postgres_dsn)
+    bus, request, store = InMemoryBus(), governed(repeatable=True), PostgresExecutionStore(postgres_dsn)
     publish(bus, request)
     store.start(request.envelope.message_id, "run-1", request.launch_spec.runtime_type, request.envelope.timestamp)
 
@@ -227,7 +227,7 @@ def test_a_job_the_agent_stopped_for_an_error_of_its_own_may_have_committed(tmp_
     driver.advance = advance
 
     outcome = to_its_end(consumer)
-    assert outcome.error == "local execution cancelled"
+    assert "lost hold" in outcome.error and outcome.error.endswith("It was not started again")
     assert state_of(outcome)["rows_must_not_be_resent"] is True
 
 
@@ -403,7 +403,7 @@ def watching(directory, request):
 def test_a_watch_that_expires_after_its_run_was_started_is_not_skipped(tmp_path, postgres_dsn) -> None:
     """The first process released it on a file that has gone since."""
     bus, store = InMemoryBus(), PostgresExecutionStore(postgres_dsn)
-    request = watching(tmp_path, governed())
+    request = watching(tmp_path, governed(repeatable=True))
     publish(bus, request)
     store.start(request.envelope.message_id, "run-1", request.launch_spec.runtime_type, request.envelope.timestamp)
 
@@ -415,7 +415,7 @@ def test_a_watch_that_expires_after_its_run_was_started_is_not_skipped(tmp_path,
 
 def test_nor_is_it_when_another_dispatch_of_the_job_is_watching(tmp_path, postgres_dsn, monkeypatch) -> None:
     bus, store = SingleDeliveryBus(), PostgresExecutionStore(postgres_dsn)
-    waits, started = watching(tmp_path, governed()), watching(tmp_path, governed())
+    waits, started = (watching(tmp_path, governed(repeatable=True)) for _ in range(2))
     publish(bus, waits)
     consumer = agent(bus, FailsByItself(tmp_path), store)
     assert consumer.process_once() is None
