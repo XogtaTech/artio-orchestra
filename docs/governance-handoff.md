@@ -282,8 +282,9 @@ within a second or so of going on: until then both can run. Such a job has to be
 and starts nothing, its local jobs run on with their time limits, and what becomes of
 them is kept until it can be reported. When the answer comes, it first looks whether
 its dispatches are still its own, ends the job of any that another replica has taken,
-reports what has ended, and then takes work again. An Agent with nothing in hand ends
-after ten minutes, to be started again. See "Agent paused" in
+reports what has ended, and then takes work again. A cancellation is carried out then
+too, not before. The time limit of a file watch does not count the pause. An Agent with
+nothing in hand ends after ten minutes, to be started again. See "Agent paused" in
 [operator-quickstart.md](operator-quickstart.md).
 
 An Agent that has to stop because of another error of its own, such as a password that

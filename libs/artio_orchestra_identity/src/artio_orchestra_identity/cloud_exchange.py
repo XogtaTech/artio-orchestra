@@ -65,14 +65,18 @@ class ExchangeError(RuntimeError):
     ``code`` is the provider's error code when it gave one
     (``InvalidIdentityToken``, ``invalid_grant``, ``PERMISSION_DENIED``,
     ``AADSTS700213``...); ``denied`` is true when the provider refused the
-    identity rather than failing to answer.
+    identity rather than failing to answer. ``unavailable`` is true when it
+    did not answer, or said that it cannot now: the same can be asked again.
     """
 
-    def __init__(self, message: str, code: str = "", denied: bool = False, status: int = 0) -> None:
+    def __init__(
+        self, message: str, code: str = "", denied: bool = False, status: int = 0, unavailable: bool = False,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.denied = denied
         self.status = status
+        self.unavailable = unavailable or status >= 500 or status == 429
 
 
 @dataclass(frozen=True)
@@ -237,7 +241,7 @@ class IdentityExchanger:
         except ExchangeError as error:
             self._audit(spec, "failure", reason=_redact(str(error), token), code=error.code,
                         denied=error.denied, elapsed=self._clock() - started)
-            raise ExchangeError(_redact(str(error), token), error.code, error.denied, error.status) from None
+            raise ExchangeError(_redact(str(error), token), error.code, error.denied, error.status, error.unavailable) from None
         except Exception as error:
             message = _redact("{}: {}".format(type(error).__name__, error), token)
             self._audit(spec, "failure", reason=message, elapsed=self._clock() - started)
@@ -267,7 +271,7 @@ class IdentityExchanger:
         try:
             response = self._transport.post(url, headers, body)
         except (OSError, urllib.error.URLError) as error:
-            raise ExchangeError("{} is unreachable: {}".format(what, getattr(error, "reason", error))) from None
+            raise ExchangeError("{} is unreachable: {}".format(what, getattr(error, "reason", error)), unavailable=True) from None
         if len(response.body) > MAX_RESPONSE_BYTES:
             raise ExchangeError("{} response is too large".format(what), status=response.status)
         return response.status, response.body

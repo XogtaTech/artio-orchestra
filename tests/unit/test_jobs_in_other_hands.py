@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import psycopg
 import pytest
@@ -19,8 +19,9 @@ from artio_orchestra_agent.execution_store import HELD, JobJournal
 from artio_orchestra_agent.generic_dag import GenericDagInterpreter
 from artio_orchestra_agent.governance import GovernanceHandoffManager, is_repeatable
 from artio_orchestra_agent.local_process import JobProcess, end_groups, group_exists
-from artio_orchestra_agent.local_triggers import LocalConditionEvaluator
+from artio_orchestra_agent.local_triggers import LocalConditionEvaluator, WatchExpired
 from artio_orchestra_core import CancelExecution, OutcomeStatus, RuntimeType
+from artio_orchestra_identity.cloud_exchange import ExchangeError
 from artio_orchestra_kafka import InMemoryBus, TopicNames
 from tests.unit.test_agent_app import environment
 from tests.unit.test_committed_pending import CODEC, spool
@@ -558,18 +559,77 @@ def test_a_job_that_was_taken_over_as_it_started_is_ended_at_once(counted, monke
     assert job.request.envelope.message_id in consumer._waiting
 
 
-def test_a_dispatch_whose_identity_could_not_be_had_is_given_back(counted) -> None:
-    class Away:
+@pytest.mark.parametrize("error", (
+    ConnectionError("the token service does not answer"), ExchangeError("AWS STS is unreachable", unavailable=True),
+    ExchangeError("AWS STS returned HTTP 503", status=503),
+))
+def test_a_run_whose_identity_cannot_be_had_now_waits_and_the_others_go_on(counted, monkeypatch, error) -> None:
+    class Identities:
+        away = True
+
         def open(self, plan):
-            raise ConnectionError("the token service does not answer")
+            if self.away and plan.message_id == job.request.envelope.message_id:
+                raise error
 
-    job = counted()
-    consumer, _ = job.replica(0, Away())
-    with pytest.raises(ConnectionError):
-        consumer.process_once()
-
+    job, identities = counted(), Identities()
+    consumer, _ = job.replica(0, identities)
+    assert consumer.process_once() is None
     row = consumer._execution_store.get(job.request.envelope.message_id)
     assert (row.owner, row.local_job) == ("", HELD)
+
+    other = governed(code="pass")
+    publish(job.buses[0], other)
+    assert to_its_end(consumer).envelope.correlation_id == other.envelope.message_id
+    assert consumer.process_once() is None and not job.ran.exists()
+
+    identities.away = False
+    monkeypatch.setattr("artio_orchestra_agent.consumer.monotonic", lambda: time.monotonic() + 16)
+    consumer.process_once()
+    assert job.runs() == 1
+
+
+def test_a_run_whose_identity_cannot_be_had_for_an_hour_fails_and_may_be_sent_again(counted, monkeypatch) -> None:
+    class Away:
+        def open(self, plan):
+            raise ExchangeError("AWS STS is unreachable", unavailable=True)
+
+    job, ahead = counted(), [0]
+    consumer, _ = job.replica(0, Away())
+    monkeypatch.setattr("artio_orchestra_agent.consumer.monotonic", lambda: time.monotonic() + ahead[0])
+    assert consumer.process_once() is None
+    ahead[0] = 3601
+
+    outcome = consumer.process_once()
+
+    assert "AWS STS is unreachable" in outcome.error
+    assert state_of(outcome)["rows_must_not_be_resent"] is False
+
+
+def test_an_identity_that_is_refused_fails_its_run_and_not_the_agent(counted) -> None:
+    class Denied:
+        def open(self, plan):
+            raise ExchangeError("AWS STS: AccessDenied", "AccessDenied", denied=True, status=403)
+
+    job = counted()
+    consumer, _ = job.replica(0, Denied())
+
+    outcome = consumer.process_once()
+
+    assert outcome.status is OutcomeStatus.FAILED and "AccessDenied" in outcome.error
+    assert state_of(outcome)["rows_must_not_be_resent"] is False
+
+
+def test_the_time_nobody_looked_counts_for_no_watch(tmp_path) -> None:
+    conditions = LocalConditionEvaluator()
+    plan = GenericDagInterpreter().interpret(watching(tmp_path, governed()))  # a limit of one second
+    assert conditions.ready(plan, NOW) is False
+    conditions.paused(60)
+
+    assert conditions.ready(plan, NOW + timedelta(seconds=60.9)) is False
+    with pytest.raises(WatchExpired):
+        conditions.ready(plan, NOW + timedelta(seconds=61.1))
+    (tmp_path / "day.csv").write_text("1")
+    assert conditions.ready(plan, NOW + timedelta(seconds=99)) is True  # it is there, however late it is seen
 
 
 # ── a job that an earlier process left behind ──────────────────────────────

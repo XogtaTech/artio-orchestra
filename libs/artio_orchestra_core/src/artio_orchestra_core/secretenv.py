@@ -234,6 +234,27 @@ def warning(name: str) -> str:
     ).format(name=name, suffix=FILE_SUFFIX, flag=ALLOW_FLAG, env=ALLOW_ENV)
 
 
+class FileSecret(str):
+    """A secret read from a file, which is read again when asked: whoever
+    changes the secret writes a new file, and this process may live on."""
+
+    path: str
+    name: str
+
+    def __new__(cls, value: str, path: str, name: str) -> "FileSecret":
+        secret = super().__new__(cls, value)
+        secret.path, secret.name = path, name
+        return secret
+
+    def reread(self) -> "FileSecret":
+        """What the file holds now, or this when it can't be read any more:
+        some are gone once they have been read."""
+        try:
+            return FileSecret(read_file(self.path, self.name) or self, self.path, self.name)
+        except SecretError:
+            return self
+
+
 def load(name: str, environment: Optional[Mapping[str, str]] = None, *, dsn: bool = False) -> str:
     """The secret called name: the contents of the file named by name_FILE,
     or, only when opted in, the value of name. "" when neither is set; the
@@ -261,7 +282,7 @@ def load(name: str, environment: Optional[Mapping[str, str]] = None, *, dsn: boo
                 name=name, suffix=FILE_SUFFIX)
         )
     if path:
-        value = read_file(path, name + FILE_SUFFIX)
+        value = FileSecret(read_file(path, name + FILE_SUFFIX), path, name + FILE_SUFFIX)
     elif inline.strip():
         value = inline.strip()
         if not (dsn and not dsn_has_password(value)):

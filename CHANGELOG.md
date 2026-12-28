@@ -14,7 +14,15 @@
   why, when its heartbeat can still be sent. Upgrade the Master first: `child_heartbeats`
   gets two columns.
 - A password that is refused, or a database that is not there, is no outage: the Agent
-  ends, as before. So does one with nothing in hand after ten minutes.
+  ends, as before. So does one with nothing in hand after ten minutes. A password or DSN
+  in a file is read again for each new connection.
+- An Agent that is about to stop and waits for its local jobs is shown as `PAUSED` too,
+  with the reason. It looked healthy, and took no work.
+- A run whose identity cannot be had because the token service does not answer waits, for
+  up to an hour, while the others go on. It stopped the Agent. So did an identity that the
+  service refused; that fails the run.
+- A server that takes the connection and then does not answer is given up after 60
+  seconds.
 - Every connection of the Agent to PostgreSQL has a limit on how long it can hang
   (`connect_timeout`, keepalives, `tcp_user_timeout`); what the DSN says itself stands. On
   Kafka the Agent tries a message for 20 seconds at a time instead of 300.
@@ -23,6 +31,8 @@
 
 - An Agent that stops tries to store a result until 30 seconds after its stop limit. It
   gave up 30 seconds after its last job had ended.
+- A file watch whose time limit passed while nobody looked was `SKIPPED` though its file
+  was there. The file is looked at first.
 - The handle of a managed job that could not be stored right after the job was submitted
   was lost, and the job could be submitted again.
 

@@ -145,9 +145,17 @@ def run_ddl(cursor, statements: Iterable[str]) -> None:
     start together, so the DDL runs under a lock, held for the one transaction
     that a string of several statements is.
     """
-    cursor.execute(";\n".join(
-        ("SELECT pg_advisory_xact_lock(hashtext('artio-orchestra-bus-schema'))", *statements)
-    ))
+    connection = getattr(cursor, "connection", None)
+    limit = getattr(connection, "answer_seconds", None)
+    if limit is not None:
+        connection.answer_seconds = None  # an index on a large table takes its time
+    try:
+        cursor.execute(";\n".join(
+            ("SELECT pg_advisory_xact_lock(hashtext('artio-orchestra-bus-schema'))", *statements)
+        ))
+    finally:
+        if limit is not None:
+            connection.answer_seconds = limit
 
 
 def relations_present(cursor, relations: Sequence[str]) -> bool:

@@ -2,8 +2,8 @@ import json
 import logging
 import os
 import stat
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from fnmatch import fnmatch
 from pathlib import Path
 from threading import Lock
@@ -91,31 +91,42 @@ class LocalConditionEvaluator:
         elif current.signature != signature:
             current = _WatchState(current.first_checked_at, signature, at, True)
             self._watches[plan.message_id] = current
-        if timeout and (at - current.first_checked_at).total_seconds() >= timeout:
-            raise WatchExpired(
-                "local file watch timed out: no file matching {} arrived in {} within {}s".format(
-                    pattern, watch_path, timeout
+        # The file is looked at first: it can have come while nobody looked.
+        released = self._what_releases(plan, event, signature, current, at, stable_for)
+        if released is None:
+            if timeout and (at - current.first_checked_at).total_seconds() >= timeout:
+                raise WatchExpired(
+                    "local file watch timed out: no file matching {} arrived in {} within {}s".format(
+                        pattern, watch_path, timeout
+                    )
                 )
-            )
+            return False
+        if event != "delete":
+            self._release(plan, watch_path, signature, tuple(str(watch_path / name) for name, _, _ in released))
+        return True
+
+    def paused(self, seconds: float) -> None:
+        """Nobody looked for so long: no watch's time limit counts it."""
+        for message_id, watch in self._watches.items():
+            self._watches[message_id] = replace(
+                watch, first_checked_at=watch.first_checked_at + timedelta(seconds=seconds))
+
+    def _what_releases(self, plan: ExecutionPlan, event: str, signature, current: _WatchState, at: datetime,
+                       stable_for: int):
+        """The files that release the dispatch now; None when nothing does."""
         if event == "delete":
-            return not signature
+            return None if signature else ()
         if not signature:
-            return False
+            return None
         if event == "modify" and not current.changed:
-            return False
+            return None
         if (at - current.stable_since).total_seconds() < stable_for:
-            return False
+            return None
         key = (getattr(plan, "project_id", ""), getattr(plan, "job_id", ""))
         if event == "arrival":
             seen = set(self._baseline.get(key, ()))
-            new = tuple(entry for entry in signature if entry not in seen)
-            if not new:
-                return False
-            released = new
-        else:
-            released = signature
-        self._release(plan, watch_path, signature, tuple(str(watch_path / name) for name, _, _ in released))
-        return True
+            return tuple(entry for entry in signature if entry not in seen) or None
+        return signature
 
     def _retry_ready(self, plan: ExecutionPlan, watch_path: Path, event: str, signature) -> bool:
         """A retry does not wait for a file: it runs on the one that released

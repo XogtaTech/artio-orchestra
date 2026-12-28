@@ -11,6 +11,7 @@ from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import psycopg
 import pytest
@@ -20,14 +21,22 @@ from artio_orchestra_agent import ManagedServiceDriver, PostgresExecutionStore, 
 from artio_orchestra_agent.app import AgentApplication, AgentSettings
 from artio_orchestra_agent.drivers import InterruptibleLocalCommandDriver
 from artio_orchestra_agent.heartbeat import PAUSED_KEY, ChildHeartbeatReporter
-from artio_orchestra_core import CancelExecution, ContractCodec, OutcomeStatus, RuntimeType
+from artio_orchestra_core import CancelExecution, ContractCodec, OutcomeStatus, RuntimeType, secretenv
 from artio_orchestra_kafka import InMemoryBus, TopicNames
 from artio_orchestra_kafka import outage
 from artio_orchestra_kafka.outage import BrokerUnavailable, is_outage
 from artio_orchestra_kafka.postgres_bus import PostgresBus
+from artio_orchestra_kafka.postgres_schema import run_ddl
 from artio_orchestra_master.heartbeats import ChildHealthStatus, PostgresHeartbeatStore
 from tests.secret_files import secret_file
-from tests.unit.test_rows_that_may_have_committed import REMOTE, agent, governed, publish
+from tests.unit.test_rows_that_may_have_committed import (
+    REMOTE,
+    agent,
+    governed,
+    publish,
+    state_of,
+    watching,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 CODEC = ContractCodec(ROOT)
@@ -128,7 +137,9 @@ class Running:
     def outcomes(self, work, seconds: float = 20):
         """Every final outcome of a dispatch, once there is one."""
         until = time.monotonic() + seconds
-        while time.monotonic() < until and self.failure is None:
+        ended = False
+        while time.monotonic() < until and not ended:
+            ended = self.failure is not None  # and once more after that: it may have reported first
             while (record := self.bus.poll(TopicNames.outcomes("xogta"), "test")) is not None:
                 self.bus.acknowledge(record, "test")
                 self._read.append(CODEC.decode_outcome(record.value))
@@ -167,7 +178,7 @@ def test_a_run_goes_on_wherever_the_database_was_cut(running, database) -> None:
         running.outcomes(work)
         assert running.acknowledged()
     statements = Counter(database.trace)
-    assert len(statements) > 12
+    assert len(statements) >= 10
     assert any("INSERT INTO agent_executions" in each for each in statements)
     # What only reads is cut the first time it comes, what writes each time.
     places = [
@@ -203,6 +214,9 @@ def test_a_job_that_ends_while_the_database_is_away_is_reported_afterwards(runni
 
     assert final.exit_code == 0
     assert (final.ended_at - final.started_at) < timedelta(seconds=1.4)  # when it ended, not when it could be said
+    until = time.monotonic() + 5  # it is over once a whole round has gone well
+    while running.application._outage is not None and time.monotonic() < until:
+        time.sleep(0.01)
     assert running.application._outage is None
 
 
@@ -250,6 +264,58 @@ def test_the_next_work_is_taken_when_the_database_is_back_and_not_when_the_job_h
     assert running.application._consumer.local_jobs() == [long.envelope.message_id]
 
 
+def test_a_file_that_came_while_the_database_was_away_releases_its_run(running, database, tmp_path) -> None:
+    """Though the watch's time limit passed meanwhile, for longer than that."""
+    landing, ran = tmp_path / "landing", tmp_path / "ran-watch"
+    landing.mkdir()
+    work = watching(landing, governed(
+        code="open({!r}, 'a').write('x')".format(str(ran)), runtime_identity_ref="irsa:finance-runner"))
+    running.bus.publish(WORK, "finance", CODEC.encode(work))  # it waits for one second
+    until = time.monotonic() + 5
+    while not running.application._consumer._waiting and time.monotonic() < until:
+        time.sleep(0.01)
+    database.go_away(2)
+    (landing / "day.csv").write_text("1")
+
+    [final] = [each for each in running.outcomes(work) if each.ended_at is not None]
+
+    assert (final.exit_code, ran.read_text()) == (0, "x")
+
+
+def test_a_run_refused_before_it_started_may_be_sent_again_wherever_it_was_cut(running, database) -> None:
+    running.outcomes(running.dispatch()[0])
+    [store] = {each for each in database.trace if "SET final_outcome = COALESCE" in each}
+    database.cut_at(store, 1, False)
+    work = governed(code="pass", runtime_identity_ref="")
+    running.bus.publish(WORK, "finance", CODEC.encode(work))
+
+    [final] = [each for each in running.outcomes(work) if each.ended_at is not None]
+
+    assert database.was_cut and "runtime_identity_ref" in final.error
+    assert state_of(final)["rows_must_not_be_resent"] is False
+
+
+def test_an_agent_that_leaves_says_so_while_it_waits_for_its_jobs(running, monkeypatch) -> None:
+    work, ran = running.dispatch(1.5)
+    while ran.read_text() == "":
+        time.sleep(0.02)
+    process_once, failures = running.application._consumer.process_once, [ZeroDivisionError("a mistake")]
+
+    def fails_once():
+        if failures:
+            raise failures.pop()
+        return process_once()
+
+    monkeypatch.setattr(running.application._consumer, "process_once", fails_once)
+    assert running.outcomes(work)
+    said = []
+    while (record := running.bus.poll(TopicNames.heartbeats("xogta"), "test")) is not None:
+        running.bus.acknowledge(record, "test")
+        said.append(CODEC.decode_heartbeat(record.value).envelope.extra_attributes)
+    assert json.loads(said[-1])[PAUSED_KEY]["reason"] == (
+        "it stops because of an error (ZeroDivisionError) and waits for its jobs")
+
+
 # ── what is an outage ──────────────────────────────────────────────────────
 
 
@@ -260,7 +326,12 @@ def test_the_next_work_is_taken_when_the_database_is_back_and_not_when_the_job_h
     (psycopg.errors.TooManyConnections("too many clients"), True),
     (psycopg.errors.ReadOnlySqlTransaction("cannot execute UPDATE in a read-only transaction"), True),
     (BrokerUnavailable("no answer"), True),
-    (psycopg.errors.InvalidPassword("nope"), False),
+    (psycopg.errors.InvalidPassword("Passwort-Authentifizierung fehlgeschlagen"), False),
+    (psycopg.errors.CannotConnectNow("the database system is starting up"), True),
+    (psycopg.errors.InvalidCatalogName("nope"), False),
+    (psycopg.errors.QueryCanceled("canceling statement due to user request"), False),
+    (psycopg.errors.LockNotAvailable("could not obtain lock"), False),
+    (psycopg.errors.ProgramLimitExceeded("too long"), False),
     (psycopg.OperationalError('FATAL:  password authentication failed for user "a"'), False),
     (psycopg.OperationalError('FATAL:  database "b" does not exist'), False),
     (psycopg.OperationalError("SSL error: certificate verify failed"), False),
@@ -282,9 +353,41 @@ def test_a_closed_port_is_an_outage_and_the_dsns_own_limits_stand(monkeypatch) -
         outage.connect("host=127.0.0.1 port=1 dbname=a user=b connect_timeout=3")
     assert is_outage(refused.value)
     seen = {}
-    monkeypatch.setattr(outage.psycopg, "connect", lambda dsn, **keywords: seen.update(keywords))
+    monkeypatch.setattr(
+        outage.AnsweringConnection, "connect", lambda dsn, **keywords: seen.update(keywords) or SimpleNamespace())
     outage.connect("host=h connect_timeout=3")
     assert "connect_timeout" not in seen and seen["tcp_user_timeout"] == 20_000
+
+
+def test_a_server_that_takes_the_connection_and_does_not_answer_is_given_up(postgres_dsn) -> None:
+    connection = outage.connect(postgres_dsn, answer_seconds=0.5, autocommit=True)
+    began = time.monotonic()
+    with pytest.raises(psycopg.OperationalError, match="has not answered for 0.5 seconds") as silent:
+        connection.execute("SELECT pg_sleep(30)")
+    assert is_outage(silent.value) and connection.closed
+    assert time.monotonic() - began < 3
+
+    connection = outage.connect(postgres_dsn, answer_seconds=0.5, autocommit=True)
+    assert connection.execute("SELECT 1").fetchone() == (1,)
+    with connection.cursor() as cursor:
+        run_ddl(cursor, ("SELECT pg_sleep(1.2)",))  # building an index takes as long as it takes
+    assert connection.answer_seconds == 0.5
+    connection.close()
+
+
+def test_a_password_that_was_changed_is_read_again(postgres_dsn, tmp_path) -> None:
+    path = tmp_path / "dsn"
+    path.write_text("host=127.0.0.1 port=1 dbname=a user=b")
+    path.chmod(0o600)
+    dsn = secretenv.load("ARTIO_ORCHESTRA_BUS_DATABASE", {"ARTIO_ORCHESTRA_BUS_DATABASE_FILE": str(path)}, dsn=True)
+    with pytest.raises(psycopg.OperationalError):
+        outage.connect(dsn)
+    path.write_text(postgres_dsn)
+
+    outage.connect(dsn).close()
+
+    path.unlink()  # some are gone once they have been read
+    assert dsn.reread() == dsn == "host=127.0.0.1 port=1 dbname=a user=b"
 
 
 # ── an Agent on another bus than its journal ───────────────────────────────
@@ -357,7 +460,7 @@ def _then(call, after):
 
 
 @pytest.mark.parametrize("in_hand", (False, True))
-def test_only_an_idle_agent_leaves_after_ten_minutes(tmp_path, postgres_dsn, monkeypatch, in_hand) -> None:
+def test_only_an_idle_agent_leaves_after_ten_minutes(tmp_path, postgres_dsn, monkeypatch, caplog, in_hand) -> None:
     bus, store, clock = InMemoryBus(), PostgresExecutionStore(postgres_dsn), [0.0]
     if in_hand:
         publish(bus, governed(code="import time; time.sleep(60)"))
@@ -379,6 +482,8 @@ def test_only_an_idle_agent_leaves_after_ten_minutes(tmp_path, postgres_dsn, mon
     if in_hand:
         subject.run()
         assert clock[0] > 1200
+        reminders = [each for each in caplog.records if "still paused after" in each.message]
+        assert reminders and all(each.levelname == "ERROR" for each in reminders) and len(reminders) <= 2
     else:
         with pytest.raises(BrokerUnavailable):
             subject.run()

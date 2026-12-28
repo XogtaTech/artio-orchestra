@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence, Tuple
 
 from artio_orchestra_core import ContractCodec, Ed25519BundleSigner, secretenv
 from artio_orchestra_core.health import mark_ready
@@ -65,6 +65,8 @@ REPORT_SECONDS = 30.0
 #: How long an Agent with no job in hand waits for a database or a broker that
 #: does not answer before it ends, and is started again.
 IDLE_OUTAGE_SECONDS = 600.0
+#: How often it says that it still waits.
+OUTAGE_REMINDER_SECONDS = 600.0
 #: The longest it waits before it asks again.
 OUTAGE_RETRY_SECONDS = 15.0
 #: How long Kafka tries a message before the Agent looks after its jobs again.
@@ -77,6 +79,9 @@ class _Outage:
     began_at: datetime
     reason: str
     retry_seconds: float = 0.5
+    #: Up to when the watches have been told that nobody looked.
+    counted: float = 0.0
+    said_at: float = 0.0
 
 
 def local_driver_for(
@@ -478,6 +483,9 @@ class AgentApplication:
         self._ready_file = ready_file
         self._running = True
         self._outage: Optional[_Outage] = None
+        # Since when, and why, it takes no work: what the heartbeats say.
+        self._no_work: Optional[Tuple[datetime, str]] = None
+        self._round_began = 0.0
         # When the local jobs are ended if they have not ended by themselves.
         self._stop_at: Optional[float] = None
 
@@ -523,9 +531,9 @@ class AgentApplication:
             # Of this process's own, such as its database: another will start,
             # and could not say how the jobs that run here end.
             LOGGER.error("the Agent stops: %s", type(error).__name__)
-            self._see_jobs_out()
+            self._see_jobs_out("it stops because of an error ({}) and waits for its jobs".format(type(error).__name__))
             raise
-        self._see_jobs_out()
+        self._see_jobs_out("it was told to stop and waits for its jobs")
 
     def _pause(self, error: Exception) -> None:
         """Wait for a database or a broker that does not answer.
@@ -538,12 +546,20 @@ class AgentApplication:
         reason = "{} does not answer ({})".format(
             "the message broker" if isinstance(error, BrokerUnavailable) else "the database", type(error).__name__)
         if self._outage is None:
-            self._outage = _Outage(now, datetime.now(timezone.utc), reason)
+            self._outage = _Outage(
+                now, datetime.now(timezone.utc), reason, counted=self._round_began, said_at=now)
             self._next_heartbeat = 0.0
             LOGGER.warning("paused: %s; no work is taken or started, and %d dispatch(es) are in hand",
                            reason, consumer.in_hand())
         outage = self._outage
         outage.reason = reason
+        self._no_work = (outage.began_at, reason)
+        if now - outage.said_at >= OUTAGE_REMINDER_SECONDS:
+            outage.said_at = now
+            LOGGER.error(
+                "still paused after %.0f minutes: %s. Look whether it runs and can be reached from here, and whether "
+                "this Agent's address, name and password for it are still right. A changed password file is read "
+                "again; for any other change, restart the Agent", (now - outage.since) / 60, reason)
         outage.retry_seconds = min(OUTAGE_RETRY_SECONDS, outage.retry_seconds * 2)
         if not consumer.in_hand() and now - outage.since >= IDLE_OUTAGE_SECONDS:
             raise error
@@ -564,8 +580,10 @@ class AgentApplication:
             self._settings.transport == "postgres" and self._settings.bus_database == self._settings.journal_database)
 
     def _round(self) -> None:
+        now = self._round_began = self._monotonic_clock()
         if self._outage is not None:
-            self._consumer.resume()
+            away, self._outage.counted = now - self._outage.counted, now
+            self._consumer.resume(away)
         self._send_heartbeat()
         self._take_cancellation()
         self._consumer.process_once()
@@ -579,15 +597,15 @@ class AgentApplication:
         if self._outage is not None:
             LOGGER.warning("goes on after %.0fs: %s no longer", self._monotonic_clock() - self._outage.since,
                            self._outage.reason.partition(" (")[0].replace("does not answer", "is away"))
-            self._outage = None
+            self._outage = self._no_work = None
             self._next_heartbeat = 0.0
 
     def _send_heartbeat(self) -> None:
         current = self._monotonic_clock()
         if self._heartbeat_reporter is not None and current >= self._next_heartbeat:
             try:
-                self._heartbeat_reporter.publish(**({} if self._outage is None else {
-                    "paused_since": self._outage.began_at, "paused_reason": self._outage.reason}))
+                self._heartbeat_reporter.publish(**({} if self._no_work is None else {
+                    "paused_since": self._no_work[0], "paused_reason": self._no_work[1]}))
             except TopicNotAvailable as error:
                 # An Agent started beside its cluster; the next one will do.
                 LOGGER.warning("heartbeat not sent: %s", error)
@@ -597,7 +615,7 @@ class AgentApplication:
         if self._cancellation_consumer is not None:
             self._cancellation_consumer.process_once()
 
-    def _see_jobs_out(self) -> None:
+    def _see_jobs_out(self, reason: str) -> None:
         """Wait for the local jobs and report them, before this process ends.
 
         Whoever has their dispatches next could not: a job is reported by the
@@ -615,6 +633,8 @@ class AgentApplication:
         if not isinstance(consumer, WorkConsumer):
             return
         consumer.stop_taking()
+        self._no_work = (datetime.now(timezone.utc), reason)
+        self._next_heartbeat = 0.0
         jobs = consumer.local_jobs()
         if jobs:
             LOGGER.info("no new work is taken; waiting for %d local job(s) to end%s", len(jobs), (

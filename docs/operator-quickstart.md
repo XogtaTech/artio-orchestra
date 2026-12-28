@@ -187,8 +187,18 @@ local jobs run on, and it takes no new work until the answer comes; restarting i
 nothing and costs those jobs. When only the journal's database is away, its heartbeat
 says so: the child is `PAUSED` in the health projection and the console, with
 `paused_since` and `paused_reason`. When the bus itself is away no heartbeat can arrive,
-and the child turns `STALE`; the Agent's log has `paused: ...` and, once it is over,
-`goes on after ...`.
+and the child turns `STALE`; the Agent's log has `paused: ...`, an error every ten
+minutes with what to look at, and, once it is over, `goes on after ...`.
+
+A server says that it refuses a password in its own language, and the Agent does not
+know them all. So a pause that does not end can also be a password that was changed: put
+the new one in the Agent's secret file, which is read again for each new connection, or
+restart the Agent.
+
+An Agent that takes no work because it is about to stop is `PAUSED` as well, with that as
+the reason, until its local jobs have ended. A child has one row: with several replicas
+it shows the one that reported last, so it can change to and fro while only one is
+paused.
 
 ## 6. Cancel
 

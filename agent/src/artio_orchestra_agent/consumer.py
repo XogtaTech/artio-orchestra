@@ -16,6 +16,7 @@ from artio_orchestra_core import (
     RuntimeType,
     WorkDispatch,
 )
+from artio_orchestra_identity.cloud_exchange import ExchangeError
 from artio_orchestra_kafka import ConsumerRetryCoordinator, DeadLetterPublisher, MessageBus, TopicNames
 from artio_orchestra_kafka.outage import is_outage
 from artio_orchestra_kafka.retry import quarantined
@@ -76,6 +77,11 @@ class ActiveExecution:
 
 LOGGER = logging.getLogger("artio_orchestra_agent.consumer")
 
+#: How long a run waits for a service that gives it its identity and does not
+#: answer, and how often that is asked.
+IDENTITY_WAIT_SECONDS = 3600.0
+IDENTITY_RETRY_SECONDS = 15.0
+
 
 class WorkConsumer:
     def __init__(
@@ -130,6 +136,9 @@ class WorkConsumer:
         self._stopping = False
         # Since when a lease of another process is seen to have run out.
         self._run_out: Dict[str, float] = {}
+        # Whose identity the service that gives it could not be asked for, since
+        # when, and when to ask again.
+        self._identity_away: Dict[str, Tuple[float, float]] = {}
         # When to look for cancellations that another replica was given.
         self._look_again = 0.0
         # When it was last said that a job is in other hands.
@@ -156,7 +165,7 @@ class WorkConsumer:
         return [message_id for message_id, active in self._active_executions.items() if active.finished is not None]
 
     def in_hand(self) -> int:
-        return len(self._active_executions)
+        return len(self._active_executions) + len(self._waiting)
 
     def tend(self) -> None:
         """While the database or the broker is away: see how the local jobs
@@ -173,9 +182,13 @@ class WorkConsumer:
                     self._conclude(active.work, active, result)
         self._stay_in_group()
 
-    def resume(self) -> None:
+    def resume(self, seconds: float = 0.0) -> None:
         """After an outage: hold on to what is still this process's. What
-        another has taken since is the first thing looked for."""
+        another has taken since is the first thing looked for. ``seconds``:
+        for how long nothing was looked at."""
+        self._local_conditions.paused(seconds)
+        # Whoever had these could renew its lease as little as this could.
+        self._run_out.clear()
         if self._execution_store is not None and self._lease is not None:
             self._execution_store.renew(self._owner, self._lease.seconds)
         self._look_again = 0.0
@@ -406,6 +419,8 @@ class WorkConsumer:
         if active is None:
             if self._stopping:
                 return None  # not acknowledged: the next process has it
+            if monotonic() < self._identity_away.get(work.envelope.message_id, (0.0, 0.0))[1]:
+                return None
             started_at = _utc_now_millis()
             if persisted is not None:
                 if self._in_other_hands(work, persisted):
@@ -541,11 +556,14 @@ class WorkConsumer:
                     credential_session = self._credential_sessions.open(plan)
                 if credential_session is not None:
                     plan = credential_session.plan
-            except ValueError as refused:
+            except (ValueError, ExchangeError, ConnectionError, TimeoutError) as refused:
+                self._local_resources.release(lease)
+                unavailable = getattr(refused, "unavailable", isinstance(refused, OSError))
+                if unavailable and self._wait_for_identity(work, record, refused):
+                    return None
                 # A refused identity (a token for another run, one already
                 # delivered, an expired one, an exchange this Agent cannot
                 # make) fails this run; the Agent goes on serving the rest.
-                self._local_resources.release(lease)
                 return self._never_started(
                     record, work, started_at, _REFUSED.format(refused), taken_before=started_before)
             except Exception:
@@ -662,7 +680,8 @@ class WorkConsumer:
         """
         message_id = outcome.envelope.correlation_id
         kept = b""
-        if self._execution_store is not None:
+        done = message_id in self._processed_message_ids  # all but the acknowledgement
+        if self._execution_store is not None and not done:
             encoded = self._codec.encode(outcome)
             kept = self._execution_store.finish(message_id, encoded)
             if kept is None:
@@ -672,16 +691,17 @@ class WorkConsumer:
                                message_id, outcome.job_id, outcome.status.value)
             elif kept != encoded:
                 outcome = self._codec.decode_outcome(kept)
-        if kept is not None:
+        if kept is not None and not done:
             self._reporter.publish(outcome)
-        if self._execution_store is not None and kept is not None:
-            self._execution_store.complete(message_id, outcome.ended_at or _utc_now_millis())
+            if self._execution_store is not None:
+                self._execution_store.complete(message_id, outcome.ended_at or _utc_now_millis())
+        self._processed_message_ids.add(message_id)
         if record is not None:
             self._acknowledge(record)
         self._release_active(message_id)
         self._waiting.pop(message_id, None)
         self._elsewhere.discard(message_id)
-        self._processed_message_ids.add(message_id)
+        self._identity_away.pop(message_id, None)
         return outcome if kept is not None else None
 
     def _let_go(self, work: WorkDispatch, record) -> None:
@@ -695,6 +715,22 @@ class WorkConsumer:
         self._waiting[work.envelope.message_id] = (work, record)
         self._elsewhere.add(work.envelope.message_id)
         return None
+
+    def _wait_for_identity(self, work: WorkDispatch, record, error: Exception) -> bool:
+        """Hold a run whose identity could not be had because the service that
+        gives it does not answer. The others go on: they may need another, or
+        none. False once that has taken an hour."""
+        message_id, now = work.envelope.message_id, monotonic()
+        since, _ = self._identity_away.get(message_id, (now, 0.0))
+        if now - since >= IDENTITY_WAIT_SECONDS:
+            return False
+        self._identity_away[message_id] = (since, now + IDENTITY_RETRY_SECONDS)
+        self._say(message_id, "the identity for dispatch %s of job %s cannot be had now ({}); it is asked for "
+                  "again".format(str(error).replace("%", "%%")), work)
+        if self._execution_store is not None:
+            self._execution_store.give_back(message_id, self._owner)
+        self._wait_for_another(work, record)
+        return True
 
     def _not_started(self, work: WorkDispatch, active: ActiveExecution, error: JobNotStarted) -> DriverResult:
         """How a run ends whose job the driver could not start."""
@@ -720,7 +756,7 @@ class WorkConsumer:
             persisted = self._execution_store.find(work.envelope.message_id)
             if persisted is None:
                 persisted = self._execution_store.start(
-                    work.envelope.message_id, run_id, work.launch_spec.runtime_type, started_at,
+                    work.envelope.message_id, run_id, work.launch_spec.runtime_type, started_at, held=True,
                     schedule_instance_id=work.schedule_instance_id, attempt_id=work.attempt_id,
                     attempt_number=work.attempt_number, parent_attempt_id=work.parent_attempt_id,
                     owner=self._owner, lease_seconds=self._lease.seconds if self._lease is not None else None,
@@ -756,7 +792,7 @@ class WorkConsumer:
             if active.resource_lease is None:
                 try:
                     active = self._activate_pending_fallback(message_id, active)
-                except ValueError as refused:
+                except (ValueError, ExchangeError) as refused:
                     # The fallback could not be given the run's identity:
                     # the run fails, the Agent goes on.
                     return self._finalize(
