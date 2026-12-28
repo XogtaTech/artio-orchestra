@@ -155,6 +155,28 @@ def test_a_control_file_is_marked_used_before_the_outcome_goes_out(tmp_path, pos
     assert [path.name for path in tmp_path.iterdir()] == ["day.ctl.used"]
 
 
+@pytest.mark.parametrize("published", (True, False))
+def test_a_dispatch_held_here_that_ended_in_another_replica_is_held_no_longer(tmp_path, postgres_dsn, published) -> None:
+    bus, request, store = InMemoryBus(), work_request(), PostgresExecutionStore(postgres_dsn)
+    publish(bus, replace(request, trigger_context=TriggerContext(
+        trigger_type=TriggerType.FILE_WATCH, triggered_at=NOW, scheduled_for=NOW,
+        details={"watch_path": str(tmp_path), "file_pattern": "*.csv"})))
+    consumer = agent(bus, Job(), store)
+    assert consumer.process_once() is None  # waits for its file
+    message_id = request.envelope.message_id
+    store.start(message_id, request.schedule_instance_id, request.launch_spec.runtime_type, NOW)
+    if published:
+        store.complete(message_id, NOW)
+    else:
+        store.finish(message_id, CODEC.encode(consumer._reporter.finished(
+            request, request.schedule_instance_id, NOW, NOW, DriverResult(exit_code=0))))
+
+    consumer.process_once()
+
+    assert consumer._waiting == {}
+    assert store.get(message_id).status == "COMPLETED"
+
+
 def test_a_cancelled_job_whose_outcome_was_not_published_stays_cancelled(postgres_dsn, monkeypatch) -> None:
     bus, request = InMemoryBus(), work_request()
     publish(bus, request)

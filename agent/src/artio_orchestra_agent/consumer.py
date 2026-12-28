@@ -187,6 +187,7 @@ class WorkConsumer:
             else None
         )
         if persisted is not None and persisted.status == "COMPLETED":
+            self._waiting.pop(work.envelope.message_id, None)
             self._acknowledge(record)
             return None
         if work.envelope.message_id in self._processed_message_ids:
@@ -427,6 +428,7 @@ class WorkConsumer:
         if self._execution_store is not None:
             self._execution_store.complete(message_id, outcome.ended_at or _utc_now_millis())
         self._release_active(message_id)
+        self._waiting.pop(message_id, None)
         self._processed_message_ids.add(message_id)
         if record is not None:
             self._acknowledge(record)
@@ -451,7 +453,6 @@ class WorkConsumer:
         that says nothing the Agent can run. Reported FAILED with the reason,
         journalled, and its dispatch acknowledged."""
         LOGGER.warning("dispatch %s for job %s failed: %s", work.envelope.message_id, work.job_id, reason)
-        self._waiting.pop(work.envelope.message_id, None)
         run_id = run_id or work.schedule_instance_id
         if self._execution_store is not None:
             persisted = self._execution_store.find(work.envelope.message_id)
