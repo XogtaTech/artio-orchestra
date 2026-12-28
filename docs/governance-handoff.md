@@ -178,6 +178,23 @@ sign with). Nothing is signed. The run ends by what the Agent can tell:
 
 `run_state.evidence_error` on the run says what was wrong with the evidence.
 
+**Every governed run that failed says whether its rows may be sent again**, with a
+bundle or without: `run_state.rows_must_not_be_resent`. It is `false`, and the run
+is retried as configured, only where nothing can have committed: the job never
+started, or it ended by itself and either every artio-run run it started says in
+its `run-state.json` that nothing committed, or it started none. It is `true` for
+everything else, among it:
+
+- a run of which an earlier attempt was started and nobody knows how that one
+  ended (another Agent process had it, or its machine was taken away), whatever
+  the last attempt says of its own;
+- a managed job that was submitted and failed: the Agent cannot see what it did;
+- a job the Agent stopped because of an error of its own;
+- a run whose bundle says so (`delivery.rows_must_not_be_resent`).
+
+The Master takes a governed failure without the field as `true`. Agents before
+v1.6.8 left it out where they could not tell.
+
 **The Master refused the bundle that arrived** (its signature, its dataset, a
 key that is not configured). A run reported as a success becomes
 `COMMITTED_PENDING`; one that failed stays `FAILED`. Its `evidence` is

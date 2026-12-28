@@ -2,19 +2,103 @@
 
 ## v1.6.8
 
-### Fixed: rows could be loaded twice when a run's identity was refused
+**Upgrade the Master first, then every Agent.** A Master of this version protects
+governed runs of earlier Agents too, and adds a column to the Agents' journal that
+an Agent's role may not be allowed to add. Between the two steps, a governed run
+that fails and whose Agent does not say whether its rows may be sent again is
+alerted on instead of retried: look at those alerts. Without the Agents' upgrade
+the rest of what follows is not cured.
 
-**Who is affected:** governed jobs with a runtime identity that Orchestra gets anew for each
-attempt (an exchanged workload token), and with a retry (`recovery_policy.restart` or a
-`RERUN` action). Every version before this one.
+### Fixed: rows could be loaded twice when a governed run was retried
 
-An Agent asks for the run's identity again when it takes a dispatch that an earlier Agent
-process had, and when it goes on elsewhere after the machine under a job was taken away. When
-the identity was refused there, the run was reported as one of which nothing had run, so the
-Master sent it again. The earlier attempt may have committed its rows, and a job that appends
-them would then have loaded them twice. Such a run now says that its rows must not be sent
-again: it has failed, is alerted on, and waits for a person. A run that is refused before any
-attempt is retried as configured, as before. This needs Agents of this version.
+**Who is affected:** governed jobs with a retry (`recovery_policy.restart` or a
+`RERUN` action), in every version before this one. A job that appends its rows
+could load them twice.
+
+The Master retries a failed run unless its Agent says that its rows must not be
+sent again (`run_state.rows_must_not_be_resent`). The Agent said the wrong thing,
+or nothing, in these cases. Each now says that they must not:
+
+- An earlier attempt at the run was started and nobody knows how it ended: another
+  Agent process had it, or the machine under it was taken away. The last attempt
+  answered for itself only, whether it failed by itself, could not be started, or
+  was refused its identity.
+- The job left its evidence bundle and then failed or was killed.
+- A managed job (Databricks, EMR, Glue and so on) was submitted and failed. The
+  Agent cannot see what it had committed.
+- The Agent stopped the job because of an error of its own.
+- The job started several `artio-run` runs, and one before the last had committed.
+
+Such a run has failed, is alerted on, and waits for a person: look in the
+destination, then run it again if nothing is there. The console says so on the run.
+A run is retried as configured only where nothing can have committed, which is the
+rule in docs/governance-handoff.md ("Evidence that is missing or refused").
+
+**The Master** takes a governed failure whose Agent does not say as one that must
+not be sent again, and so it does when the run's own bundle says it.
+
+### Fixed: a job ran again when its outcome could not be published
+
+**Who is affected:** every job, governed or not, on either transport.
+
+The Agent published a finished run's outcome first and wrote its journal
+afterwards. When publishing failed, or the Agent stopped in between, the job ran
+again from the start. The outcome, with its evidence, is now in the journal before
+it is published. The next to have the dispatch, the same process or another,
+publishes it from there and does not run the job. The same holds for a run that
+was cancelled.
+
+- `agent_executions` gets a column, `final_outcome`. The Master (PostgreSQL
+  transport) or the Agent adds it on its first start. An Agent whose role may not
+  add it logs a warning, and works as before until the Master has been upgraded.
+- When a dispatch ends in the dead letters because its outcome could not be
+  published at any attempt, replay it: `artio-orchestra dead-letter replay`
+  publishes the outcome, and nothing runs.
+- To go back to v1.6.7, stop the Agents once nothing is waiting to be published:
+  `SELECT message_id FROM agent_executions WHERE status = 'ACTIVE' AND
+  final_outcome IS NOT NULL` finds what is. An earlier Agent does not know the
+  column, and runs those jobs again. The column can stay.
+- A run's control file is marked used before its outcome is published. If an Agent
+  stopped between the two, the file could release the same window again.
+
+### Fixed: on Kafka, a job with a very long output ran again and its run never ended
+
+- Kafka takes messages up to 1 MB unless it is told otherwise, and a job's output
+  and error can be 1 MiB each. An outcome that Kafka refuses as too large is now
+  published with the last 32,768 characters of each. The job's log file has it all.
+
+### Fixed: a file watch that expired hid a run that had been started
+
+- When a dispatch was taken again and the file that had released it was gone, the
+  run ended `SKIPPED`, which says that nothing was attempted. It now ends `FAILED`,
+  says that an earlier Agent process had started it, and, if it is governed, is not
+  sent again.
+
+### Fixed: one failed question about a managed job cancelled it
+
+- A single error while the Agent asked for a remote job's status or result, such as
+  a network error, cancelled the job and stopped the Agent. The Agent now asks again
+  every 15 seconds for as long as it takes, and logs a warning each time. **A run
+  whose service never answers stays `RUNNING`**: watch for that warning, `could not
+  ask how the ... execution of dispatch ... is doing`.
+
+### Changed: a job without governance that runs `artio-run`
+
+- When it fails and its output carries `artio-run`'s first line, the Agent reads
+  that run's `run-state.json`, as it did on exit 3, and the run is retried only when
+  the file says that nothing committed. If the Agent cannot read the run directory,
+  such a run is no longer retried by itself.
+- Of any other job without governance Orchestra knows only the exit code. It is
+  retried as configured even when it was killed or timed out. Set `restart` or
+  `RERUN` only for a job that can be repeated (docs/job-onboarding.md, "Configure
+  recovery").
+
+### Known: a local job is run again when its Agent stops under it
+
+- When an Agent process ends while a local job runs, the next process is given the
+  dispatch and starts the job again; the first may still be running. That has not
+  changed. Stop an Agent only when none of its local jobs is running, or make sure
+  that they can be repeated.
 
 ## v1.6.7
 
