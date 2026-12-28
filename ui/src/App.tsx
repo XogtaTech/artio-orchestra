@@ -1015,7 +1015,7 @@ function RunEvidenceSummary({ run, evidence }: { run: Run; evidence: RunEvidence
       {state?.repeatable && <span>Declared repeatable</span>}
     </div>
     {(evidence.evidence === "REJECTED" || evidence.evidence === "MISSING") && state?.evidence_error && <p className="run-evidence-note">Evidence {evidence.evidence === "REJECTED" ? "refused" : "missing"}: {state.evidence_error}</p>}
-    {run.status === "COMMITTED_PENDING" && <p className="run-evidence-note">Rows committed · pending: {evidence.pending.length ? evidence.pending.join(", ") : "unknown"}. Do not rerun this window; deliver what is pending (artio-run evidence retry, then submit the bundle) and the run succeeds.</p>}
+    {run.status === "COMMITTED_PENDING" && <p className="run-evidence-note">Rows committed{evidence.pending.length ? ` · pending: ${evidence.pending.join(", ")}` : ""}. Do not rerun this window{evidence.pending.includes("evidence") ? "; deliver what is pending (artio-run evidence retry, then submit the bundle) and the run succeeds" : ""}.</p>}
     {(run.status === "COMMITTED_PENDING" || (run.status === "FAILED" && resend)) && state?.guidance && <p className="run-evidence-note">{state.guidance}</p>}
     {evidence.dq.length > 0 && <ul className="dq-list" aria-label="Data quality">
       {evidence.dq.map((item, index) => <li key={`${item.check}-${index}`}><span className={`status-text ${dqTone(item.verdict)}`}>{pretty(item.verdict)}</span> <strong>{item.check}</strong>{item.reason ? <small> — {item.reason}</small> : item.detail ? <small> — {item.detail}</small> : null}</li>)}

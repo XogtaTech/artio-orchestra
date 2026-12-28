@@ -155,11 +155,14 @@ class NotificationEnqueuer:
                 "or copied can have kept its time, and then releases nothing."
             ).format(_with_parameters(outcome), project_id, job_id)
         if outcome.status is OutcomeStatus.COMMITTED_PENDING:
-            body += (
-                ". Its rows are in the destination: do not run it again or resend them. "
-                "Deliver what is pending (artio-run evidence retry, then submit the bundle "
-                "to POST /projects/{}/runs/{}/evidence); the run then succeeds."
-            ).format(outcome.envelope.project_id, outcome.run_id)
+            body += ". Its rows are in the destination: do not run it again or resend them."
+            if state.get("guidance"):
+                body += " " + state["guidance"][:1024]
+            if not state or "evidence" in state["pending"]:
+                body += (
+                    " Deliver what is pending (artio-run evidence retry, then submit the bundle "
+                    "to POST /projects/{}/runs/{}/evidence); the run then succeeds."
+                ).format(outcome.envelope.project_id, outcome.run_id)
         self._outbox.enqueue(Notification(
             str(uuid5(NAMESPACE_URL, key)),
             outcome.envelope.project_id,

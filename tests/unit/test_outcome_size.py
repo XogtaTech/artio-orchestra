@@ -9,13 +9,14 @@ import pytest
 from artio_orchestra_agent.governance import GovernanceEvidenceCollector
 from artio_orchestra_agent.governance import GovernanceHandoffManager
 from artio_orchestra_agent.drivers import InterruptibleLocalCommandDriver
-from artio_orchestra_core import OutcomeStatus
+from artio_orchestra_core import ActionEvent, ActionType, JobAction, OutcomeStatus
 from artio_orchestra_core.outcome_attributes import EVIDENCE_KEY, RUN_STATE_KEY
 from artio_orchestra_identity.own_link import attributes_json
 from artio_orchestra_kafka import InMemoryBus, TopicNames
 from artio_orchestra_kafka.kafka_bus import MessageTooLarge
 from artio_orchestra_kafka.outcome_size import publish_outcome, shorter
 from artio_orchestra_agent import evidence as evidence_cli
+from artio_orchestra_master.actions import NotificationEnqueuer
 from artio_orchestra_master.dispatch_outbox import DispatchPublisher, DispatchPublisherRun
 from tests.unit.test_committed_pending import CODEC, SIGNER, Master, committed_pending_run, signed_bundle, spool
 from tests.unit.test_master_api import headers
@@ -143,6 +144,8 @@ def test_a_parameter_is_sent_whole_or_the_run_is_no_success() -> None:
     assert arrived.status is OutcomeStatus.COMMITTED_PENDING and attributes[RUN_STATE_KEY]["rows_must_not_be_resent"] is True
     assert not [name for name in arrived.outputs if name.startswith("param.")]
     assert "3 parameters (param.account_ids, param.business_date, param.huge)" in arrived.error
+    said = attributes[RUN_STATE_KEY]
+    assert said["pending"] == [] and "with Run now, and give them these. Don't run this job again." in said["guidance"]
 
     arrived, _ = sent(ended(OutcomeStatus.SUCCESS, outputs=day, downstream_signals=signals))
     assert arrived.status is OutcomeStatus.COMMITTED_PENDING and arrived.downstream_signals == []
@@ -204,3 +207,22 @@ def test_a_delivered_bundle_that_is_too_large_with_its_runs_output_still_arrives
 def test_only_an_outcome_is_made_shorter(postgres_dsn) -> None:
     assert TopicNames.is_outcomes(TopicNames.outcomes("xogta"))
     assert not TopicNames.is_outcomes(TopicNames.work("xogta", "finance"))
+
+
+@pytest.mark.parametrize("governed_run", (False, True))
+def test_the_alert_says_which_signals_are_missing_and_asks_for_a_bundle_only_where_there_is_one(governed_run) -> None:
+    run = ended(OutcomeStatus.SUCCESS, {"text": "x" * 1_200_000} if governed_run else None,
+                downstream_signals=["ledger.{:05}".format(n) for n in range(100_000)])
+    arrived, _ = sent(run)
+    alerts = []
+
+    class Outbox:
+        enqueue = staticmethod(alerts.append)
+
+    NotificationEnqueuer(Outbox())(JobAction(ActionEvent.FAILURE, ActionType.NOTIFY, parameters={"channel": "ops"}), arrived, 0)
+
+    [alert] = alerts
+    assert "100000 signals (ledger.00000, ledger.00001, ledger.00002, ...) were not sent" in alert.message
+    assert "Start the jobs that wait for them with Run now" in alert.message
+    assert ("submit the bundle" in alert.message) is governed_run
+    assert ("start by themselves, without what was not sent" in alert.message) is governed_run

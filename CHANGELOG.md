@@ -94,6 +94,10 @@ releases one run and its retry.
     and `error` names the first of them.
   - A run that succeeded, and whose bundle, parameters or signals were left out, is
     `COMMITTED_PENDING`: its alerts are sent, it is not run again, and what depends on it does not start.
+    `guidance` and the alert say what was not sent, and to start the jobs that wait for it with Run now.
+    Where its evidence is still to come and is delivered later, the run succeeds, and jobs that
+    depend on it start without what was not sent.
+- The alert and the console ask for an evidence bundle only when the evidence is what is pending.
 - **A control file with half a character in it, such as `"caf\ud83d"`, held its run up for ever.** Neither
   the Agent's journal nor a message takes such a text, and every attempt to report the run failed. It is
   written out as `\ud83d` in the outcome now.

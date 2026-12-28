@@ -140,6 +140,10 @@ dependants wait. The run's `evidence` says what is pending and artio-run's
 guidance. Rebuild the bundle with `artio-run evidence retry` and submit it
 (`python -m artio_orchestra_agent.evidence submit`); the run then succeeds.
 See [governance-handoff.md](governance-handoff.md#committed-evidence-pending-artio-run-exit-3).
+A run is that too when its signals or parameters were too large for one message of
+Kafka. Its `guidance` and its alert name them: start the jobs that wait for them with
+Run now, and do not run the job again. Where nothing else is pending there is no bundle to
+deliver, and the run stays as it is.
 
 **Evidence `REJECTED`**: the Master refused the run's evidence, and
 `run_state.evidence_error` says why. Fix the cause, then replay the run's dead

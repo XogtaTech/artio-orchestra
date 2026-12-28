@@ -125,14 +125,17 @@ def _how_it_ended(outcome: Outcome, parameters: bool = True) -> Outcome:
     evidence, state = said.get(EVIDENCE_KEY), said.get(RUN_STATE_KEY)
     inline = isinstance(evidence, dict) and "bundle" in evidence
     signals = outcome.downstream_signals if _size(outcome.downstream_signals) <= SHORTENED_BYTES else []
-    missing = []
+    missing, advice = [], []
     if outcome.downstream_signals and not signals:
         missing.append("{} signals ({}, ...)".format(
             len(outcome.downstream_signals), ", ".join(_start(each) for each in outcome.downstream_signals[:3])))
+        advice.append("{} were not sent. Start the jobs that wait for them with Run now.".format(missing[-1]))
     if not parameters:
         names = sorted(_parameters(outcome))
         missing.append("{} parameters ({}{})".format(
             len(names), ", ".join(_start(each) for each in names[:3]), ", ..." if len(names) > 3 else ""))
+        advice.append(
+            "{} were not sent. Start the jobs that depend on this one with Run now, and give them these.".format(missing[-1]))
     error = _end(outcome.error, 4 * _LAST_TEXT) if outcome.error else outcome.error
     if missing:
         error = "[artio-orchestra: too large for one message of Kafka, and not sent: {}. What depends on them does not run]{}".format(
@@ -161,6 +164,11 @@ def _how_it_ended(outcome: Outcome, parameters: bool = True) -> Outcome:
                     len(json.dumps(evidence["bundle"], ensure_ascii=False).encode("utf-8", "replace"))),
             })
             outstanding = [*outstanding, *(["evidence"] if "evidence" not in outstanding else [])]
+        if advice and status is OutcomeStatus.COMMITTED_PENDING:
+            state["guidance"] = " ".join([
+                "The rows are in the destination.", *advice, "Don't run this job again.",
+                *(["Once the evidence is delivered the run succeeds, and the jobs that depend on it start by themselves, "
+                   "without what was not sent."] if "evidence" in outstanding else [])])
         state["pending"] = outstanding if status is OutcomeStatus.COMMITTED_PENDING else []
         kept[RUN_STATE_KEY] = state
     if isinstance(said.get(EGRESS_PROXY_ATTRIBUTE), str):
