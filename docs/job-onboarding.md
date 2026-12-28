@@ -63,7 +63,9 @@ it out and in again, or copying it, can keep its old time, and then releases not
 Agent forgets a file 400 days after it last saw it.
 
 A watch of control files (`marker`) takes one for each dispatch, the oldest first, because
-a run has the parameters of one. Such a job cannot be started with "run now",
+a run has the parameters of one. With several replicas, or after an Agent was killed, a later
+file can be run before an earlier one that still waits for its dispatch: a job that needs
+its days in order has to look at the business date itself. Such a job cannot be started with "run now",
 which answers `409`: put the file in the watched directory.
 
 ## Add a trigger

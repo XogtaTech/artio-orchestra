@@ -143,7 +143,7 @@ class WatchArrivals:
                 if cursor.fetchone()[0] == watch.message_id:
                     cursor.execute(
                         "SELECT path FROM agent_watch_arrivals WHERE agent_id = %(agent)s "
-                        "AND project_id = %(project)s AND job_id = %(job)s AND message_id = '' ORDER BY path", values)
+                        "AND project_id = %(project)s AND job_id = %(job)s AND message_id = '' ORDER BY path COLLATE \"C\"", values)
                     asked = [row[0] for row in cursor.fetchall()]
             if arrivals:
                 cursor.execute(_SEEN, self._values(watch, arrivals))
@@ -180,7 +180,7 @@ class WatchArrivals:
         with self._connection() as cursor:
             cursor.execute(
                 "SELECT path, size, modified_ns FROM agent_watch_arrivals WHERE agent_id = %s AND project_id = %s "
-                "AND job_id = %s AND message_id = %s ORDER BY path",
+                "AND job_id = %s AND message_id = %s ORDER BY path COLLATE \"C\"",
                 (self._agent_id, watch.project_id, watch.job_id, message_id))
             return [Arrival(*row) for row in cursor.fetchall()]
 
