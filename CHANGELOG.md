@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.6.8
+
+### Fixed: rows could be loaded twice when a run's identity was refused
+
+**Who is affected:** governed jobs with a runtime identity that Orchestra gets anew for each
+attempt (an exchanged workload token), and with a retry (`recovery_policy.restart` or a
+`RERUN` action). Every version before this one.
+
+An Agent asks for the run's identity again when it takes a dispatch that an earlier Agent
+process had, and when it goes on elsewhere after the machine under a job was taken away. When
+the identity was refused there, the run was reported as one of which nothing had run, so the
+Master sent it again. The earlier attempt may have committed its rows, and a job that appends
+them would then have loaded them twice. Such a run now says that its rows must not be sent
+again: it has failed, is alerted on, and waits for a person. A run that is refused before any
+attempt is retried as configured, as before. This needs Agents of this version.
+
 ## v1.6.7
 
 ### Fixed: a failed run was retried without end
