@@ -52,7 +52,8 @@ def test_modify_waits_for_change_and_delete_waits_for_absence(tmp_path) -> None:
     modify_plan = plan(tmp_path, event="modify", stable_for=5)
 
     assert not modify.ready(modify_plan, NOW)
-    candidate.write_bytes(b"changed")
+    # Another size as well: two writes within one tick of a file system's clock have one time.
+    candidate.write_bytes(b"changed since")
     assert not modify.ready(modify_plan, NOW + timedelta(seconds=1))
     assert modify.ready(modify_plan, NOW + timedelta(seconds=6))
 
