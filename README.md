@@ -383,13 +383,15 @@ with a hashed handle. Who may change what is in
 
 ## What CI runs
 
-On every pull request and every push to `main` (`.github/workflows/ci.yml`):
+On every pull request, and once a week on `main` (`.github/workflows/ci.yml`):
 `ci/check.sh` — schema compatibility, the External Secrets contract, ruff,
 pytest, the UI's tests and build, and the Helm charts' lint — three times: on
 Python 3.11 against a PostgreSQL 17 service and against PostgreSQL 18, and on
 Python 3.13 against PostgreSQL 17, each with a single-node Apache Kafka 3.8
 (KRaft) service. It also builds the Master, Agent and runner images and runs
-a job in each runner. A change to Markdown alone skips all of this.
+a job in each runner. A change to Markdown alone skips all of this, and so does a
+merge whose pull request was green on the very same files (`ci/proved.sh`). A draft
+builds the Master and Agent images only, and runs the rest once it is marked ready.
 `ARTIO_ORCHESTRA_TEST_POSTGRES_DSN` and `ARTIO_ORCHESTRA_TEST_KAFKA_BOOTSTRAP`
 are set, so the PostgreSQL-backed and broker-backed suites run rather than skip. Python packages are installed
 from `constraints.txt`; actions are pinned to commit SHAs.

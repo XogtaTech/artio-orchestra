@@ -15,7 +15,11 @@ Compatibility resets:
 |---|---|---|---|
 | 2026-12-20 | `507a53223a57` | `COMMITTED_PENDING` added to the outcome contract's status enum (artio-run exit 3: rows committed, evidence pending). An enum symbol cannot be added FULL_TRANSITIVE. | The user's decision of 2026-12-20: there are no prior deployments, so the contract keeps no compatibility with earlier revisions. |
 
-The CI workflow runs the same script. Version tags also run `release.yml`, which
+The CI workflow runs the same script. `proved.sh` tells it whether a commit on
+`main` was already tested, by the pull request that it merged, and then nothing is
+run again; `proved-test.sh` is its test. Both are the same files as in artio-ingest.
+
+Version tags also run `release.yml`, which
 publishes multi-architecture Master and Agent images plus all four OCI Helm
 charts to GHCR. BuildKit emits SBOM and provenance attestations, and cosign
 applies keyless signatures to immutable image and chart digests.
