@@ -6,6 +6,7 @@ that failed by itself answered for an earlier one whose end nobody knows, and
 some failures said nothing at all.
 """
 
+import base64
 import json
 import sys
 import time
@@ -60,6 +61,7 @@ from tests.unit.test_committed_pending import (
     spool,
     write_run_state,
 )
+from tests.unit.test_master_api import headers
 from tests.unit.test_resumable_delivery import ROOT, SingleDeliveryBus, work_request
 
 SPECIFICATION = {
@@ -435,3 +437,70 @@ def test_a_watch_nothing_came_of_is_skipped(tmp_path, postgres_dsn) -> None:
     outcome = to_its_end(agent(bus, FailsByItself(tmp_path), PostgresExecutionStore(postgres_dsn)))
 
     assert outcome.status is OutcomeStatus.SKIPPED
+
+
+# ── a job that is declared repeatable ──────────────────────────────────────
+
+REPEATABLE_JOB = json.dumps({"artio_orchestra_governance": {**SPECIFICATION, "repeatable": True}}).encode()
+
+
+@pytest.mark.parametrize(("attributes", "job", "again"), (
+    ({RUN_STATE_KEY: {"rows_must_not_be_resent": True, "repeatable": True}}, REPEATABLE_JOB, True),
+    ({RUN_STATE_KEY: {"rows_must_not_be_resent": True, "repeatable": True}}, GOVERNED_JOB, True),  # changed since
+    ({RUN_STATE_KEY: {"rows_must_not_be_resent": True, "repeatable": False}}, REPEATABLE_JOB, False),
+    (None, REPEATABLE_JOB, True),  # from an Agent that doesn't know the declaration
+))
+def test_a_repeatable_job_is_retried_as_configured_whatever_it_committed(postgres_dsn, attributes, job, again) -> None:
+    calls, _ = acted_on(postgres_dsn, failed(attributes), job)
+
+    assert ("rerun" in calls) is again
+
+
+def test_the_agent_reports_what_the_job_declared(tmp_path) -> None:
+    for repeatable in (True, False):
+        bus = InMemoryBus()
+        publish(bus, governed(spot=True, repeatable=repeatable))
+        state = state_of(to_its_end(agent(bus, FailsByItself(tmp_path, preempted=True))))
+        assert (state["repeatable"], state["rows_must_not_be_resent"]) == (repeatable, True)
+
+
+def test_the_alert_says_how_to_start_the_run_again_on_purpose(postgres_dsn) -> None:
+    value = failed({RUN_STATE_KEY: {
+        "rows_must_not_be_resent": True, "repeatable": False, "bundle_received": False, "evidence": "failed",
+        "evidence_error": "it may still be running, as process 4711 on host-b"}})
+    _, [message] = acted_on(postgres_dsn, replace(value, outputs={"param.business_date": "2026-12-26", "stdout": "x"}))
+
+    for part in ("left no evidence: it may still be running, as process 4711", "look in the destination",
+                 "business_date=2026-12-26", "Run now", "POST /projects/finance/jobs/daily-ledger/runs"):
+        assert part in message
+
+
+def test_the_master_checks_the_declaration_and_the_audit_log_names_who_made_it(postgres_dsn) -> None:
+    master = Master(postgres_dsn)
+    environment = {
+        "environment_id": "prod", "name": "Production", "kind": "K8S_CLUSTER", "region": "eu",
+        "runtime_identity_ref": "irsa:finance", "serving_agents": ["finance-agent"]}
+    created = master.client.post("/projects/finance/environments", json=environment, headers=headers())
+    assert created.status_code in (200, 201), created.text
+
+    def job(**governance):
+        return {
+            "job_id": "ledger", "name": "Ledger", "job_type": "batch",
+            "launch_spec": {"runtime_type": "SHELL", "target_environment_ref": "prod", "execution_mode": "LOCAL_POD",
+                            "command": ["true"], "image": "host"},
+            "extra_attributes_base64": base64.b64encode(json.dumps(
+                {"artio_orchestra_governance": {**SPECIFICATION, **governance}}).encode()).decode()}
+
+    refused = master.client.post("/projects/finance/jobs", json=job(repeatable="yes"), headers=headers())
+    assert refused.status_code == 422 and "repeatable must be true or false" in refused.text
+    assert master.client.post("/projects/finance/jobs", json=job(), headers=headers()).status_code == 201
+    for version, repeatable in ((1, True), (2, True), (3, False)):
+        answer = master.client.put(
+            "/projects/finance/jobs/ledger", params={"expected_version": version},
+            json=job(repeatable=repeatable), headers=headers())
+        assert answer.status_code == 200, answer.text
+
+    paths = [record["path"] for record in master.client.get("/projects/finance/audit", headers=headers()).json()]
+    assert sorted(path for path in paths if "jobs" in path) == sorted([
+        "/projects/finance/jobs", "/projects/finance/jobs", "/projects/finance/jobs/ledger",
+        "/projects/finance/jobs/ledger?repeatable=true", "/projects/finance/jobs/ledger?repeatable=false"])

@@ -365,7 +365,7 @@ function JobsPage({ jobs, schedules, environments, calendars, onCreate, onSchedu
   <Panel title="Registered jobs">
     <div className="filter-bar jobs-toolbar"><label htmlFor="job-search">Search jobs</label><input id="job-search" placeholder="Job, name, runtime or environment…" value={search} onChange={(event) => setSearch(event.target.value)} />{search && <button className="secondary-button" onClick={() => setSearch("")}>Clear search</button>}<span className="result-count" role="status">{filtered.length} of {jobs.length} jobs</span></div>
     {filtered.length ? <div className="table-scroll"><table><thead><tr><th>Job</th><th>Runtime</th><th>Environment</th><th>Schedule</th><th>Priority</th><th>State</th><th>Actions</th></tr></thead><tbody>
-      {filtered.map((job) => { const schedule = byJob.get(job.job_id); return <tr key={job.job_id}><td><strong>{job.name}</strong><small>{job.job_id}</small></td><td>{pretty(job.launch_spec.runtime_type)}</td><td>{job.launch_spec.target_environment_ref}</td><td>{schedule ? scheduleLabel(schedule) : "Not scheduled"}</td><td>{job.priority}</td><td><span className={`status-text ${job.enabled ? "success" : "muted"}`}>{job.enabled ? "✓ Enabled" : "— Disabled"}</span></td><td><div className="table-actions">{schedule && job.enabled && <RunNow jobId={job.job_id} onRun={onRun} />}<JobActivation job={job} onSetEnabled={onSetEnabled} />{schedule && <ScheduleDelete jobId={job.job_id} version={schedule.version} onDelete={onDeleteSchedule} />}</div></td></tr>; })}
+      {filtered.map((job) => { const schedule = byJob.get(job.job_id); return <tr key={job.job_id}><td><strong>{job.name}</strong><small>{job.job_id}</small>{repeatable(job) !== undefined && <small>{repeatable(job) ? "Repeatable" : "Not repeatable"}</small>}</td><td>{pretty(job.launch_spec.runtime_type)}</td><td>{job.launch_spec.target_environment_ref}</td><td>{schedule ? scheduleLabel(schedule) : "Not scheduled"}</td><td>{job.priority}</td><td><span className={`status-text ${job.enabled ? "success" : "muted"}`}>{job.enabled ? "✓ Enabled" : "— Disabled"}</span></td><td><div className="table-actions">{schedule && job.enabled && <RunNow jobId={job.job_id} onRun={onRun} />}<JobActivation job={job} onSetEnabled={onSetEnabled} />{schedule && <ScheduleDelete jobId={job.job_id} version={schedule.version} onDelete={onDeleteSchedule} />}</div></td></tr>; })}
     </tbody></table></div> : <Empty message={query ? "No jobs match your search. Try a job name, runtime or environment." : "No job definitions are registered."} />}
   </Panel></>;
 }
@@ -1010,7 +1010,8 @@ function RunEvidenceSummary({ run, evidence }: { run: Run; evidence: RunEvidence
       {evidence.native_run_id && <small>artio-run {evidence.native_run_id}</small>}
       {(delivery?.data ?? state?.data) && <span>Data {pretty(delivery?.data ?? state?.data ?? "")}</span>}
       {(delivery?.checkpoint ?? state?.checkpoint) && <span>Checkpoint {pretty(delivery?.checkpoint ?? state?.checkpoint ?? "")}</span>}
-      {resend && <strong className="status-text warning">Rows must not be resent</strong>}
+      {resend && !(run.status === "FAILED" && state?.repeatable) && <strong className="status-text warning">Rows must not be resent</strong>}
+      {state?.repeatable && <span>Declared repeatable</span>}
     </div>
     {(evidence.evidence === "REJECTED" || evidence.evidence === "MISSING") && state?.evidence_error && <p className="run-evidence-note">Evidence {evidence.evidence === "REJECTED" ? "refused" : "missing"}: {state.evidence_error}</p>}
     {run.status === "COMMITTED_PENDING" && <p className="run-evidence-note">Rows committed · pending: {evidence.pending.length ? evidence.pending.join(", ") : "unknown"}. Do not rerun this window; deliver what is pending (artio-run evidence retry, then submit the bundle) and the run succeeds.</p>}
@@ -1027,6 +1028,18 @@ function scheduleLabel(schedule: Schedule) { return schedule.time_trigger?.cron 
 function duration(value?: number) { if (value === undefined) return "—"; if (value < 1000) return `${value} ms`; return `${(value / 1000).toFixed(value < 10000 ? 1 : 0)} s`; }
 function weekdayName(value: number) { return ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][value] ?? String(value); }
 function pretty(value: string) { return value.toLowerCase().replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()); }
+
+/** Whether a governed job declares that a run of it can be repeated without
+ *  harm: a run that may have loaded rows is then sent again by itself.
+ *  Undefined for a job without governance, which declares nothing. */
+export function repeatable(job: Pick<Job, "extra_attributes_base64">): boolean | undefined {
+  try {
+    const governance = JSON.parse(atob(job.extra_attributes_base64)).artio_orchestra_governance;
+    return governance && typeof governance === "object" ? governance.repeatable === true : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export function encodeExtraAttributes(raw: string) {
   const trimmed = raw.trim();

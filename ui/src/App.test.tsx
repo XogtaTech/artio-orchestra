@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, buildDependency, buildEventTriggers } from "./App";
+import { App, buildDependency, buildEventTriggers, repeatable } from "./App";
 
 afterEach(() => {
   cleanup();
@@ -171,7 +171,7 @@ describe("Artio Orchestra dashboard", () => {
       { ...base, run_id: "run-second-attempt", correlation_id: "dispatch-4", status: "FAILED", exit_code: 1, evidence: {
         evidence: "DELIVERED", agent_id: "agent-a", native_run_id: "r-43", pending: [], dq: [],
         delivery: { data: "not_committed", checkpoint: "not_applicable", rows_must_not_be_resent: false },
-        run_state: { rows_must_not_be_resent: true, guidance: "An earlier attempt at this run was started, and how it ended is not known.", pending: [] },
+        run_state: { rows_must_not_be_resent: true, repeatable: false, guidance: "An earlier attempt at this run was started, and how it ended is not known.", pending: [] },
       } },
       { ...base, run_id: "run-delivered", correlation_id: "dispatch-2", status: "SUCCESS", evidence: {
         evidence: "DELIVERED", agent_id: "agent-a", native_run_id: "r-42", pending: [], run_state: null,
@@ -217,6 +217,15 @@ describe("Artio Orchestra dashboard", () => {
     expect(within(dq).getByText(/first run/)).toBeInTheDocument();
     expect(screen.getByText("Delivered")).toBeInTheDocument();
     expect(screen.getByText("Data Committed")).toBeInTheDocument();
+  });
+
+  it("says which governed jobs are declared repeatable", () => {
+    const job = (value: unknown) => ({ extra_attributes_base64: btoa(JSON.stringify(value)) });
+    expect(repeatable(job({ artio_orchestra_governance: { repeatable: true } }))).toBe(true);
+    expect(repeatable(job({ artio_orchestra_governance: {} }))).toBe(false);
+    expect(repeatable(job({ artio_orchestra_governance: { repeatable: "true" } }))).toBe(false);
+    expect(repeatable(job({ dataset: "ledger" }))).toBeUndefined();
+    expect(repeatable({ extra_attributes_base64: "" })).toBeUndefined();
   });
 
   it("carries opaque extra attributes from the job editor", async () => {

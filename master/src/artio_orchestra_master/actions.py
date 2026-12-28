@@ -112,6 +112,14 @@ class ForceDownstreamEnqueuer:
         ))
 
 
+def _with_parameters(outcome: Outcome) -> str:
+    """The parameters a run had, as whoever starts it again gives them."""
+    parameters = ", ".join(
+        "{}={}".format(name[len("param."):], value) for name, value in sorted((outcome.outputs or {}).items())
+        if name.startswith("param."))
+    return "with this run's parameters ({})".format(parameters[:512]) if parameters else "it had no parameters"
+
+
 class NotificationEnqueuer:
     def __init__(self, outbox) -> None:
         self._outbox = outbox
@@ -126,19 +134,25 @@ class NotificationEnqueuer:
             action_index,
         )
         body = "Run {} ended with {}".format(outcome.run_id, outcome.status.value)
-        evidence_error = (run_evidence.run_state(outcome) or {}).get("evidence_error")
+        state = run_evidence.run_state(outcome) or {}
+        evidence_error = state.get("evidence_error")
         if evidence_error and outcome.status in (OutcomeStatus.COMMITTED_PENDING, OutcomeStatus.FAILED):
-            body += ". Its evidence is not accepted: {}".format(evidence_error[:512])
+            body += ". {}: {}".format(
+                "Its evidence is not accepted" if state.get("evidence") == "rejected" else "It left no evidence",
+                evidence_error[:512])
         stage = action.parameters.get("stage")
         if stage == "retried":
             body += ". It is retried once"
         elif stage == "final" and outcome.attempt_number > 0:
             body += ". That was its retry: the run has failed for good"
         if run_evidence.may_have_committed(outcome):
+            project_id, job_id = outcome.envelope.project_id, outcome.job_id
             body += (
-                ". It may have committed rows, so nothing was run again. Look in the destination "
-                "before you do."
-            )
+                ". It may have committed rows, so nothing was run again. Make sure that the job no longer runs, "
+                "and look in the destination. If the rows are there, there is nothing to send. If they are not, "
+                "start the job again on purpose, {}: Run now in the console, or POST /projects/{}/jobs/{}/runs; "
+                "for a job that waits for a file, put the file there again."
+            ).format(_with_parameters(outcome), project_id, job_id)
         if outcome.status is OutcomeStatus.COMMITTED_PENDING:
             body += (
                 ". Its rows are in the destination: do not run it again or resend them. "
@@ -273,7 +287,7 @@ class PostRunActionExecutor:
         job = getattr(scheduled, "job", None)
         # An Agent before v1.6.8 can say nothing at all of a governed run it lost.
         outcome = run_evidence.judged(
-            outcome, governed=run_evidence.is_governed(getattr(job, "extra_attributes", b"")))
+            outcome, job_attributes=getattr(job, "extra_attributes", b""))
         policy = getattr(job, "recovery_policy", None)
         policy_actions = policy.actions_for(outcome) if policy is not None else ()
         actions = tuple(scheduled.actions) + policy_actions
