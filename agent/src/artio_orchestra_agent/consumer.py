@@ -235,6 +235,11 @@ class WorkConsumer:
                     LOGGER.info("holding dispatch %s for job %s until its condition is met (%s)",
                                 work.envelope.message_id, work.job_id, plan.trigger_context.trigger_type.value)
                     duplicate = self._already_watching(work)
+                    if duplicate is not None and persisted is not None:
+                        return self._never_started(
+                            record, work, started_at, _LOST.format(
+                                "already watching for this job in dispatch {}".format(duplicate)),
+                            taken_before=True)
                     if duplicate is not None:
                         # One watcher per job: a second dispatch of a job this
                         # Agent is already holding for the same condition
@@ -256,6 +261,11 @@ class WorkConsumer:
                     self._waiting[work.envelope.message_id] = (work, record)
                     return None
             except WatchExpired as expired:
+                if persisted is not None:
+                    # Its file came once and released it, so it is no watch
+                    # that nothing came of: the job may have run.
+                    return self._never_started(
+                        record, work, started_at, _LOST.format(expired), taken_before=True)
                 LOGGER.info("dispatch %s for job %s expired: %s", work.envelope.message_id, work.job_id, expired)
                 self._waiting.pop(work.envelope.message_id, None)
                 outcome = self._reporter.skipped(
@@ -696,6 +706,7 @@ class WorkConsumer:
 
 _NOT_STARTED = "the job could not be started: {}"
 _REFUSED = "the run's identity was refused: {}"
+_LOST = "an earlier Agent process had started this run, and how it ended is not known; not started again: {}"
 
 
 def _never_ran(reason: str) -> DriverResult:

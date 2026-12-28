@@ -38,6 +38,8 @@ from artio_orchestra_core import (
     OutcomeStatus,
     RuntimeResources,
     RuntimeType,
+    TriggerContext,
+    TriggerType,
 )
 from artio_orchestra_kafka import InMemoryBus, TopicNames
 from artio_orchestra_master import run_evidence
@@ -57,7 +59,7 @@ from tests.unit.test_committed_pending import (
     spool,
     write_run_state,
 )
-from tests.unit.test_resumable_delivery import ROOT, work_request
+from tests.unit.test_resumable_delivery import ROOT, SingleDeliveryBus, work_request
 
 SPECIFICATION = {
     "dataset_id": "finance.daily-ledger", "identity_audit_handle": "irsa:finance-runner",
@@ -360,3 +362,50 @@ def test_a_failed_run_whose_evidence_is_refused_says_it_as_well() -> None:
     refused = run_evidence.rejected(failed({EVIDENCE_KEY: {"schema_version": "1.0.0"}}), "no such dataset")
 
     assert run_evidence.run_state(refused)["rows_must_not_be_resent"] is True
+
+
+# ── a file watch whose run was started before ──────────────────────────────
+
+
+def watching(directory, request):
+    return replace(request, trigger_context=TriggerContext(
+        trigger_type=TriggerType.FILE_WATCH, triggered_at=request.envelope.timestamp,
+        scheduled_for=request.envelope.timestamp,
+        details={"watch_path": str(directory), "file_pattern": "*.csv", "timeout": "1"}))
+
+
+def test_a_watch_that_expires_after_its_run_was_started_is_not_skipped(tmp_path, postgres_dsn) -> None:
+    """The first process released it on a file that has gone since."""
+    bus, store = InMemoryBus(), PostgresExecutionStore(postgres_dsn)
+    request = watching(tmp_path, governed())
+    publish(bus, request)
+    store.start(request.envelope.message_id, "run-1", request.launch_spec.runtime_type, request.envelope.timestamp)
+
+    outcome = to_its_end(agent(bus, FailsByItself(tmp_path), store))
+
+    assert state_of(outcome)["rows_must_not_be_resent"] is True
+    assert "how it ended is not known" in outcome.error and "timed out" in outcome.error
+
+
+def test_nor_is_it_when_another_dispatch_of_the_job_is_watching(tmp_path, postgres_dsn, monkeypatch) -> None:
+    bus, store = SingleDeliveryBus(), PostgresExecutionStore(postgres_dsn)
+    waits, started = watching(tmp_path, governed()), watching(tmp_path, governed())
+    publish(bus, waits)
+    consumer = agent(bus, FailsByItself(tmp_path), store)
+    assert consumer.process_once() is None
+    store.start(started.envelope.message_id, "run-1", started.launch_spec.runtime_type, started.envelope.timestamp)
+
+    monkeypatch.setattr(consumer, "_acknowledge", lambda record: None)  # this bus takes them in order only
+
+    outcome = consumer._start_or_wait(started, None)
+
+    assert state_of(outcome)["rows_must_not_be_resent"] is True
+
+
+def test_a_watch_nothing_came_of_is_skipped(tmp_path, postgres_dsn) -> None:
+    bus = InMemoryBus()
+    publish(bus, watching(tmp_path, governed()))
+
+    outcome = to_its_end(agent(bus, FailsByItself(tmp_path), PostgresExecutionStore(postgres_dsn)))
+
+    assert outcome.status is OutcomeStatus.SKIPPED
