@@ -14,6 +14,7 @@ from artio_orchestra_core import (
     WorkDispatch,
 )
 from artio_orchestra_kafka import MessageBus, TopicNames
+from artio_orchestra_kafka.kafka_bus import MessageTooLarge
 
 from artio_orchestra_identity.own_link import with_egress_proxy_attribute
 from artio_orchestra_agent.drivers import DriverResult
@@ -29,6 +30,10 @@ from artio_orchestra_agent.run_state import (
 
 
 LOGGER = logging.getLogger(__name__)
+
+#: What is kept of the end of a job's output, and of anything else it said, in
+#: an outcome that Kafka refuses as too large. It says last how it ended.
+SHORTENED_CHARACTERS = 32_768
 
 
 def _not_before(started_at: datetime, ended_at: datetime) -> datetime:
@@ -216,11 +221,22 @@ class OutcomeReporter:
         )
 
     def publish(self, outcome: Outcome) -> Outcome:
-        self._bus.publish(
-            TopicNames.outcomes(self._tenant_id),
-            outcome.envelope.project_id,
-            self._codec.encode(outcome),
-        )
+        topic, project_id = TopicNames.outcomes(self._tenant_id), outcome.envelope.project_id
+        try:
+            self._bus.publish(topic, project_id, self._codec.encode(outcome))
+        except MessageTooLarge:
+            # The job's output and its error can be 1 MiB each, which is all
+            # that Kafka takes in one message by default. The run has ended,
+            # and that must arrive.
+            LOGGER.warning(
+                "the outcome of dispatch %s for job %s is too large for Kafka: only the end of the job's output "
+                "is reported", outcome.envelope.correlation_id, outcome.job_id)
+            outcome = replace(
+                outcome,
+                error=_shortened(outcome.error) if outcome.error else outcome.error,
+                outputs={name: _shortened(value) for name, value in outcome.outputs.items()},
+            )
+            self._bus.publish(topic, project_id, self._codec.encode(outcome))
         return outcome
 
     def _publish(self, *arguments) -> Outcome:
@@ -270,6 +286,13 @@ class OutcomeReporter:
             produced_datasets=result.produced_datasets if result else [],
             downstream_signals=result.downstream_signals if result else [],
         )
+
+
+def _shortened(text: str) -> str:
+    if len(text) <= SHORTENED_CHARACTERS:
+        return text
+    return "...[artio-orchestra: too large to report in full; the last {} characters follow]\n{}".format(
+        SHORTENED_CHARACTERS, text[-SHORTENED_CHARACTERS:])
 
 
 def _failed_state(

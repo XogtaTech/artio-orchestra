@@ -383,3 +383,18 @@ def test_publishing_to_a_topic_that_does_not_exist_is_told_apart(raised) -> None
         with pytest.raises(RuntimeError) as failure:
             bus.publish("heartbeats", "p", b"")
         assert not isinstance(failure.value, TopicNotAvailable)
+
+
+@pytest.mark.parametrize("raised", (True, False))
+def test_a_message_kafka_will_never_take_is_told_apart(raised) -> None:
+    from artio_orchestra_kafka.kafka_bus import MessageTooLarge
+
+    class Producer(FakeProducer):
+        def produce(self, topic, key, value, on_delivery):
+            if raised:  # over the client's own limit; the broker's comes back as a delivery error
+                raise RuntimeError(FakeError("MSG_SIZE_TOO_LARGE"))
+            on_delivery(FakeError("MSG_SIZE_TOO_LARGE"), None)
+
+    bus = KafkaBus(kafka_config(), Producer(), lambda properties: FakeConsumer(properties, None))
+    with pytest.raises(MessageTooLarge):
+        bus.publish("outcomes", "p", b"")

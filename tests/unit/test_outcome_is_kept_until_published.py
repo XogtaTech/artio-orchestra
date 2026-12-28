@@ -15,6 +15,7 @@ from artio_orchestra_agent import DriverResult, PostgresExecutionStore
 from artio_orchestra_agent.governance import EVIDENCE_KEY, GovernanceHandoffManager
 from artio_orchestra_core import CancelExecution, OutcomeStatus, RuntimeType, TriggerContext, TriggerType
 from artio_orchestra_kafka import InMemoryBus, TopicNames
+from artio_orchestra_kafka.kafka_bus import MessageTooLarge
 from artio_orchestra_kafka.postgres_bus import PostgresBus
 from tests.unit.test_committed_pending import CODEC, signed_bundle, spool
 from tests.unit.test_resumable_delivery import SingleDeliveryBus, work_request
@@ -171,6 +172,34 @@ def test_a_cancelled_job_whose_outcome_was_not_published_stays_cancelled(postgre
     outcome = agent(bus, job, PostgresExecutionStore(postgres_dsn)).process_once()
 
     assert (outcome.status, job.runs) == (OutcomeStatus.CANCELLED, 0)
+
+
+def test_an_outcome_too_large_for_kafka_goes_out_with_the_end_of_the_output(postgres_dsn, monkeypatch) -> None:
+    """Kafka refuses it however often it is sent, so its run never ended."""
+    class Chatty(Job):
+        def advance(self, plan):
+            result = super().advance(plan)
+            return result and replace(result, exit_code=1, outputs={"stdout": "x" * 1_000_000}, error="y" * 1_000_000 + "why")
+
+    bus, request = InMemoryBus(), governed()
+    publish(bus, request)
+    publish_to = bus.publish
+
+    def limited(topic, key, value):
+        if len(value) > 1_000_000:
+            raise MessageTooLarge("Message size too large")
+        return publish_to(topic, key, value)
+
+    monkeypatch.setattr(bus, "publish", limited)
+    consumer = agent(bus, Chatty(), PostgresExecutionStore(postgres_dsn))
+    assert consumer.process_once() is None
+
+    assert consumer.process_once() is not None
+
+    [outcome] = finals(bus)
+    assert outcome.status is OutcomeStatus.FAILED
+    assert outcome.error.endswith("why") and "too large to report" in outcome.error
+    assert len(outcome.outputs["stdout"]) < 40_000
 
 
 # ── the journal's table ────────────────────────────────────────────────────
