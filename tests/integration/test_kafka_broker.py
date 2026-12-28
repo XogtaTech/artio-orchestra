@@ -9,7 +9,7 @@ import pytest
 
 from artio_orchestra_agent import DriverResult, OutcomeReporter, WorkConsumer
 from artio_orchestra_agent.heartbeat import ChildHeartbeatReporter
-from artio_orchestra_core import ContractCodec
+from artio_orchestra_core import ContractCodec, OutcomeStatus
 from artio_orchestra_kafka import (
     ConsumerRetryCoordinator,
     ConsumerRetrySettings,
@@ -17,6 +17,7 @@ from artio_orchestra_kafka import (
     KafkaClientConfig,
     TopicNames,
 )
+from artio_orchestra_kafka.outcome_size import publish_outcome
 from artio_orchestra_master.consumer_retries import PostgresConsumerRetryStore
 from artio_orchestra_master.heartbeats import HeartbeatConsumer, PostgresHeartbeatStore
 from tests.integration.test_local_orchestration import work_request
@@ -354,3 +355,24 @@ def test_real_kafka_a_process_started_before_its_topics_reads_them_when_they_app
             writer.close()
     finally:
         bus.close()
+
+
+@pytest.mark.parametrize(("status", "bundle", "ends"), (
+    (OutcomeStatus.FAILED, {"text": "\u20ac" * 170_000}, OutcomeStatus.FAILED),
+    (OutcomeStatus.SUCCESS, {"text": "x" * 1_200_000}, OutcomeStatus.COMMITTED_PENDING),
+))
+def test_real_kafka_takes_how_a_run_ended_whatever_came_with_it(status, bundle, ends) -> None:
+    from tests.unit.test_outcome_size import ended
+
+    tenant = "size-{}".format(uuid4().hex[:12])
+    topic, codec = TopicNames.outcomes(tenant), ContractCodec(REPOSITORY_ROOT)
+    letters = "\U0001f600" * 262_144
+    bus = KafkaBus(kafka_config(), poll_timeout_seconds=0.2)
+    with provision_topics(topic):
+        try:
+            publish_outcome(bus, codec, topic, "finance", ended(
+                status, bundle, {}, error=letters, outputs={"stdout": letters, "stderr": letters}))
+            arrived = codec.decode_outcome(poll_required(bus, topic, "size-{}".format(uuid4().hex)).value)
+            assert arrived.status is ends
+        finally:
+            bus.close()

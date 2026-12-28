@@ -60,6 +60,7 @@ from artio_orchestra_identity.oidc_issuer import (
     jwks_document,
     load_public_keys,
 )
+from artio_orchestra_identity.own_link import attributes_json
 from artio_orchestra_kafka import TopicNames
 from artio_orchestra_master import run_evidence
 from artio_orchestra_master.dispatch_outbox import (
@@ -2715,7 +2716,7 @@ def create_api(
                     status_code=status.HTTP_409_CONFLICT, detail="project {} has no tenant".format(project_id),
                 ) from error
         canonical = canonical_bundle(payload.bundle)
-        if len(canonical) > run_evidence.MAXIMUM_INLINE_BUNDLE_BYTES:
+        if len(attributes_json(payload.bundle)) > run_evidence.MAXIMUM_INLINE_BUNDLE_BYTES:
             raise HTTPException(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail="the bundle is larger than {} bytes".format(run_evidence.MAXIMUM_INLINE_BUNDLE_BYTES),
@@ -2734,17 +2735,13 @@ def create_api(
                 target="master.outcome-consumer",
                 project_id=project_id,
                 tenant_id=tenant_id,
-                extra_attributes=json.dumps(
-                    {
-                        run_evidence.EVIDENCE_KEY: {
-                            "schema_version": "1.0.0",
-                            "attestation": attestation,
-                            "bundle": payload.bundle,
-                        }
-                    },
-                    separators=(",", ":"),
-                    sort_keys=True,
-                ).encode("utf-8"),
+                extra_attributes=attributes_json({
+                    run_evidence.EVIDENCE_KEY: {
+                        "schema_version": "1.0.0",
+                        "attestation": attestation,
+                        "bundle": payload.bundle,
+                    }
+                }),
             ),
             job_id=run.job_id,
             run_id=run.run_id,

@@ -154,7 +154,7 @@ class GovernanceEvidenceCollector:
             return _with_run_state(run_state, producer_attributes)
         try:
             try:
-                stat = handoff.evidence_path.stat()
+                handoff.evidence_path.stat()
             except FileNotFoundError:
                 if not committed_pending:
                     raise
@@ -169,7 +169,7 @@ class GovernanceEvidenceCollector:
             with handoff.evidence_path.open(encoding="utf-8") as stream:
                 bundle = json.load(stream)
             _validate_bundle(bundle)
-            evidence = self.attest(bundle, stat.st_size, handoff.evidence_path, handoff.evidence_uri)
+            evidence = self.attest(bundle, handoff.evidence_path, handoff.evidence_uri)
             payload = {EVIDENCE_KEY: evidence}
             if run_state is not None:
                 state = {**_state_for_bundle(run_state, bundle), "bundle_received": True}
@@ -197,19 +197,20 @@ class GovernanceEvidenceCollector:
     def attest(
         self,
         bundle: Mapping[str, object],
-        size: int,
         path: Optional[Path] = None,
         evidence_uri: Optional[str] = None,
     ) -> dict:
         """The signed evidence descriptor for a bundle: inline when it is
-        small and no durable URI was asked for, published otherwise."""
+        small and no durable URI was asked for, published otherwise. What
+        counts is its size as it is sent, not that of its file: a number can
+        be longer, and white space is left out."""
         if self._signer is None:
             raise ValueError("governance evidence signer is not configured")
         evidence = {
             "schema_version": HANDOFF_SCHEMA_VERSION,
             "attestation": self._signer.sign(bundle),
         }
-        if size <= self._maximum_bytes and evidence_uri is None:
+        if evidence_uri is None and len(attributes_json(bundle)) <= self._maximum_bytes:
             evidence["bundle"] = bundle
             return evidence
         if evidence_uri is None or self._uri_publisher is None or path is None:

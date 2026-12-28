@@ -467,10 +467,11 @@ class SchedulerApplication:
             workload_meter = _workload_meter(settings)
             self._closeables.append(workload_meter)
             self._worker_metrics = metrics
+            codec = ContractCodec(settings.repository_root)
             dispatcher = Dispatcher(
                 registry,
                 bus,
-                ContractCodec(settings.repository_root),
+                codec,
                 identity_broker=identity_broker or _identity_broker(),
                 outbox=outbox,
                 workload_meter=workload_meter,
@@ -481,7 +482,7 @@ class SchedulerApplication:
                 states,
                 ledger,
                 manual_runs=ManualRunProcessor(schedules, run_requests, dispatcher, states),
-                dispatch_publisher=DispatchPublisher(outbox, bus),
+                dispatch_publisher=DispatchPublisher(outbox, bus, codec=codec),
                 max_catchup_dispatches=settings.scheduler_max_catchup_dispatches,
                 max_catchup_minutes=settings.scheduler_max_catchup_minutes,
                 sla_escalation=NotificationSlaEscalation(notification_outbox),

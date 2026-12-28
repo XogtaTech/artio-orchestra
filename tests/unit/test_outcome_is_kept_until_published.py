@@ -196,7 +196,7 @@ def test_a_cancelled_job_whose_outcome_was_not_published_stays_cancelled(postgre
     assert (outcome.status, job.runs) == (OutcomeStatus.CANCELLED, 0)
 
 
-@pytest.mark.parametrize("much", ({}, {"artifact_refs": ["s3://b/" + "a" * 90] * 15_000}, {
+@pytest.mark.parametrize("much", ({}, {"downstream_signals": ["s" * 90] * 15_000}, {"artifact_refs": ["s3://b/" + "a" * 90] * 15_000}, {
     "produced_datasets": ["d" * 90] * 15_000, "metrics": {"m{}".format(n): 1.0 for n in range(60_000)}}))
 def test_an_outcome_too_large_for_kafka_goes_out_with_the_end_of_the_output(postgres_dsn, monkeypatch, much) -> None:
     """Kafka refuses it however often it is sent, so its run never ended."""
@@ -205,7 +205,7 @@ def test_an_outcome_too_large_for_kafka_goes_out_with_the_end_of_the_output(post
             result = super().advance(plan)
             return result and replace(
                 result, exit_code=1, outputs={"stdout": "x" * 1_000_000}, error="y" * 1_000_000 + "why",
-                downstream_signals=["ledger.ready"], **much)
+                **{"downstream_signals": ["ledger.ready"], **much})
 
     bus, request = InMemoryBus(), governed()
     publish(bus, request)
@@ -225,6 +225,9 @@ def test_an_outcome_too_large_for_kafka_goes_out_with_the_end_of_the_output(post
     [outcome] = finals(bus)
     assert outcome.status is OutcomeStatus.FAILED
     assert outcome.error.endswith("why") and "too large to report" in outcome.error
+    if "downstream_signals" in much:  # nothing shorter than how it ended has room
+        assert "15000 signals" in outcome.outputs["artio_orchestra_shortened"]
+        return
     assert len(outcome.outputs["stdout"]) < 40_000
     assert outcome.downstream_signals == ["ledger.ready"]
     assert ("artio_orchestra_shortened" in outcome.outputs) is bool(much)

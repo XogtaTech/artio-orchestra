@@ -3,6 +3,10 @@ from datetime import datetime, timedelta, timezone
 from threading import RLock
 from typing import Optional
 
+from artio_orchestra_kafka.kafka_bus import MessageTooLarge
+from artio_orchestra_kafka.outcome_size import publish_outcome
+from artio_orchestra_kafka.topics import TopicNames
+
 from artio_orchestra_master.postgres import PostgresConnection
 from artio_orchestra_master.postgres_migrations import migrate_postgres_component
 
@@ -249,9 +253,11 @@ class DispatchPublisherRun:
 
 
 class DispatchPublisher:
-    def __init__(self, outbox, bus, retry_after_seconds: int = 15, lease_seconds: int = 60) -> None:
+    def __init__(self, outbox, bus, retry_after_seconds: int = 15, lease_seconds: int = 60, codec=None) -> None:
+        """``codec`` lets an outcome that is too large for the bus go out shorter."""
         self._outbox = outbox
         self._bus = bus
+        self._codec = codec
         self._retry_after_seconds = retry_after_seconds
         self._lease_seconds = lease_seconds
 
@@ -263,7 +269,7 @@ class DispatchPublisher:
                 break
             attempted += 1
             try:
-                self._bus.publish(record.topic, record.key, record.value)
+                self._publish(record)
                 self._outbox.mark_sent(record.dispatch_id, record.claimed_at, at)
                 sent += 1
             except Exception as error:
@@ -276,3 +282,14 @@ class DispatchPublisher:
                 )
                 failed += 1
         return DispatchPublisherRun(attempted, sent, failed)
+
+    def _publish(self, record: DispatchRecord) -> None:
+        try:
+            self._bus.publish(record.topic, record.key, record.value)
+        except MessageTooLarge:
+            # A delivered bundle goes with the outcome of its run, output and
+            # all, and can be too large with it. No later attempt is smaller.
+            if self._codec is None or not TopicNames.is_outcomes(record.topic):
+                raise
+            publish_outcome(
+                self._bus, self._codec, record.topic, record.key, self._codec.decode_outcome(record.value), record.value)

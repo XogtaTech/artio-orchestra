@@ -14,7 +14,7 @@ from artio_orchestra_core import (
     WorkDispatch,
 )
 from artio_orchestra_kafka import MessageBus, TopicNames
-from artio_orchestra_kafka.kafka_bus import MessageTooLarge
+from artio_orchestra_kafka.outcome_size import publish_outcome
 
 from artio_orchestra_identity.own_link import with_egress_proxy_attribute
 from artio_orchestra_agent.drivers import DriverResult
@@ -31,10 +31,6 @@ from artio_orchestra_agent.run_state import (
 
 
 LOGGER = logging.getLogger(__name__)
-
-#: What is kept of the end of a job's output, and of anything else it said, in
-#: an outcome that Kafka refuses as too large. It says last how it ended.
-SHORTENED_BYTES = 32_768
 
 
 def _not_before(started_at: datetime, ended_at: datetime) -> datetime:
@@ -229,27 +225,8 @@ class OutcomeReporter:
         )
 
     def publish(self, outcome: Outcome) -> Outcome:
-        topic, project_id = TopicNames.outcomes(self._tenant_id), outcome.envelope.project_id
-        try:
-            self._bus.publish(topic, project_id, self._codec.encode(outcome))
-        except MessageTooLarge:
-            # The job's output and its error can be 1 MiB each, which is all
-            # that Kafka takes in one message by default. The run has ended,
-            # and that must arrive.
-            LOGGER.warning(
-                "the outcome of dispatch %s for job %s is too large for Kafka: only the end of the job's output "
-                "is reported", outcome.envelope.correlation_id, outcome.job_id)
-            outcome = replace(
-                outcome,
-                error=_shortened(outcome.error) if outcome.error else outcome.error,
-                outputs={name: _shortened(value) for name, value in outcome.outputs.items()},
-            )
-            try:
-                self._bus.publish(topic, project_id, self._codec.encode(outcome))
-            except MessageTooLarge:
-                outcome = _without_long_lists(outcome)
-                self._bus.publish(topic, project_id, self._codec.encode(outcome))
-        return outcome
+        return publish_outcome(
+            self._bus, self._codec, TopicNames.outcomes(self._tenant_id), outcome.envelope.project_id, outcome)
 
     def _publish(self, *arguments) -> Outcome:
         return self.publish(self._outcome(*arguments))
@@ -298,33 +275,6 @@ class OutcomeReporter:
             produced_datasets=result.produced_datasets if result else [],
             downstream_signals=result.downstream_signals if result else [],
         )
-
-
-def _shortened(text: str) -> str:
-    # In bytes, as Kafka counts: a character can take four.
-    encoded = text.encode("utf-8", "replace")
-    if len(encoded) <= SHORTENED_BYTES:
-        return text
-    return "...[artio-orchestra: too large to report in full; the last {} bytes follow]\n{}".format(
-        SHORTENED_BYTES, encoded[-SHORTENED_BYTES:].decode("utf-8", "ignore"))
-
-
-def _without_long_lists(outcome: Outcome) -> Outcome:
-    """What of an outcome is for reading only, cut to what fits: the lists of
-    artifacts and datasets, and the metrics. Its status, evidence and signals,
-    which others act on, stay whole."""
-    left, kept = SHORTENED_BYTES, {}
-    for name in ("artifact_refs", "produced_datasets"):
-        kept[name] = []
-        for item in getattr(outcome, name):
-            left -= len(item.encode("utf-8", "replace"))
-            if left < 0:
-                break
-            kept[name].append(item)
-    dropped = "too large to report in full: {} artifacts, {} datasets and {} metrics are left out".format(
-        len(outcome.artifact_refs) - len(kept["artifact_refs"]),
-        len(outcome.produced_datasets) - len(kept["produced_datasets"]), len(outcome.metrics))
-    return replace(outcome, **kept, metrics={}, outputs={**outcome.outputs, "artio_orchestra_shortened": dropped})
 
 
 def _with_declaration(work: WorkDispatch, state: Optional[dict]) -> Optional[dict]:

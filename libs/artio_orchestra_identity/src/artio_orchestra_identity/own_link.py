@@ -226,11 +226,10 @@ _MAXIMUM_RECORDED_PROXY = 300
 def attributes_json(document: Mapping[str, object]) -> bytes:
     """Outcome extra attributes as they are sent. Text goes out as it is: with
     each letter outside ASCII written as an escape, an evidence bundle within
-    its limit became three times as long, which Kafka does not take."""
-    try:
-        return json.dumps(document, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode("utf-8")
-    except UnicodeEncodeError:  # half a character, which only an escape can say
-        return json.dumps(document, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    its limit became three times as long, which Kafka does not take. Half a
+    character is the one thing that only an escape can say."""
+    text = json.dumps(document, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
+    return text.encode("utf-8", "backslashreplace")
 
 
 def with_egress_proxy_attribute(payload: bytes, proxy: Optional[str]) -> bytes:
