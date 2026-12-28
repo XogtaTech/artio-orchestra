@@ -1002,7 +1002,7 @@ function dqTone(verdict: string) { return verdict === "pass" ? "success" : verdi
 function RunEvidenceSummary({ run, evidence }: { run: Run; evidence: RunEvidence }) {
   const delivery = evidence.delivery;
   const state = evidence.run_state;
-  const resend = delivery?.rows_must_not_be_resent ?? state?.rows_must_not_be_resent;
+  const resend = delivery?.rows_must_not_be_resent || state?.rows_must_not_be_resent;
   return <div className="run-evidence">
     <div className="run-evidence-line">
       <span className="eyebrow">Evidence</span>
@@ -1014,7 +1014,7 @@ function RunEvidenceSummary({ run, evidence }: { run: Run; evidence: RunEvidence
     </div>
     {(evidence.evidence === "REJECTED" || evidence.evidence === "MISSING") && state?.evidence_error && <p className="run-evidence-note">Evidence {evidence.evidence === "REJECTED" ? "refused" : "missing"}: {state.evidence_error}</p>}
     {run.status === "COMMITTED_PENDING" && <p className="run-evidence-note">Rows committed · pending: {evidence.pending.length ? evidence.pending.join(", ") : "unknown"}. Do not rerun this window; deliver what is pending (artio-run evidence retry, then submit the bundle) and the run succeeds.</p>}
-    {run.status === "COMMITTED_PENDING" && state?.guidance && <p className="run-evidence-note">{state.guidance}</p>}
+    {(run.status === "COMMITTED_PENDING" || (run.status === "FAILED" && resend)) && state?.guidance && <p className="run-evidence-note">{state.guidance}</p>}
     {evidence.dq.length > 0 && <ul className="dq-list" aria-label="Data quality">
       {evidence.dq.map((item, index) => <li key={`${item.check}-${index}`}><span className={`status-text ${dqTone(item.verdict)}`}>{pretty(item.verdict)}</span> <strong>{item.check}</strong>{item.reason ? <small> — {item.reason}</small> : item.detail ? <small> — {item.detail}</small> : null}</li>)}
     </ul>}
