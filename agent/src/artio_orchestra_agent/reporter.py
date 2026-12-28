@@ -130,7 +130,7 @@ class OutcomeReporter:
             state, bundle_can_clear = _failed_state(work, result, started_at, stopped)
             state = _with_declaration(work, state)
             if state is not None and taken_before:
-                state, bundle_can_clear = after_an_earlier_attempt(state), False
+                state, bundle_can_clear = after_an_earlier_attempt(state, result.guidance), False
         try:
             evidence_attributes = self._governance.collect(
                 result.governance_handoff,
@@ -154,7 +154,7 @@ class OutcomeReporter:
             if not committed:
                 state = _with_declaration(work, state)
                 if taken_before:
-                    state = after_an_earlier_attempt(state)
+                    state = after_an_earlier_attempt(state, result.guidance)
             LOGGER.error(
                 "dispatch %s for job %s left no evidence that can be signed: %s",
                 work.envelope.message_id, work.job_id, reason,

@@ -40,6 +40,7 @@ from artio_orchestra_agent.generic_dag import ExecutionPlan, GenericDagInterpret
 from artio_orchestra_agent.local_triggers import (
     LocalConditionEvaluator,
     WatchExpired,
+    WatchUndecided,
     LocalResourceLease,
     LocalResourceManager,
 )
@@ -112,6 +113,9 @@ class WorkConsumer:
         self._drivers = driver_registry or DriverRegistry.with_local_driver(driver)
         self._generic_dag = generic_dag or GenericDagInterpreter()
         self._local_conditions = local_conditions or LocalConditionEvaluator()
+        kept = getattr(execution_store, "watch_arrivals", None)
+        if kept is not None and getattr(self._local_conditions, "arrivals", kept) is None:
+            self._local_conditions.arrivals = kept(agent_id)
         self._local_resources = local_resources or LocalResourceManager()
         self._credential_sessions = credential_sessions
         self._reporter = reporter
@@ -166,6 +170,10 @@ class WorkConsumer:
 
     def in_hand(self) -> int:
         return len(self._active_executions) + len(self._waiting)
+
+    @property
+    def watch_arrivals(self):
+        return getattr(self._local_conditions, "arrivals", None)
 
     def tend(self) -> None:
         """While the database or the broker is away: see how the local jobs
@@ -489,6 +497,9 @@ class WorkConsumer:
                     # job's latest outcome and stall every dependent.
                     self._waiting[work.envelope.message_id] = (work, record)
                     return None
+            except WatchUndecided as undecided:
+                return self._never_started(
+                    record, work, started_at, str(undecided), taken_before=True, guidance=str(undecided))
             except WatchExpired as expired:
                 if started_before:
                     # Its file came once and released it, so it is no watch
@@ -745,7 +756,7 @@ class WorkConsumer:
 
     def _never_started(
         self, record, work: WorkDispatch, started_at: datetime, reason: str,
-        run_id: Optional[str] = None, taken_before: bool = False,
+        run_id: Optional[str] = None, taken_before: bool = False, guidance: str = "",
     ) -> Outcome:
         """Fail one run before a driver had it: a refused identity, a dispatch
         that says nothing the Agent can run. Reported FAILED with the reason,
@@ -769,7 +780,7 @@ class WorkConsumer:
             name: value for name, value in work.trigger_context.details.items() if name.startswith("param.")
         }
         return self._report(record, self._reporter.finished(
-            work, run_id, started_at, _utc_now_millis(), replace(_never_ran(reason), outputs=parameters),
+            work, run_id, started_at, _utc_now_millis(), replace(_never_ran(reason), outputs=parameters, guidance=guidance),
             taken_before=taken_before,
         ))
 

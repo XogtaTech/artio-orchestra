@@ -189,11 +189,11 @@ def _nothing_committed(
         run_state(each, started_at).get("data") == "not_committed" for each in reports)
 
 
-def after_an_earlier_attempt(state: Mapping[str, Any]) -> Dict[str, Any]:
+def after_an_earlier_attempt(state: Mapping[str, Any], guidance: str = "") -> Dict[str, Any]:
     """A failed run's state when an earlier attempt at it was started and
     nobody knows how that one ended. What this attempt's own run-state.json
     says, and its guidance, are about this attempt only."""
-    guidance = _REPEATABLE if state.get("repeatable") is True else _EARLIER_ATTEMPT
+    guidance = guidance or (_REPEATABLE if state.get("repeatable") is True else _EARLIER_ATTEMPT)
     return {**state, "rows_must_not_be_resent": True, "guidance": guidance}
 
 

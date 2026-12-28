@@ -151,7 +151,7 @@ class NotificationEnqueuer:
                 ". It may have committed rows, so nothing was run again. Make sure that the job no longer runs, "
                 "and look in the destination. If the rows are there, there is nothing to send. If they are not, "
                 "start the job again on purpose, {}: Run now in the console, or POST /projects/{}/jobs/{}/runs; "
-                "for a job that waits for a file, put the file there again."
+                "for a job that waits for a file, put the file there again, or touch it."
             ).format(_with_parameters(outcome), project_id, job_id)
         if outcome.status is OutcomeStatus.COMMITTED_PENDING:
             body += (

@@ -208,6 +208,30 @@ def test_an_agent_upgraded_before_the_master_keeps_outcomes_once_the_master_has_
             journal.close()
 
 
+def test_an_agent_that_may_not_use_the_watch_tables_goes_on_from_memory(bus_database, caplog) -> None:
+    from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
+    from artio_orchestra_agent.watch_arrivals import Arrival, Watch
+
+    PostgresBus(bus_database["owner"], idle_pause_seconds=0.0, agent_journal=True).close()
+    watch, arrivals = Watch("finance", "feed", "m-1", asks=True), [Arrival("/landing/a.csv", 1, 1)]
+    with psycopg.connect(bus_database["admin"], autocommit=True) as admin:
+        for statement in _grant_statements(bus_database["agent_role"]):
+            if "agent_watch" not in statement:  # after the Master's upgrade, before the grants are run again
+                admin.execute(statement)
+        journal = PostgresExecutionStore(bus_database["agent"])
+        try:
+            kept = journal.watch_arrivals("agent-a")
+            assert not kept.kept and "run bus-agent-grants.sql again" in caplog.text
+            assert kept.take(watch, arrivals) == arrivals and kept.undecided(watch, arrivals) == []
+            assert kept.that_released(watch, "m-0") is None and kept.purge_completed(NOW) == 0
+            for statement in _grant_statements(bus_database["agent_role"]):
+                admin.execute(statement)
+            kept = journal.watch_arrivals("agent-a")
+            assert kept.kept and kept.take(watch, arrivals) == arrivals
+        finally:
+            journal.close()
+
+
 def test_grants_file_names_every_agent_table() -> None:
     text = GRANTS.read_text()
     for table in (
@@ -218,5 +242,8 @@ def test_grants_file_names_every_agent_table() -> None:
         "agent_managed_results",
         "agent_consumer_retries",
         "agent_workload_tokens",
+        "agent_watch_agents",
+        "agent_watched_jobs",
+        "agent_watch_arrivals",
     ):
         assert re.search(r"\b{}\b".format(table), text), table

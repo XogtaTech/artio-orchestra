@@ -55,7 +55,11 @@ starts at the first failure. There is no `retries` field: the API refuses a valu
 other than 0.
 
 A job that waits for a file is retried on the file that released it. If that file
-is gone, the retry fails and says so. Such a job cannot be started with "run now",
+is gone, the retry fails and says so. A file releases one run and, with its retry, no
+other, whether that run succeeded or failed, whichever replica looks, and however often
+the Agent was started since. A file that is written again under the same name is a new
+arrival; so is one that you `touch`, which is how you have a file loaded once more. The
+Agent forgets a file 90 days after it last saw it. Such a job cannot be started with "run now",
 which answers `409`: put the file in the watched directory.
 
 ## Add a trigger

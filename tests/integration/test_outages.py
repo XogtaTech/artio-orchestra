@@ -282,6 +282,35 @@ def test_a_file_that_came_while_the_database_was_away_releases_its_run(running, 
     assert (final.exit_code, ran.read_text()) == (0, "x")
 
 
+def test_a_file_releases_one_run_wherever_the_database_was_cut(running, database, tmp_path) -> None:
+    landing, runs = tmp_path / "landing", tmp_path / "ran-watch"
+    landing.mkdir()
+
+    def deliver(day):
+        work = watching(landing, governed(
+            code="open({!r}, 'a').write('x')".format(str(runs)), runtime_identity_ref="irsa:finance-runner"))
+        database.trace.clear()
+        (landing / "day{}.csv".format(day)).write_text("1")
+        running.bus.publish(WORK, "finance", CODEC.encode(work))
+        [final] = {
+            each.envelope.message_id: each for each in running.outcomes(work) if each.ended_at is not None}.values()
+        assert running.acknowledged()
+        return final
+
+    assert deliver(0).exit_code == 0
+    assert deliver(1).exit_code == 0
+    statements = [each for each in dict.fromkeys(database.trace) if "agent_watch_arrivals" in each]
+    assert len(statements) == 2  # to take it, and to see whose it is
+    day = 1
+    for statement in statements:
+        for after in (False, True):
+            day += 1
+            database.cut_at(statement, 1, after)
+            assert deliver(day).exit_code == 0
+            assert database.was_cut
+            assert runs.read_text() == "x" * (day + 1)
+
+
 def test_a_run_refused_before_it_started_may_be_sent_again_wherever_it_was_cut(running, database) -> None:
     running.outcomes(running.dispatch()[0])
     [store] = {each for each in database.trace if "SET final_outcome = COALESCE" in each}

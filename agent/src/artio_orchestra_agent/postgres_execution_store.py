@@ -12,6 +12,7 @@ import psycopg
 
 from artio_orchestra_core import RuntimeType, attempt_id as derive_attempt_id
 from artio_orchestra_agent.execution_store import HELD, ExecutionRecord
+from artio_orchestra_agent.watch_arrivals import WatchArrivals
 from artio_orchestra_kafka.outage import connect as network_connect
 from artio_orchestra_kafka.postgres_schema import (
     AGENT_EXECUTIONS_SCHEMA,
@@ -261,6 +262,10 @@ class PostgresExecutionStore:
                 (owner, lease_seconds, message_id, owner),
             )
             return cursor.rowcount == 1
+
+    def watch_arrivals(self, agent_id: str) -> WatchArrivals:
+        """What the Agent's file watches have run for, by this connection."""
+        return WatchArrivals(lambda: self._connection_or_reconnect().cursor(), agent_id)
 
     def renew(self, owner: str, lease_seconds: float) -> None:
         """Hold on to what is still this process's. What another has taken

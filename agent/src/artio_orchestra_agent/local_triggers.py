@@ -7,11 +7,13 @@ from datetime import datetime, timedelta
 from fnmatch import fnmatch
 from pathlib import Path
 from threading import Lock
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from artio_orchestra_core import CapacityClass, TriggerType
 
 from artio_orchestra_agent.generic_dag import ExecutionPlan
+from artio_orchestra_agent.governance import is_governed, is_repeatable
+from artio_orchestra_agent.watch_arrivals import Arrival, Watch, WatchArrivals
 
 LOGGER = logging.getLogger(__name__)
 
@@ -46,6 +48,29 @@ class MarkerRefused(WatchExpired):
     conflicting values picked silently."""
 
 
+class WatchUndecided(Exception):
+    """Files that were in the directory before the Agent kept what it has run
+    for: whether they were loaded is for a person to say."""
+
+    def __init__(self, watch_path: Path, paths: List[str]) -> None:
+        names = [Path(path).name for path in paths]
+        super().__init__(
+            "{} file(s) were in {} before this version of the Agent first looked there, and it is not known whether "
+            "they were loaded: {}{}. Nothing was run. Touch those that are to be loaded: that releases the next "
+            "run".format(len(names), watch_path, ", ".join(names[:20]), ", ..." if len(names) > 20 else ""))
+
+
+def _watch(plan: ExecutionPlan) -> Watch:
+    attributes = getattr(plan, "extra_attributes", b"")
+    return Watch(
+        getattr(plan, "project_id", ""), getattr(plan, "job_id", ""), plan.message_id,
+        asks=is_governed(attributes) and not is_repeatable(attributes))
+
+
+def _arrivals(watch_path: Path, signature) -> List[Arrival]:
+    return [Arrival(str(watch_path / name), size, modified) for name, size, modified in signature]
+
+
 class LocalConditionEvaluator:
     """Holds a dispatched job until its local condition is met.
 
@@ -54,11 +79,14 @@ class LocalConditionEvaluator:
     later dispatch of the same job is released only by a file that was not
     among them. Files already present when a job is first watched count as
     arrivals — an agent restart must not lose a feed that landed while it
-    was down — and the run itself is the guard against ingesting a file
-    twice. The files that released a run are kept so the consumer can hand
+    was down. With a journal (``arrivals``) that holds across processes: a
+    file releases one run, whichever of them looks. The files that released a run are kept so the consumer can hand
     them to the job in its environment."""
 
-    def __init__(self) -> None:
+    def __init__(self, arrivals: Optional[WatchArrivals] = None) -> None:
+        #: What the files have released, in the journal: memory alone forgets
+        #: it at every start, and is another in each replica.
+        self.arrivals = arrivals
         self._watches: Dict[str, _WatchState] = {}
         # (project_id, job_id) -> the signature a run was last released on
         self._baseline: Dict[Tuple[str, str], Tuple[Tuple[str, int, int], ...]] = {}
@@ -91,13 +119,19 @@ class LocalConditionEvaluator:
         elif current.signature != signature:
             current = _WatchState(current.first_checked_at, signature, at, True)
             self._watches[plan.message_id] = current
+        if event == "arrival" and self.arrivals is not None:
+            undecided = self.arrivals.undecided(_watch(plan), _arrivals(watch_path, signature))
+            if undecided:
+                raise WatchUndecided(watch_path, undecided)
         # The file is looked at first: it can have come while nobody looked.
-        released = self._what_releases(plan, event, signature, current, at, stable_for)
+        released = self._what_releases(plan, event, signature, current, at, stable_for, watch_path)
         if released is None:
             if timeout and (at - current.first_checked_at).total_seconds() >= timeout:
                 raise WatchExpired(
-                    "local file watch timed out: no file matching {} arrived in {} within {}s".format(
-                        pattern, watch_path, timeout
+                    "local file watch timed out: no file matching {} arrived in {} within {}s{}".format(
+                        pattern, watch_path, timeout,
+                        "; the {} there released a run before".format(len(signature))
+                        if signature and event == "arrival" and not stable_for else "",
                     )
                 )
             return False
@@ -112,7 +146,7 @@ class LocalConditionEvaluator:
                 watch, first_checked_at=watch.first_checked_at + timedelta(seconds=seconds))
 
     def _what_releases(self, plan: ExecutionPlan, event: str, signature, current: _WatchState, at: datetime,
-                       stable_for: int):
+                       stable_for: int, watch_path: Path):
         """The files that release the dispatch now; None when nothing does."""
         if event == "delete":
             return None if signature else ()
@@ -125,18 +159,32 @@ class LocalConditionEvaluator:
         key = (getattr(plan, "project_id", ""), getattr(plan, "job_id", ""))
         if event == "arrival":
             seen = set(self._baseline.get(key, ()))
-            return tuple(entry for entry in signature if entry not in seen) or None
+            new = tuple(entry for entry in signature if entry not in seen)
+            if new and self.arrivals is not None:
+                taken = {each.path for each in self.arrivals.take(_watch(plan), _arrivals(watch_path, new))}
+                others = tuple(entry for entry in new if str(watch_path / entry[0]) not in taken)
+                new = tuple(entry for entry in new if entry not in others)
+                # Another dispatch's: not asked about again while they are here.
+                self._baseline[key] = tuple(entry for entry in signature if entry in seen) + others
+            return new or None
         return signature
 
     def _retry_ready(self, plan: ExecutionPlan, watch_path: Path, event: str, signature) -> bool:
         """A retry does not wait for a file: it runs on the one that released
         the attempt that failed, which that attempt left where it was."""
-        released = self._released.get(plan.trigger_context.details.get("origin_correlation_id", ""))
+        origin = plan.trigger_context.details.get("origin_correlation_id", "")
+        released = self._released.get(origin)
+        if released is None and self.arrivals is not None:
+            kept = self.arrivals.that_released(_watch(plan), origin)
+            released = tuple(kept) if kept is not None else None
         if released is None:
             # Another Agent process had it. The files here are the ones, unless
             # a run of this process has taken them since.
             seen = self._baseline.get((getattr(plan, "project_id", ""), getattr(plan, "job_id", "")), ())
-            released = tuple(str(watch_path / entry[0]) for entry in signature if entry not in seen)
+            guessed = tuple(entry for entry in signature if entry not in seen)
+            released = tuple(str(watch_path / entry[0]) for entry in guessed)
+            if self.arrivals is not None and event == "arrival" and guessed:
+                self.arrivals.take(_watch(plan), _arrivals(watch_path, guessed))
         if event != "delete" and (not released or not all(Path(path).is_file() for path in released)):
             raise ValueError("the file that released the failed attempt is no longer in {}".format(watch_path))
         self._release(plan, watch_path, signature, released)
@@ -152,6 +200,8 @@ class LocalConditionEvaluator:
                 parameters = marker_parameters(released_paths[0], str(watch_path))
             except ValueError as error:
                 self._watches.pop(plan.message_id, None)
+                if self.arrivals is not None:
+                    self.arrivals.give_back(_watch(plan))
                 raise MarkerRefused(
                     "control file {} refused: {}".format(released_paths[0], error)
                 ) from None
@@ -204,8 +254,8 @@ class LocalConditionEvaluator:
         longer matches the watch. A job that archived the marker itself
         (artio-run with ``archive_to``) has already moved it, and nothing is
         renamed. A failed run leaves the marker as it was, so the operator
-        can see what was not taken and a restarted Agent will release it
-        again. Only watches that declared ``marker`` are treated this way; a
+        can see what was not taken; it releases no other run unless it is
+        touched. Only watches that declared ``marker`` are treated this way; a
         watch on a data file leaves the data alone.
         """
         if plan.trigger_context.trigger_type is not TriggerType.FILE_WATCH:

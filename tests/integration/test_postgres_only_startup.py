@@ -118,7 +118,7 @@ def test_agent_with_a_journal_database_keeps_its_state_in_postgres(tmp_path, mon
         assert isinstance(application._purged_stores["agent_executions"], PostgresExecutionStore)
         # What the retention purge covers.
         assert set(application._purged_stores) == {
-            "agent_executions", "agent_consumer_retries", "agent_managed_results"}
+            "agent_executions", "agent_consumer_retries", "agent_managed_results", "agent_watch_arrivals"}
         assert application._purge_journal(datetime.now(timezone.utc)) is False
     finally:
         application.close()

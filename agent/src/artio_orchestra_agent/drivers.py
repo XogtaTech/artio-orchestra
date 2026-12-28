@@ -59,6 +59,9 @@ class DriverResult:
     interrupted: bool = False
     #: Nothing of the job ran in this attempt; ``error`` says why.
     not_started: bool = False
+    #: What a person does about a run that waits for one, when it is not what
+    #: such runs have in common.
+    guidance: str = ""
     preemption: Optional[PreemptionNotice] = None
 
 

@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Fixed: a file that stays in its directory was loaded again after a restart
+
+**Who is affected:** jobs that wait for a file (`arrival`) and leave it where it is.
+Watches of a control file, and `artio-run` with `archive_to`, move theirs away after
+a success.
+
+Which files a watch had run for was only in the Agent's memory. After any restart, and in
+each replica, a file that was still there released another run. It is in the journal now,
+written before the run is released. One arrival (path, size and modification time)
+releases one run and its retry.
+
+- **Before the upgrade, empty the watched directories of what has been loaded.** Nobody
+  knows whether a file that is there when the new version first looks was loaded. For a
+  governed job that is not declared repeatable, the first dispatch that finds such files
+  ends as `FAILED`, once, names them and runs nothing: `touch` those that are to be loaded.
+  Other jobs run on them, as after every restart before.
+- **A failed run has used its file.** A restart no longer releases it again. Its retry runs
+  on it; to have it loaded otherwise, `touch` it.
+- A retry finds the files of the failed attempt in the journal. In another process it had
+  to take what was there.
+- **Upgrade the Master first, and then run `deploy/postgres/bus-agent-grants.sql` again** if
+  the Agents have roles of their own: there are three new tables. Until then the Agent logs
+  a warning and goes on from memory. Replace all replicas of an Agent together.
+- Watches for `modify` and `delete` are as they were.
+
 ### Changed: an Agent waits for a database or a broker that does not answer
 
 - One failed statement was enough: the Agent took no new work until its local jobs had

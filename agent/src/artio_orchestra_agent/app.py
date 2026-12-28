@@ -468,12 +468,14 @@ class AgentApplication:
         self._heartbeat_reporter = heartbeat_reporter
         # Consumer retries and managed results are this Agent's own stores, so
         # they are purged only when it built them.
+        arrivals = consumer.watch_arrivals if isinstance(consumer, WorkConsumer) else None
         self._purged_stores = {
             name: store
             for name, store in (
                 ("agent_executions", execution_store),
                 ("agent_consumer_retries", retry_store),
                 ("agent_managed_results", result_store),
+                ("agent_watch_arrivals", arrivals),
             )
             if store is not None
         }

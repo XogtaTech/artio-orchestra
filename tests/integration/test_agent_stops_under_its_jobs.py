@@ -20,7 +20,7 @@ from artio_orchestra_core import ContractCodec, OutcomeStatus
 from artio_orchestra_kafka import TopicNames
 from artio_orchestra_kafka.postgres_bus import PostgresBus
 from tests.secret_files import secret_file
-from tests.unit.test_rows_that_may_have_committed import governed, state_of
+from tests.unit.test_rows_that_may_have_committed import governed, state_of, watching
 
 ROOT = Path(__file__).resolve().parents[2]
 CODEC = ContractCodec(ROOT)
@@ -202,6 +202,32 @@ def test_a_job_that_is_declared_repeatable_is_run_again(estate) -> None:
 
     assert estate.ran.read_text() == "start commit start commit "  # one after the other, never both
     assert outcome.exit_code == 0
+
+
+def test_a_file_that_stays_releases_one_run_across_a_restart_and_in_two_replicas(estate, tmp_path) -> None:
+    landing = tmp_path / "landing"
+    landing.mkdir()
+    (landing / "day1.csv").write_text("1")
+
+    def dispatch():
+        work = watching(landing, governed(
+            code="open({!r}, 'a').write('x')".format(str(estate.ran)), runtime_identity_ref="irsa:finance-runner"))
+        estate.bus.publish(TopicNames.work("xogta", "finance"), "finance", CODEC.encode(work))
+
+    first = estate.start_agent()
+    dispatch()
+    estate.until(estate.finals)
+    first.send_signal(signal.SIGTERM)
+    first.wait(timeout=30)
+    estate.start_agent()
+    estate.start_agent()
+    for number in (2, 3):
+        dispatch()
+        estate.until(lambda number=number: len(estate.finals()) == number)
+
+    assert [outcome.status for outcome in estate.finals()[1:]] == [OutcomeStatus.SKIPPED] * 2
+    assert "released a run before" in estate.finals()[1].error
+    assert estate.ran.read_text() == "x"
 
 
 def test_a_replica_leaves_a_job_to_the_one_that_runs_it(estate) -> None:

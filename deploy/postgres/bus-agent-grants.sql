@@ -29,5 +29,7 @@ GRANT SELECT, INSERT, UPDATE ON artio_orchestra_bus_offsets TO :"agent_role";
 GRANT SELECT, INSERT, UPDATE, DELETE ON artio_orchestra_bus_leases TO :"agent_role";
 -- The Agent's own journal, which it also purges.
 GRANT SELECT, INSERT, UPDATE, DELETE ON agent_executions, agent_managed_results, agent_consumer_retries TO :"agent_role";
+-- What its file watches have run for.
+GRANT SELECT, INSERT, UPDATE, DELETE ON agent_watch_agents, agent_watched_jobs, agent_watch_arrivals TO :"agent_role";
 -- The jti of each identity token delivered, until it expires (replay refusal).
 GRANT SELECT, INSERT, DELETE ON agent_workload_tokens TO :"agent_role";
