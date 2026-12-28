@@ -872,6 +872,10 @@ def _job_definition(payload: JobInput, project_id: str, version: int = 1) -> Job
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="extra_attributes_base64 must be valid base64",
         ) from error
+    try:
+        run_evidence.check_job(extra_attributes)
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
     launch = payload.launch_spec
     return JobDefinition(
         job_id=payload.job_id,
@@ -907,6 +911,16 @@ def _job_definition(payload: JobInput, project_id: str, version: int = 1) -> Job
         enabled=payload.enabled,
         version=version,
     )
+
+
+def _note_repeatable(request: Request, before: Optional[JobDefinition], after: JobDefinition) -> None:
+    """Have the operator audit log say who declared a job repeatable, or took
+    that back: from then on a run of it can be sent again without a person.
+    The log keeps no request bodies, so it goes with the path."""
+    was = before is not None and run_evidence.is_repeatable(before.extra_attributes)
+    now = run_evidence.is_repeatable(after.extra_attributes)
+    if was != now:
+        request.state.audit_note = "?repeatable={}".format("true" if now else "false")
 
 
 def _job_view(job: JobDefinition) -> JobView:
@@ -1258,7 +1272,7 @@ def create_api(
         os.environ.get("ARTIO_ORCHESTRA_TRANSPORT", "kafka").strip().lower() == "postgres"
     ):
         metrics_bus_database = secretenv.load("ARTIO_ORCHESTRA_BUS_DATABASE", dsn=True)
-    application = FastAPI(title="Artio Orchestra Master API", version="1.6.7")
+    application = FastAPI(title="Artio Orchestra Master API", version="1.7.0")
     checks = readiness_checks or {
         "registry": lambda: registry.list_for_project("__artio_orchestra_health__"),
         "schedules": lambda: tuple(schedules.scheduled_jobs()),
@@ -1454,7 +1468,7 @@ def create_api(
             operator_id,
             project_id,
             request.method,
-            request.url.path,
+            request.url.path + getattr(request.state, "audit_note", ""),
             response.status_code,
         )
         response.headers["X-Request-ID"] = request_id
@@ -2060,9 +2074,10 @@ def create_api(
         response_model=JobView,
         status_code=status.HTTP_201_CREATED,
     )
-    def create_job(payload: JobInput, project_id: str = Depends(authorize_project)):
+    def create_job(request: Request, payload: JobInput, project_id: str = Depends(authorize_project)):
         try:
             job = _job_definition(payload, project_id)
+            _note_repeatable(request, None, job)
             registry.register_job(job)
         except ValueError as error:
             raise HTTPException(
@@ -2082,6 +2097,7 @@ def create_api(
 
     @application.put("/projects/{project_id}/jobs/{job_id}", response_model=JobView)
     def update_job(
+        request: Request,
         job_id: str,
         payload: JobInput,
         expected_version: int = Query(ge=1),
@@ -2091,10 +2107,9 @@ def create_api(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="job ID mismatch")
         try:
             current = registry.get_job(project_id, job_id)
-            updated = registry.update_job(
-                _job_definition(payload, project_id, current.version),
-                expected_version,
-            )
+            job = _job_definition(payload, project_id, current.version)
+            _note_repeatable(request, current, job)
+            updated = registry.update_job(job, expected_version)
         except KeyError as error:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
         except ValueError as error:
@@ -2248,6 +2263,7 @@ def create_api(
         response_model=RegistrationView,
     )
     def put_registration(
+        request: Request,
         job_id: str,
         payload: RegistrationInput,
         project_id: str = Depends(authorize_project),
@@ -2265,6 +2281,11 @@ def create_api(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="job ID mismatch")
         try:
             job = _job_definition(payload.job, project_id)
+            try:
+                current = registry.get_job(project_id, job_id)
+            except KeyError:
+                current = None
+            _note_repeatable(request, current, job)
             scheduled = _scheduled_job(payload.schedule, project_id, job_id, registry,
                                        projects, calendars, bound_by, job=job)
             schedules.register_pair(

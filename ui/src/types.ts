@@ -173,6 +173,8 @@ export type RunStateRecord = {
   evidence?: string | null;
   evidence_error?: string | null;
   rows_must_not_be_resent?: boolean | null;
+  /** The job declared, when it ran, that running it a second time does no harm. */
+  repeatable?: boolean | null;
   guidance?: string | null;
   run_dir?: string | null;
   pending: string[];

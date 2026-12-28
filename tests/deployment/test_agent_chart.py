@@ -264,3 +264,24 @@ def test_chart_sets_the_journal_retention_with_or_without_the_values(
         "ARTIO_ORCHESTRA_RETENTION_BATCH_SIZE": batch,
         "ARTIO_ORCHESTRA_RETENTION_PURGE_INTERVAL_SECONDS": interval,
     }]
+
+
+@pytest.mark.parametrize(("limit", "seconds", "grace"), (
+    ("absent", "600", 660),  # `helm upgrade --reuse-values` from v1.6.7
+    (0, "0", 60),
+    (7200, "7200", 7260),
+))
+def test_the_pod_outlives_the_time_a_stopping_agent_gives_its_jobs(tmp_path, limit, seconds, grace) -> None:
+    from artio_orchestra_agent.app import REPORT_SECONDS
+
+    values = yaml.safe_load(read("values.yaml"))
+    assert values["agent"].pop("stopLimitSeconds") == 600
+    if limit != "absent":
+        values["agent"]["stopLimitSeconds"] = limit
+    _, rendered = _render(tmp_path, values, chart_root=CHART_ROOT)
+    [pod] = [
+        document["spec"]["template"]["spec"] for document in yaml.safe_load_all(rendered)
+        if document and document["kind"] == "Deployment"]
+    [agent] = [container for container in pod["containers"] if container["name"] == "agent"]
+    assert {"name": "ARTIO_ORCHESTRA_STOP_LIMIT_SECONDS", "value": seconds} in agent["env"]
+    assert pod["terminationGracePeriodSeconds"] == grace > float(seconds) + 10 + REPORT_SECONDS

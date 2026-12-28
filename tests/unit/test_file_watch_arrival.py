@@ -82,6 +82,7 @@ def test_two_waiting_dispatches_do_not_skip_each_other_forever():
         def __init__(self):
             self._waiting = {"m1": (SimpleNamespace(envelope=SimpleNamespace(project_id="p", message_id="m1"), job_id="feed"), None)}
 
+        _elsewhere = frozenset()
         _already_watching = WorkConsumer._already_watching
 
     c = Consumer()

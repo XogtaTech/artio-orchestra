@@ -179,6 +179,35 @@ def test_an_agent_upgraded_before_the_master_starts_without_the_purge_index(bus_
             journal.close()
 
 
+def test_an_agent_upgraded_before_the_master_keeps_outcomes_once_the_master_has_started(bus_database, caplog) -> None:
+    from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
+
+
+    PostgresBus(bus_database["owner"], idle_pause_seconds=0.0, agent_journal=True).close()
+    with psycopg.connect(bus_database["admin"], autocommit=True) as admin:
+        for statement in _grant_statements(bus_database["agent_role"]):
+            admin.execute(statement)
+        admin.execute("ALTER TABLE agent_executions DROP COLUMN final_outcome")  # as v1.6.7 left it
+        journal = PostgresExecutionStore(bus_database["agent"])
+        try:
+            assert "column final_outcome, local_job or cancellation of agent_executions is missing" in caplog.text
+            journal.start("m-1", "run-1", RuntimeType.PYTHON, NOW)
+            assert journal.finish("m-1", b"outcome") == b"outcome"
+            assert journal.get("m-1").final_outcome is None
+            journal.start("m-2", "run-2", RuntimeType.PYTHON, NOW, held=True)
+            assert journal.get("m-2").may_have_started  # it cannot be told that it was not
+            assert journal.request_cancellation("m-2", b"command") is False
+            assert journal.complete("m-2", NOW).status == "COMPLETED"
+            assert journal.ended_elsewhere(["m-1", "m-2"], "") == [("m-2", False, None)]
+            assert journal.set_local_job("m-1", "", None) and not journal.set_local_job("m-1", "another", None)
+            PostgresBus(bus_database["owner"], idle_pause_seconds=0.0, agent_journal=True).close()
+            journal.finish("m-1", b"outcome")
+            assert journal.get("m-1").final_outcome == b"outcome"
+            assert journal.complete("m-1", NOW).final_outcome is None
+        finally:
+            journal.close()
+
+
 def test_grants_file_names_every_agent_table() -> None:
     text = GRANTS.read_text()
     for table in (

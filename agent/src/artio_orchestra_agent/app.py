@@ -4,6 +4,7 @@ import argparse
 import os
 import logging
 import signal
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -29,6 +30,7 @@ from artio_orchestra_agent.drivers import (
     DriverRegistry,
     InterruptibleLocalCommandDriver,
 )
+from artio_orchestra_agent.execution_lease import ExecutionLease
 from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
 from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
 from artio_orchestra_agent.heartbeat import ChildHeartbeatReporter
@@ -51,6 +53,15 @@ from artio_orchestra_core.observability import configure_json_logging
 
 
 LOGGER = logging.getLogger("artio_orchestra_agent.app")
+
+_STOPPED = "the Agent was told to stop and ended the job"
+
+#: How long an Agent that has been told to stop waits for its local jobs.
+STOP_LIMIT_SECONDS = 600.0
+#: How long it goes on trying to report them once none runs any more. What
+#: stops the Agent from outside must allow the limit, 10 seconds to end the
+#: jobs, and this.
+REPORT_SECONDS = 30.0
 
 
 def local_driver_for(
@@ -156,6 +167,9 @@ class AgentSettings:
     # The site's egress proxy (HTTPS_PROXY, HTTP_PROXY, NO_PROXY), honoured, warned about at
     # startup and recorded on each run; a malformed value stops startup.
     egress_proxy: Optional[EgressProxy] = None
+    stop_limit_seconds: float = STOP_LIMIT_SECONDS
+    # How long after this process stops without a word another takes its jobs for lost.
+    execution_lease_seconds: float = 60.0
 
     @classmethod
     def from_environment(cls, environment: Optional[Mapping[str, str]] = None) -> "AgentSettings":
@@ -169,6 +183,12 @@ class AgentSettings:
 
         agent_id = required("ARTIO_ORCHESTRA_AGENT_ID")
         heartbeat_seconds = float(values.get("ARTIO_ORCHESTRA_HEARTBEAT_SECONDS", "30"))
+        stop_limit_seconds = float(values.get("ARTIO_ORCHESTRA_STOP_LIMIT_SECONDS", "").strip() or STOP_LIMIT_SECONDS)
+        if not 0 <= stop_limit_seconds < float("inf"):
+            raise ValueError("ARTIO_ORCHESTRA_STOP_LIMIT_SECONDS must be 0 or more")
+        execution_lease_seconds = float(values.get("ARTIO_ORCHESTRA_EXECUTION_LEASE_SECONDS", "").strip() or 60)
+        if not 1 <= execution_lease_seconds <= 3600:
+            raise ValueError("ARTIO_ORCHESTRA_EXECUTION_LEASE_SECONDS must be from 1 to 3600")
         if heartbeat_seconds <= 0:
             raise ValueError("ARTIO_ORCHESTRA_HEARTBEAT_SECONDS must be positive")
         transport = values.get("ARTIO_ORCHESTRA_TRANSPORT", "kafka").strip().lower()
@@ -236,6 +256,8 @@ class AgentSettings:
             repository_root=Path(required("ARTIO_ORCHESTRA_REPOSITORY_ROOT")),
             kafka=kafka_config,
             heartbeat_seconds=heartbeat_seconds,
+            stop_limit_seconds=stop_limit_seconds,
+            execution_lease_seconds=execution_lease_seconds,
             transport=transport,
             bus_database=bus_database,
             journal_database=journal_database,
@@ -305,6 +327,7 @@ class AgentApplication:
             warn_egress_proxy(settings.egress_proxy, "the Agent (and the jobs that inherit its environment)")
         self._bus = bus or _bus_for(settings)
         self._owned_closeables = []
+        self._stop_requested = threading.Event()
         retry_store = result_store = None
         if consumer is None:
             # First, so the isolation verdict (and a refusal under
@@ -348,10 +371,13 @@ class AgentApplication:
                 )
             retry_store = _retry_store_for(settings)
             self._owned_closeables.append(retry_store)
-            retries = ConsumerRetryCoordinator(retry_store, settings.consumer_retry)
+            retries = ConsumerRetryCoordinator(
+                retry_store, settings.consumer_retry, sleeper=self._stop_requested.wait)
             if execution_store is None:
                 execution_store = _execution_store_for(settings)
                 self._owned_closeables.append(execution_store)
+            lease = ExecutionLease(settings.journal_database, settings.execution_lease_seconds).start()
+            self._owned_closeables.append(lease)
             codec = ContractCodec(settings.repository_root)
 
             driver = local_driver
@@ -393,6 +419,7 @@ class AgentApplication:
                 credential_sessions=credential_sessions,
                 execution_store=execution_store,
                 retry_coordinator=retries,
+                lease=lease,
             )
             cancellation_consumer = cancellation_consumer or CancellationConsumer(
                 settings.agent_id,
@@ -434,6 +461,8 @@ class AgentApplication:
         self._next_retention = datetime.now(timezone.utc)
         self._ready_file = ready_file
         self._running = True
+        # When the local jobs are ended if they have not ended by themselves.
+        self._stop_at: Optional[float] = None
 
     def _token_verifier(self, settings: AgentSettings):
         """What every oidc-exchange:jwt: handle is verified with: the issuer's
@@ -455,27 +484,90 @@ class AgentApplication:
         )
 
     def stop(self, signum=None, frame=None) -> None:
+        """Take no new work and end once the local jobs have; they have until
+        the limit. Asked a second time, end them now."""
+        limit = self._settings.stop_limit_seconds if self._stop_at is None else 0.0
+        self._stop_at = self._monotonic_clock() + limit
         self._running = False
+        self._stop_requested.set()
+        if isinstance(self._consumer, WorkConsumer):
+            self._consumer.stop_taking()
 
     def run(self) -> None:
-        while self._running:
-            current = self._monotonic_clock()
-            if self._heartbeat_reporter is not None and current >= self._next_heartbeat:
+        try:
+            while self._running:
+                self._round()
+        except Exception as error:
+            # Of this process's own, such as its database: another will start,
+            # and could not say how the jobs that run here end.
+            LOGGER.error("the Agent stops: %s", type(error).__name__)
+            self._see_jobs_out()
+            raise
+        self._see_jobs_out()
+
+    def _round(self) -> None:
+        self._send_heartbeat()
+        self._take_cancellation()
+        self._consumer.process_once()
+        now = datetime.now(timezone.utc)
+        if self._purged_stores and now >= self._next_retention:
+            interval = self._settings.retention_purge_interval_seconds
+            if self._purge_journal(now):
+                interval = min(BACKLOG_INTERVAL_SECONDS, interval)
+            self._next_retention = now + timedelta(seconds=interval)
+        mark_ready(self._ready_file)
+
+    def _send_heartbeat(self) -> None:
+        current = self._monotonic_clock()
+        if self._heartbeat_reporter is not None and current >= self._next_heartbeat:
+            try:
+                self._heartbeat_reporter.publish()
+            except TopicNotAvailable as error:
+                # An Agent started beside its cluster; the next one will do.
+                LOGGER.warning("heartbeat not sent: %s", error)
+            self._next_heartbeat = current + self._settings.heartbeat_seconds
+
+    def _take_cancellation(self) -> None:
+        if self._cancellation_consumer is not None:
+            self._cancellation_consumer.process_once()
+
+    def _see_jobs_out(self) -> None:
+        """Wait for the local jobs and report them, before this process ends.
+
+        Whoever has their dispatches next could not: a job is reported by the
+        process that started it, or a person has to look what became of it.
+        Meanwhile the Agent sends its heartbeats, takes cancellations and
+        leaves new dispatches where they are. Without a stop asked for there
+        is no limit: nobody waits, and the jobs are well.
+        """
+        consumer = self._consumer
+        if not isinstance(consumer, WorkConsumer):
+            return
+        consumer.stop_taking()
+        jobs = consumer.local_jobs()
+        if jobs:
+            LOGGER.info("no new work is taken; waiting for %d local job(s) to end%s", len(jobs), (
+                "" if self._stop_at is None else ", at most {:g}s".format(self._stop_at - self._monotonic_clock())))
+        give_up = None
+        while consumer.local_jobs() or consumer.unreported():
+            now = self._monotonic_clock()
+            over = self._stop_at is not None and now >= self._stop_at
+            if over or not consumer.local_jobs():
+                give_up = give_up if give_up is not None else now + REPORT_SECONDS
+                if now >= give_up:
+                    LOGGER.error("%d local job(s) could not be ended and %d not be reported",
+                                 len(consumer.local_jobs()), len(consumer.unreported()))
+                    break
+            steps = [self._send_heartbeat, self._take_cancellation, consumer.process_once]
+            if over and consumer.local_jobs():
+                LOGGER.warning("ending %d local job(s): the Agent has to stop", len(consumer.local_jobs()))
+                steps.insert(0, partial(consumer.end_local_jobs, _STOPPED))
+            for step in steps:
                 try:
-                    self._heartbeat_reporter.publish()
-                except TopicNotAvailable as error:
-                    # An Agent started beside its cluster; the next one will do.
-                    LOGGER.warning("heartbeat not sent: %s", error)
-                self._next_heartbeat = current + self._settings.heartbeat_seconds
-            if self._cancellation_consumer is not None:
-                self._cancellation_consumer.process_once()
-            self._consumer.process_once()
-            now = datetime.now(timezone.utc)
-            if self._purged_stores and now >= self._next_retention:
-                interval = self._settings.retention_purge_interval_seconds
-                if self._purge_journal(now):
-                    interval = min(BACKLOG_INTERVAL_SECONDS, interval)
-                self._next_retention = now + timedelta(seconds=interval)
+                    step()
+                except Exception as error:  # noqa: BLE001 - one that fails must not keep a job from being reported
+                    LOGGER.warning("while the Agent stops: %s", type(error).__name__)
+                    time.sleep(0.5)
             mark_ready(self._ready_file)
 
     def _purge_journal(self, now: datetime) -> bool:
@@ -492,7 +584,7 @@ class AgentApplication:
         return bool(behind)
 
     def close(self) -> None:
-        for closeable in self._owned_closeables:
+        for closeable in reversed(self._owned_closeables):
             closeable.close()
         self._bus.close()
 

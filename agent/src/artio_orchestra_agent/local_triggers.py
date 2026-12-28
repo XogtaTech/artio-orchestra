@@ -70,6 +70,8 @@ class LocalConditionEvaluator:
     def ready(self, plan: ExecutionPlan, at: datetime) -> bool:
         if plan.trigger_context.trigger_type is not TriggerType.FILE_WATCH:
             return True
+        if plan.message_id in self._released:
+            return True  # released before, and could not be started then
         details = plan.trigger_context.details
         watch_path = Path(self._required(details, "watch_path"))
         pattern = self._required(details, "file_pattern")

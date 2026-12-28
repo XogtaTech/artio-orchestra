@@ -46,6 +46,11 @@ class TopicNotAvailable(RuntimeError):
     """A message was not published because its topic does not exist (yet)."""
 
 
+class MessageTooLarge(RuntimeError):
+    """A message is larger than Kafka takes, and will be however often it is
+    published."""
+
+
 class KafkaBus:
     """Confluent Kafka transport with explicit at-least-once acknowledgement."""
 
@@ -98,13 +103,19 @@ class KafkaBus:
         except Exception as error:
             if self._is_unknown_topic(error.args[0] if error.args else None):
                 raise TopicNotAvailable("Kafka delivery failed: {}".format(error)) from error
+            if self._is_too_large(error.args[0] if error.args else None):
+                raise MessageTooLarge("Kafka delivery failed: {}".format(error)) from error
             raise
         remaining = self._producer.flush()
         if remaining:
             raise TimeoutError("{} Kafka message(s) were not delivered".format(remaining))
         if delivered.get("error") is not None:
             error = delivered["error"]
-            failure = TopicNotAvailable if self._is_unknown_topic(error) else RuntimeError
+            failure = (
+                TopicNotAvailable if self._is_unknown_topic(error)
+                else MessageTooLarge if self._is_too_large(error)
+                else RuntimeError
+            )
             raise failure("Kafka delivery failed: {}".format(error))
         message = delivered.get("message")
         if message is None:
@@ -156,6 +167,20 @@ class KafkaBus:
                 uncommitted.clear()
             uncommitted[record.offset] = None
         return record
+
+    def hold(self, topic: str, consumer_group: str) -> None:
+        """Stay in the group and take nothing: for a process that will still
+        acknowledge what it has in hand. A consumer that is not polled for
+        ``max.poll.interval.ms`` loses its partitions, and its commits fail."""
+        consumer = self._consumers.get((topic, consumer_group))
+        if consumer is None:
+            return
+        consumer.pause(consumer.assignment())
+        message = consumer.poll(0)
+        if message is not None and message.error() is None:
+            # From a partition given to this process just now. No commit made
+            # here passes it, so whoever has the partition next gets it.
+            consumer.pause(consumer.assignment())
 
     def _wait(self, polled: Tuple[str, str], consumer: Any) -> Optional[Any]:
         each = self._poll_timeout_seconds
@@ -232,6 +257,11 @@ class KafkaBus:
     def _is_unknown_topic(error: Any) -> bool:
         name = getattr(error, "name", None)
         return callable(name) and name() in ("UNKNOWN_TOPIC_OR_PART", "_UNKNOWN_TOPIC")
+
+    @staticmethod
+    def _is_too_large(error: Any) -> bool:
+        name = getattr(error, "name", None)
+        return callable(name) and name() == "MSG_SIZE_TOO_LARGE"
 
     @staticmethod
     def _is_recoverable(error: Any) -> bool:

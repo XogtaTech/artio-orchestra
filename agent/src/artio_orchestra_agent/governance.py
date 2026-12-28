@@ -133,6 +133,7 @@ class GovernanceEvidenceCollector:
         producer_attributes: bytes,
         committed_pending: bool = False,
         run_state: Optional[Mapping[str, object]] = None,
+        bundle_can_clear: bool = False,
     ) -> bytes:
         """The outcome's extra attributes: the signed evidence bundle, the
         run's state when it reported one, and the producer's own attributes.
@@ -142,11 +143,14 @@ class GovernanceEvidenceCollector:
         bundle is then not a broken handoff but evidence still to come:
         nothing is signed, the run state says evidence is pending, and the
         bundle arrives later through ``POST .../runs/{run_id}/evidence``.
+
+        ``bundle_can_clear`` is a failed run of which nothing else says
+        whether it committed: a bundle that says it did not settles it.
         """
         if handoff is None:
             if run_state is None:
                 return producer_attributes
-            return _payload({RUN_STATE_KEY: dict(run_state)}, producer_attributes)
+            return _with_run_state(run_state, producer_attributes)
         try:
             try:
                 stat = handoff.evidence_path.stat()
@@ -167,7 +171,14 @@ class GovernanceEvidenceCollector:
             evidence = self.attest(bundle, stat.st_size, handoff.evidence_path, handoff.evidence_uri)
             payload = {EVIDENCE_KEY: evidence}
             if run_state is not None:
-                payload[RUN_STATE_KEY] = {**_state_for_bundle(run_state, bundle), "bundle_received": True}
+                state = {**_state_for_bundle(run_state, bundle), "bundle_received": True}
+                delivery = bundle.get("delivery")
+                delivery = delivery if isinstance(delivery, dict) else {}
+                if delivery.get("rows_must_not_be_resent") is True:
+                    state["rows_must_not_be_resent"] = True
+                elif bundle_can_clear and delivery.get("data") == "not_committed":
+                    state["rows_must_not_be_resent"] = False
+                payload[RUN_STATE_KEY] = state
             return _payload(payload, producer_attributes)
         except FileNotFoundError as error:
             raise ValueError("governed execution did not produce its evidence bundle") from error
@@ -209,6 +220,20 @@ class GovernanceEvidenceCollector:
         return evidence
 
 
+def _with_run_state(run_state: Mapping[str, object], attributes: bytes) -> bytes:
+    """The attributes with the run state beside a managed job's evidence
+    descriptor, where the Master looks for both; any others are the
+    producer's own and are kept as such."""
+    try:
+        document = json.loads(attributes) if attributes else None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        document = None
+    if isinstance(document, dict) and EVIDENCE_KEY in document:
+        document[RUN_STATE_KEY] = dict(run_state)
+        return _payload(document, b"")
+    return _payload({RUN_STATE_KEY: dict(run_state)}, attributes)
+
+
 def _payload(document: dict, producer_attributes: bytes) -> bytes:
     if producer_attributes:
         document["producer_extra_attributes_base64"] = b64encode(producer_attributes).decode("ascii")
@@ -241,6 +266,15 @@ def is_governed(payload: bytes) -> bool:
         return _governance_specification(payload) is not None
     except ValueError:
         return True
+
+
+def is_repeatable(payload: bytes) -> bool:
+    """Whether the dispatch's job declares that running it a second time does
+    no harm (``artio_orchestra_governance.repeatable``). Not said: it does."""
+    try:
+        return (_governance_specification(payload) or {}).get("repeatable") is True
+    except ValueError:
+        return False
 
 
 def _state_for_bundle(run_state: Mapping[str, object], bundle: Mapping[str, object]) -> dict:
@@ -281,6 +315,8 @@ def _context(plan: ExecutionPlan, specification: Mapping[str, object]) -> Mappin
         raise ValueError(
             "artio_orchestra_governance container_image_digest must be sha256:<64 lowercase hex>"
         )
+    if not isinstance(specification.get("repeatable", False), bool):
+        raise ValueError("artio_orchestra_governance repeatable must be true or false")
     context = {
         "tenant_id": plan.tenant_id,
         "project_id": plan.project_id,

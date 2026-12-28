@@ -39,9 +39,31 @@ CREATE TABLE IF NOT EXISTS agent_executions (
     attempt_number INTEGER NOT NULL DEFAULT 0,
     parent_attempt_id TEXT,
     owner TEXT NOT NULL DEFAULT '',
-    lease_expires_at TIMESTAMPTZ
+    lease_expires_at TIMESTAMPTZ,
+    final_outcome BYTEA,
+    local_job TEXT,
+    cancellation BYTEA
 )
 """
+
+# How the run ended, as it goes to the outcome topic, from the moment the
+# Agent knows it until it is published and the row is COMPLETED. The row stays
+# ACTIVE meanwhile: an Agent before v1.7.0 that takes the dispatch would
+# acknowledge a COMPLETED one, and the outcome would never arrive.
+#
+# local_job is what a local job came to: HELD while it is certain that it was
+# not started, then its first process, as JSON. NULL says neither, and is what
+# an Agent before v1.7.0 leaves: the job may have been started.
+#
+# cancellation is a cancellation another replica was given: only the process
+# that has the job can end it and say that it is gone.
+#
+# owner and lease_expires_at name the Agent process that has a local job in
+# hand. It renews the lease for as long as it lives.
+AGENT_EXECUTIONS_NEW_COLUMNS = (
+    "ALTER TABLE agent_executions ADD COLUMN IF NOT EXISTS final_outcome BYTEA, "
+    "ADD COLUMN IF NOT EXISTS local_job TEXT, ADD COLUMN IF NOT EXISTS cancellation BYTEA"
+)
 
 # What the retention purge finds overdue executions by.
 AGENT_EXECUTIONS_COMPLETED_INDEX = """
@@ -142,6 +164,30 @@ def ensure_relations(cursor, relations: Sequence[str], statements: Iterable[str]
     """Run the idempotent DDL only when one of its relations is missing."""
     if not relations_present(cursor, relations):
         run_ddl(cursor, statements)
+
+
+def journal_keeps_outcomes(cursor) -> bool:
+    """Whether agent_executions has the columns that v1.7.0 added."""
+    cursor.execute(
+        "SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass('agent_executions') "
+        "AND attname IN ('final_outcome', 'local_job', 'cancellation') AND NOT attisdropped"
+    )
+    row = cursor.fetchone()
+    return row is not None and int(row[0]) == 3
+
+
+def ensure_journal_outcomes(cursor) -> None:
+    """Add those columns to a journal from before them, or say who can."""
+    if journal_keeps_outcomes(cursor):
+        return
+    try:
+        run_ddl(cursor, (AGENT_EXECUTIONS_NEW_COLUMNS,))
+    except InsufficientPrivilege:
+        LOGGER.warning(
+            "column final_outcome, local_job or cancellation of agent_executions is missing and this Agent's role "
+            "may not add it: until a Master of this version has started, a job whose outcome cannot be published may run "
+            "again, and a governed job that was waiting its turn when an Agent stopped is ended as failed"
+        )
 
 
 def ensure_journal_index(cursor, name: str) -> None:

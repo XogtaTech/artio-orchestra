@@ -8,6 +8,7 @@ the execution.
 """
 
 import random
+import re
 import time
 from typing import Any, Callable, Optional
 
@@ -61,6 +62,17 @@ def _text(error: BaseException) -> str:
         parts.append(str(status))
     parts.append(str(error))
     return " ".join(parts).lower()
+
+
+#: An answer about the thing asked for: it is not there, or not for us to see.
+_DEFINITE = re.compile(
+    r"\b(401|403|404|410)\b|not ?found|no such|does ?n[o']t exist|unknown \S.* handle"
+    r"|access ?denied|unauthorized|forbidden|permission")
+
+
+def is_definite(error: BaseException) -> bool:
+    """Whether a service has answered, and asking again will not change it."""
+    return _DEFINITE.search(_text(error)) is not None
 
 
 def is_transient(error: BaseException) -> bool:

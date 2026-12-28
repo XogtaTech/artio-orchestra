@@ -4,7 +4,7 @@ Governance is disabled unless dispatch `extra_attributes` is a JSON object with
 a `artio_orchestra_governance` object. The required fields are `dataset_id`,
 `identity_audit_handle`, `component_version`, and `definition_version`.
 `retention_class`, `classification`, `causation_id`, and `trace_id` are
-optional. Remote executions additionally require credential-free absolute
+optional, and so is `repeatable` ("A job that can be repeated" below). Remote executions additionally require credential-free absolute
 `context_uri` and `evidence_uri` values.
 
 Local jobs receive `--artio-orchestra-context <path> --evidence-out <path>` by default;
@@ -173,10 +173,114 @@ sign with). Nothing is signed. The run ends by what the Agent can tell:
 | The job | The run | Retried |
 |---|---|---|
 | exited 0, or its `run-state.json` says the data committed | `COMMITTED_PENDING` | Never |
-| failed, and `run-state.json` says nothing committed, or it never started an artio-run run | `FAILED` | As the job configures |
-| was killed or timed out, or its run left no state to read | `FAILED`, `rows_must_not_be_resent` | Never: it may have committed. As for `COMMITTED_PENDING`, only `NOTIFY` actions and escalation channels fire. Look in the destination, then run it. |
+| failed, and the `run-state.json` of every artio-run run it started says that nothing committed; or it could not be started at all | `FAILED` | As the job configures |
+| failed in any other way | `FAILED`, `rows_must_not_be_resent` | Never: it may have committed. As for `COMMITTED_PENDING`, only `NOTIFY` actions and escalation channels fire. See "A run that waits for a person". |
 
 `run_state.evidence_error` on the run says what was wrong with the evidence.
+
+**Every governed run that failed says whether its rows may be sent again**, with a
+bundle or without: `run_state.rows_must_not_be_resent`. It is `false`, and the run
+is retried as configured, only with proof that nothing was committed:
+
+- the job was never started; or
+- every `artio-run` run that its output names says `not_committed` in its
+  `run-state.json`. The Agent recognises `artio-run`'s first line (`artio-run: run
+  <id> started — <directory>`, and the same of a reverse run) also behind a time or
+  a name that something else puts before each line; or
+- it named no run, ended by itself, and left a bundle whose `delivery.data` is
+  `not_committed`.
+
+It is `true` for everything else, among it: a job of your own that loads rows
+without `artio-run`, whatever its exit code; a reverse run, which keeps no
+`run-state.json`; a run directory the Agent cannot read, for instance inside a
+container; output longer than 1 MiB, of which the middle is cut out and could have
+named a run; a managed job that was submitted; a run whose bundle says so; and a run
+of which an earlier attempt was started and nobody knows how that one ended.
+
+The Master takes a governed failure without the field as `true`. Agents before
+v1.7.0 left it out where they could not tell.
+
+### A job that can be repeated
+
+A job whose rows do no harm twice (it replaces a partition, merges on a key, or
+reads only) declares it:
+
+```json
+{"artio_orchestra_governance": {"dataset_id": "...", "repeatable": true}}
+```
+
+`repeatable` is `true` or `false`, and `false` when it is left out; anything else is
+refused, by the API when the job is saved and by the Agent. A failed run of a
+repeatable job is retried as configured whatever it may have committed, and a run
+that an Agent lost is run again. It stays `COMMITTED_PENDING`, and is not retried,
+when its rows are known to have committed and only its evidence is missing. The
+console shows the declaration on the job and on each failed run. When somebody makes
+it or takes it back, the operator audit log has the change's path with
+`?repeatable=true` or `?repeatable=false`.
+
+### A run that waits for a person
+
+Such a run is `FAILED`, its alert and `run_state.guidance` say why, and nothing
+starts it again by itself.
+
+A cancelled run whose job had been started is to be looked at the same way before it is
+run again: it may have committed rows by then, and its error says so.
+
+1. **Make sure that the job no longer runs.** The error says so when the Agent could
+   see it, and names the process and its host when it could not.
+2. **Look in the destination** for the run's rows.
+3. **If they are there,** nothing is to be sent. The run stays `FAILED`.
+4. **If they are not,** start the job again on purpose: *Run now* in the console, or
+   `POST /projects/{project_id}/jobs/{job_id}/runs` with
+   `{"parameters": {"business_date": "..."}}`. The alert lists the parameters the run
+   had. For a job that waits for a file, put the file in the watched directory again.
+
+### When an Agent ends under a local job
+
+**Told to stop** (`SIGTERM`: an upgrade, a restart, a node that is drained), the
+Agent takes no new work, lets its local jobs run on, and reports them as they end. It
+goes on sending heartbeats and takes cancellations; new dispatches stay where they
+are for the next process. After `ARTIO_ORCHESTRA_STOP_LIMIT_SECONDS` (600), or at a
+second signal, it ends the jobs that are left, all their processes, and reports each
+run as what it then is. A managed job goes on at its service, and the next process
+asks about it.
+
+Whatever starts the Agent has to give it that time and one minute more:
+
+| | |
+|---|---|
+| Kubernetes | The chart does, from `agent.stopLimitSeconds`. A cloud's own limit for draining a node can be shorter. |
+| Docker | `docker stop -t 660` |
+| systemd | `TimeoutStopSec=660` and `KillMode=mixed`. With the default `KillMode`, systemd sends the signal to the jobs as well. |
+
+**Ended without a word** (`SIGKILL`, a lost host), it cannot report its jobs. The
+Agent process that has the dispatch next sees in the execution journal that the job
+was started:
+
+- While the other process renews its lease in the journal, or the job still runs on
+  this host, it waits. The lease lasts 60 seconds
+  (`ARTIO_ORCHESTRA_EXECUTION_LEASE_SECONDS`). A job left behind on this host is ended
+  once it is past its `timeout_seconds`, or when somebody cancels its run; one without a
+  time limit that hangs is waited for until then.
+- Then a governed run ends as `FAILED` for a person to look at, unless the job is
+  repeatable. A job that was only waiting its turn was never started, and is run.
+- A job without governance is run again, as before.
+- A managed job goes on at its service and is asked about again. If the Agent ended
+  while it was submitting the job and never learned its handle, it submits it again
+  under the same id where the service recognises that (Databricks, EMR, Glue,
+  Dataproc, Dataflow). Lambda, Cloud Functions, Azure Functions and Synapse do not, so
+  there a governed run ends as `FAILED`, as a local one does.
+
+**With several replicas** a job is started by one only: the journal says whose it is,
+and that is checked in the same statement that marks the job as started. A replica that
+stands still for longer than its lease (a paused virtual machine, a database it cannot
+reach) is taken for gone. A governed run is then ended for a person. A repeatable job, or one
+without governance, is started by another replica, and the first ends its own copy
+within a second or so of going on: until then both can run. Such a job has to bear that.
+
+An Agent that has to stop because of an error of its own, such as a database that does
+not answer, also sees its local jobs out first, without a limit, and takes no new work
+until it has been started again.
 
 **The Master refused the bundle that arrived** (its signature, its dataset, a
 key that is not configured). A run reported as a success becomes

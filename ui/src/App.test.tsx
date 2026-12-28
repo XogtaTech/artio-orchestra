@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, buildDependency, buildEventTriggers } from "./App";
+import { App, buildDependency, buildEventTriggers, repeatable } from "./App";
 
 afterEach(() => {
   cleanup();
@@ -168,6 +168,11 @@ describe("Artio Orchestra dashboard", () => {
         evidence: "REJECTED", agent_id: "agent-a", native_run_id: null, pending: [], dq: [], delivery: null,
         run_state: { evidence: "rejected", evidence_error: "unknown dataset: finance/ledger", pending: [] },
       } },
+      { ...base, run_id: "run-second-attempt", correlation_id: "dispatch-4", status: "FAILED", exit_code: 1, evidence: {
+        evidence: "DELIVERED", agent_id: "agent-a", native_run_id: "r-43", pending: [], dq: [],
+        delivery: { data: "not_committed", checkpoint: "not_applicable", rows_must_not_be_resent: false },
+        run_state: { rows_must_not_be_resent: true, repeatable: false, guidance: "An earlier attempt at this run was started, and how it ended is not known.", pending: [] },
+      } },
       { ...base, run_id: "run-delivered", correlation_id: "dispatch-2", status: "SUCCESS", evidence: {
         evidence: "DELIVERED", agent_id: "agent-a", native_run_id: "r-42", pending: [], run_state: null,
         delivery: { data: "committed", checkpoint: "published", rows_must_not_be_resent: true },
@@ -197,6 +202,10 @@ describe("Artio Orchestra dashboard", () => {
     fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "FAILED" } });
     await waitFor(() => expect(screen.getByText("run-refused")).toBeInTheDocument());
     expect(screen.getByText("Evidence refused: unknown dataset: finance/ledger")).toBeInTheDocument();
+    // This attempt's bundle speaks for this attempt; the one before it may have committed.
+    expect(screen.getByText("run-second-attempt")).toBeInTheDocument();
+    expect(screen.getByText("Rows must not be resent")).toBeInTheDocument();
+    expect(screen.getByText(/An earlier attempt at this run was started/)).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "SUCCESS" } });
     await waitFor(() => expect(screen.getByText("run-delivered")).toBeInTheDocument());
@@ -208,6 +217,15 @@ describe("Artio Orchestra dashboard", () => {
     expect(within(dq).getByText(/first run/)).toBeInTheDocument();
     expect(screen.getByText("Delivered")).toBeInTheDocument();
     expect(screen.getByText("Data Committed")).toBeInTheDocument();
+  });
+
+  it("says which governed jobs are declared repeatable", () => {
+    const job = (value: unknown) => ({ extra_attributes_base64: btoa(JSON.stringify(value)) });
+    expect(repeatable(job({ artio_orchestra_governance: { repeatable: true } }))).toBe(true);
+    expect(repeatable(job({ artio_orchestra_governance: {} }))).toBe(false);
+    expect(repeatable(job({ artio_orchestra_governance: { repeatable: "true" } }))).toBe(false);
+    expect(repeatable(job({ dataset: "ledger" }))).toBeUndefined();
+    expect(repeatable({ extra_attributes_base64: "" })).toBeUndefined();
   });
 
   it("carries opaque extra attributes from the job editor", async () => {

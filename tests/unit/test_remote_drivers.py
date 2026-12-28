@@ -1,3 +1,4 @@
+import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -164,6 +165,76 @@ def test_remote_driver_reuses_request_id_when_handle_persistence_crashes(postgre
         plan.message_id,
     ]
     assert store.get(plan.message_id).remote_handle == "remote-run-42"
+
+
+@pytest.mark.parametrize("question", ("poll_status", "fetch_result"))
+def test_a_question_the_service_does_not_answer_does_not_end_the_job(question) -> None:
+    client = FakeManagedClient([RemoteStatus.SUCCEEDED] * 3)
+    answer = getattr(client, question)
+    failures = [ConnectionError("network"), PermissionError("403")]
+
+    def fails_twice(handle):
+        if failures:
+            raise failures.pop(0)
+        return answer(handle)
+
+    setattr(client, question, fails_twice)
+    driver, plan = ManagedServiceDriver({RuntimeType.DATABRICKS: client}, ask_again_seconds=0.0), remote_plan()
+
+    assert [driver.advance(plan) for _ in range(3)] == [None, None, client.result]
+    assert (len(client.submissions), client.cancellations) == (1, [])
+
+
+class Unanswering(FakeManagedClient):
+    def __init__(self, *errors) -> None:
+        super().__init__([])
+        self.errors = list(errors)
+
+    def poll_status(self, handle):
+        self.polls.append(handle)
+        raise self.errors.pop(0) if len(self.errors) > 1 else self.errors[0]
+
+
+@pytest.mark.parametrize(("error", "limits", "said"), (
+    (LookupError("404: no such run"), {"refused_seconds": 0.0}, "does not know"),
+    (PermissionError("AccessDenied"), {"refused_seconds": 0.0}, "does not let"),
+    (ValueError("unknown Lambda execution handle"), {"refused_seconds": 0.0}, "does not know"),
+    (ConnectionError("network"), {"unanswered_seconds": 0.0}, "has not answered"),
+))
+def test_a_run_whose_service_will_not_say_how_it_ended_is_ended(error, limits, said) -> None:
+    driver = ManagedServiceDriver(
+        {RuntimeType.DATABRICKS: Unanswering(error)}, ask_again_seconds=0.0,
+        **{"refused_seconds": 1e9, "unanswered_seconds": 1e9, **limits})
+
+    result = driver.advance(remote_plan())
+
+    assert result.exit_code == 1
+    assert said in result.error and "may still be running there" in result.error
+
+
+def test_one_refusal_between_failures_of_the_network_does_not_end_a_run() -> None:
+    client = Unanswering(LookupError("404"), ConnectionError("network"))
+    driver, plan = ManagedServiceDriver({RuntimeType.DATABRICKS: client}, ask_again_seconds=0.0, refused_seconds=0.05), remote_plan()
+    until = time.monotonic() + 0.2
+
+    while time.monotonic() < until:
+        assert driver.advance(plan) is None
+
+
+def test_a_service_that_does_not_answer_is_not_asked_at_every_turn() -> None:
+    class Silent(FakeManagedClient):
+        def poll_status(self, handle):
+            self.polls.append(handle)
+            raise ConnectionError("network")
+
+    client = Silent([])
+    driver, plan = ManagedServiceDriver({RuntimeType.DATABRICKS: client}), remote_plan()
+
+    assert [driver.advance(plan) for _ in range(5)] == [None] * 5
+    assert len(client.polls) == 1
+
+    driver.cancel(plan.message_id)
+    assert client.cancellations == ["remote-run-42"]
 
 
 def test_remote_failure_maps_success_shaped_provider_result_to_failure() -> None:

@@ -383,3 +383,47 @@ def test_publishing_to_a_topic_that_does_not_exist_is_told_apart(raised) -> None
         with pytest.raises(RuntimeError) as failure:
             bus.publish("heartbeats", "p", b"")
         assert not isinstance(failure.value, TopicNotAvailable)
+
+
+def test_a_process_that_stops_stays_in_its_group_and_takes_nothing() -> None:
+    class Consumer(SequenceConsumer):
+        paused, polled = [], 0
+
+        def assignment(self):
+            return ["work-0"]
+
+        def pause(self, partitions):
+            self.paused = self.paused + partitions
+
+        def poll(self, timeout):
+            self.polled += 1
+            return super().poll(timeout)
+
+    messages = [FakeMessage("work", b"p", b"", offset=4), FakeMessage("work", b"p", b"", offset=5)]
+    consumers = []
+    bus = KafkaBus(kafka_config(), FakeProducer(), lambda properties: consumers.append(
+        Consumer(properties, messages)) or consumers[-1])
+    bus.hold("work", "agent")  # before the first poll there is no group to stay in
+    assert consumers == []
+    four = bus.poll("work", "agent")
+
+    bus.hold("work", "agent")
+
+    assert consumers[0].paused[0] == "work-0" and consumers[0].polled == 2
+    bus.acknowledge(four, "agent")
+    assert [message.offset() for message, _ in consumers[0].commits] == [4]
+
+
+@pytest.mark.parametrize("raised", (True, False))
+def test_a_message_kafka_will_never_take_is_told_apart(raised) -> None:
+    from artio_orchestra_kafka.kafka_bus import MessageTooLarge
+
+    class Producer(FakeProducer):
+        def produce(self, topic, key, value, on_delivery):
+            if raised:  # over the client's own limit; the broker's comes back as a delivery error
+                raise RuntimeError(FakeError("MSG_SIZE_TOO_LARGE"))
+            on_delivery(FakeError("MSG_SIZE_TOO_LARGE"), None)
+
+    bus = KafkaBus(kafka_config(), Producer(), lambda properties: FakeConsumer(properties, None))
+    with pytest.raises(MessageTooLarge):
+        bus.publish("outcomes", "p", b"")

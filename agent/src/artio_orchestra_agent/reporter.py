@@ -1,7 +1,7 @@
 import logging
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Optional, Tuple
 from uuid import uuid4
 
 from artio_orchestra_core import (
@@ -14,19 +14,27 @@ from artio_orchestra_core import (
     WorkDispatch,
 )
 from artio_orchestra_kafka import MessageBus, TopicNames
+from artio_orchestra_kafka.kafka_bus import MessageTooLarge
 
 from artio_orchestra_identity.own_link import with_egress_proxy_attribute
 from artio_orchestra_agent.drivers import DriverResult
-from artio_orchestra_agent.governance import GovernanceEvidenceCollector
+from artio_orchestra_agent.governance import GovernanceEvidenceCollector, is_governed, is_repeatable
 from artio_orchestra_agent.run_state import (
     COMMITTED_PENDING_EXIT_CODE,
+    after_an_earlier_attempt,
     committed_report,
+    failed_run,
     run_state,
+    started_report,
     without_evidence,
 )
 
 
 LOGGER = logging.getLogger(__name__)
+
+#: What is kept of the end of a job's output, and of anything else it said, in
+#: an outcome that Kafka refuses as too large. It says last how it ended.
+SHORTENED_CHARACTERS = 32_768
 
 
 def _not_before(started_at: datetime, ended_at: datetime) -> datetime:
@@ -94,21 +102,42 @@ class OutcomeReporter:
             None,
         )
 
-    def final(
+    def final(self, *arguments, **keywords) -> Outcome:
+        """Publish how a run ended (``finished``)."""
+        return self.publish(self.finished(*arguments, **keywords))
+
+    def finished(
         self,
         work: WorkDispatch,
         run_id: str,
         started_at: datetime,
         ended_at: datetime,
         result: DriverResult,
+        taken_before: bool = False,
     ) -> Outcome:
+        """How a run ended, not published yet, so that it can be kept first.
+        Its evidence is collected here, once: it is gone from the spool
+        afterwards.
+
+        ``taken_before``: an earlier attempt at this dispatch may have
+        started its job, and nobody knows how it ended. A governed run that
+        fails then says that its rows must not be resent, whatever this
+        attempt did."""
         committed, state = committed_pending(result, started_at)
+        stopped = result.interrupted or result.exit_code < 0 or result.exit_code > 128
+        bundle_can_clear = False
+        if not committed and result.exit_code != 0:
+            state, bundle_can_clear = _failed_state(work, result, started_at, stopped)
+            state = _with_declaration(work, state)
+            if state is not None and taken_before:
+                state, bundle_can_clear = after_an_earlier_attempt(state), False
         try:
             evidence_attributes = self._governance.collect(
                 result.governance_handoff,
                 result.extra_attributes,
                 committed_pending=committed,
                 run_state=state,
+                bundle_can_clear=bundle_can_clear,
             )
         except Exception as error:
             if result.governance_handoff is None:
@@ -120,9 +149,12 @@ class OutcomeReporter:
             # error can carry a URL or a credential.
             reason = str(error) if isinstance(error, ValueError) else type(error).__name__
             committed, state = without_evidence(
-                result.exit_code, result.interrupted or result.exit_code < 0 or result.exit_code > 128,
-                result.outputs.get("stdout"), result.error, started_at, reason,
+                result.exit_code, result.outputs.get("stdout"), result.error, started_at, reason,
             )
+            if not committed:
+                state = _with_declaration(work, state)
+                if taken_before:
+                    state = after_an_earlier_attempt(state)
             LOGGER.error(
                 "dispatch %s for job %s left no evidence that can be signed: %s",
                 work.envelope.message_id, work.job_id, reason,
@@ -139,7 +171,7 @@ class OutcomeReporter:
             status = OutcomeStatus.SUCCESS
         else:
             status = OutcomeStatus.FAILED
-        return self._publish(
+        return self._outcome(
             work,
             run_id,
             MessageType.OUTCOME_FINAL,
@@ -171,9 +203,12 @@ class OutcomeReporter:
         command: CancelExecution,
         started_at: datetime,
         ended_at: datetime,
+        remark: str = "",
     ) -> Outcome:
+        """How a cancelled run ended, not published yet. ``remark``: what is
+        not known to be over."""
         ended_at = _not_before(started_at, ended_at)
-        outcome = Outcome(
+        return Outcome(
             envelope=Envelope(
                 message_id=str(uuid4()),
                 correlation_id=command.target_message_id,
@@ -190,16 +225,36 @@ class OutcomeReporter:
             started_at=started_at,
             ended_at=ended_at,
             duration_ms=int((ended_at - started_at).total_seconds() * 1000),
-            error=command.reason,
+            error="; ".join(part for part in (command.reason, remark) if part) or None,
         )
-        self._bus.publish(
-            TopicNames.outcomes(self._tenant_id),
-            command.project_id,
-            self._codec.encode(outcome),
-        )
+
+    def publish(self, outcome: Outcome) -> Outcome:
+        topic, project_id = TopicNames.outcomes(self._tenant_id), outcome.envelope.project_id
+        try:
+            self._bus.publish(topic, project_id, self._codec.encode(outcome))
+        except MessageTooLarge:
+            # The job's output and its error can be 1 MiB each, which is all
+            # that Kafka takes in one message by default. The run has ended,
+            # and that must arrive.
+            LOGGER.warning(
+                "the outcome of dispatch %s for job %s is too large for Kafka: only the end of the job's output "
+                "is reported", outcome.envelope.correlation_id, outcome.job_id)
+            outcome = replace(
+                outcome,
+                error=_shortened(outcome.error) if outcome.error else outcome.error,
+                outputs={name: _shortened(value) for name, value in outcome.outputs.items()},
+            )
+            try:
+                self._bus.publish(topic, project_id, self._codec.encode(outcome))
+            except MessageTooLarge:
+                outcome = _without_long_lists(outcome)
+                self._bus.publish(topic, project_id, self._codec.encode(outcome))
         return outcome
 
-    def _publish(
+    def _publish(self, *arguments) -> Outcome:
+        return self.publish(self._outcome(*arguments))
+
+    def _outcome(
         self,
         work: WorkDispatch,
         run_id: str,
@@ -213,7 +268,7 @@ class OutcomeReporter:
         if ended_at is not None:
             ended_at = _not_before(started_at, ended_at)
             duration_ms = int((ended_at - started_at).total_seconds() * 1000)
-        outcome = Outcome(
+        return Outcome(
             envelope=Envelope(
                 message_id=str(uuid4()),
                 correlation_id=work.envelope.message_id,
@@ -243,12 +298,64 @@ class OutcomeReporter:
             produced_datasets=result.produced_datasets if result else [],
             downstream_signals=result.downstream_signals if result else [],
         )
-        self._bus.publish(
-            TopicNames.outcomes(self._tenant_id),
-            work.envelope.project_id,
-            self._codec.encode(outcome),
-        )
-        return outcome
+
+
+def _shortened(text: str) -> str:
+    if len(text) <= SHORTENED_CHARACTERS:
+        return text
+    return "...[artio-orchestra: too large to report in full; the last {} characters follow]\n{}".format(
+        SHORTENED_CHARACTERS, text[-SHORTENED_CHARACTERS:])
+
+
+def _without_long_lists(outcome: Outcome) -> Outcome:
+    """What of an outcome is for reading only, cut to what fits: the lists of
+    artifacts and datasets, and the metrics. Its status, evidence and signals,
+    which others act on, stay whole."""
+    left, kept = SHORTENED_CHARACTERS, {}
+    for name in ("artifact_refs", "produced_datasets"):
+        kept[name] = []
+        for item in getattr(outcome, name):
+            left -= len(item)
+            if left < 0:
+                break
+            kept[name].append(item)
+    dropped = "too large to report in full: {} artifacts, {} datasets and {} metrics are left out".format(
+        len(outcome.artifact_refs) - len(kept["artifact_refs"]),
+        len(outcome.produced_datasets) - len(kept["produced_datasets"]), len(outcome.metrics))
+    return replace(outcome, **kept, metrics={}, outputs={**outcome.outputs, "artio_orchestra_shortened": dropped})
+
+
+def _with_declaration(work: WorkDispatch, state: Optional[dict]) -> Optional[dict]:
+    """What the job declared goes with what became of its run: whether it may
+    be run again is for the Master to decide by both."""
+    if state is None or not is_governed(work.envelope.extra_attributes):
+        return state
+    return {**state, "repeatable": is_repeatable(work.envelope.extra_attributes)}
+
+
+def _failed_state(
+    work: WorkDispatch, result: DriverResult, started_at: datetime, stopped: bool
+) -> Tuple[Optional[dict], bool]:
+    """The run state a failed run goes out with. A governed one always has
+    one, because the Master retries by it: it says that its rows may be resent
+    only where nothing can have committed. None: the job said nothing of
+    rows. With it, whether a bundle that says so is proof as well."""
+    stdout = result.outputs.get("stdout")
+    if not is_governed(work.envelope.extra_attributes):
+        # A job that speaks artio-run's contract is taken at its word, as on
+        # exit 3. Any other says nothing about rows: it is retried as
+        # configured, which is for jobs that can be repeated.
+        if started_report(stdout) is None and committed_report(result.error) is None:
+            return None, False
+        return failed_run(stopped, stdout, result.error, started_at)
+    if result.not_started:
+        _, state = without_evidence(
+            result.exit_code, None, None, started_at, result.error or "the job was not started")
+        return {**state, "rows_must_not_be_resent": False}, False
+    if result.governance_handoff is not None:
+        return failed_run(stopped, stdout, result.error, started_at)
+    # A job elsewhere, or one the Agent lost hold of: what it did is not known here.
+    return {**run_state(None), "rows_must_not_be_resent": True, "bundle_received": False}, False
 
 
 def committed_pending(result: DriverResult, started_at: Optional[datetime] = None):

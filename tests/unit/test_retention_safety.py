@@ -260,7 +260,7 @@ def test_a_result_outlives_an_agent_that_stops_before_reporting_it(postgres_dsn)
             return {"StatusCode": 200, "Payload": b"42", "ResponseMetadata": {"RequestId": "r-1"}}
 
     class Stops(OutcomeReporter):
-        def final(self, *_):
+        def finished(self, *_, **__):
             raise SystemExit("the Agent was stopped")
 
     def agent(reporter):

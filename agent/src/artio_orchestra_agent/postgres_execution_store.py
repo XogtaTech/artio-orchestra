@@ -6,23 +6,94 @@ deduplication state across pod restarts and failovers.
 """
 
 from datetime import datetime, timezone
-from typing import Optional
+from typing import List, Optional, Sequence, Tuple
 
 import psycopg
 
 from artio_orchestra_core import RuntimeType, attempt_id as derive_attempt_id
-from artio_orchestra_agent.execution_store import ExecutionRecord
+from artio_orchestra_agent.execution_store import HELD, ExecutionRecord
 from artio_orchestra_kafka.postgres_schema import (
     AGENT_EXECUTIONS_SCHEMA,
     ensure_journal_index,
+    ensure_journal_outcomes,
     ensure_relations,
+    journal_keeps_outcomes,
 )
+
+
+# Each in two forms: _BEFORE is for a journal that has not got the columns of
+# v1.7.0 yet (``journal_keeps_outcomes``).
+_GET = """
+SELECT message_id, run_id, runtime_type, started_at, status,
+       remote_handle, completed_at, selected_pool, resume_pool,
+       checkpoint_ref, preemption_count, preemption_reason,
+       schedule_instance_id, attempt_id, attempt_number,
+       parent_attempt_id, owner,
+       COALESCE(lease_expires_at <= now(), TRUE),
+       final_outcome, local_job, cancellation
+FROM agent_executions WHERE message_id = %s
+"""
+_GET_BEFORE = """
+SELECT message_id, run_id, runtime_type, started_at, status,
+       remote_handle, completed_at, selected_pool, resume_pool,
+       checkpoint_ref, preemption_count, preemption_reason,
+       schedule_instance_id, attempt_id, attempt_number,
+       parent_attempt_id, owner,
+       COALESCE(lease_expires_at <= now(), TRUE),
+       NULL, NULL, NULL
+FROM agent_executions WHERE message_id = %s
+"""
+_START = """
+INSERT INTO agent_executions (
+    message_id, run_id, runtime_type, started_at, status,
+    selected_pool, schedule_instance_id, attempt_id,
+    attempt_number, parent_attempt_id, owner, lease_expires_at, local_job
+) VALUES (%s, %s, %s, %s, 'ACTIVE', %s, %s, %s, %s, %s,
+          %s, now() + %s * interval '1 second', %s)
+ON CONFLICT (message_id) DO NOTHING
+"""
+_START_BEFORE = """
+INSERT INTO agent_executions (
+    message_id, run_id, runtime_type, started_at, status,
+    selected_pool, schedule_instance_id, attempt_id,
+    attempt_number, parent_attempt_id, owner, lease_expires_at
+) VALUES (%s, %s, %s, %s, 'ACTIVE', %s, %s, %s, %s, %s,
+          %s, now() + %s * interval '1 second')
+ON CONFLICT (message_id) DO NOTHING
+"""
+_ENDED_ELSEWHERE = """
+SELECT message_id, status = 'ACTIVE', CASE WHEN owner = %(owner)s THEN cancellation END
+FROM agent_executions
+WHERE message_id = ANY(%(ids)s)
+  AND (status = 'COMPLETED' OR owner <> %(owner)s OR cancellation IS NOT NULL)
+"""
+_ENDED_ELSEWHERE_BEFORE = """
+SELECT message_id, status = 'ACTIVE', NULL FROM agent_executions
+WHERE message_id = ANY(%(ids)s) AND (status = 'COMPLETED' OR owner <> %(owner)s)
+"""
+_LOCAL_JOB = """
+UPDATE agent_executions SET local_job = %s
+WHERE message_id = %s AND owner = %s AND status = 'ACTIVE'
+"""
+_LOCAL_JOB_BEFORE = """
+UPDATE agent_executions SET owner = owner
+WHERE message_id = %s AND owner = %s AND status = 'ACTIVE'
+"""
+_COMPLETE = """
+UPDATE agent_executions SET status = 'COMPLETED', completed_at = %s, final_outcome = NULL
+WHERE message_id = %s AND status = 'ACTIVE'
+"""
+_COMPLETE_BEFORE = """
+UPDATE agent_executions SET status = 'COMPLETED', completed_at = %s
+WHERE message_id = %s AND status = 'ACTIVE'
+"""
 
 
 class PostgresExecutionStore:
     def __init__(self, dsn: str, connect=None) -> None:
         self._dsn = dsn
         self._connect = connect or psycopg.connect
+        self._outcomes = False
         if connect is not None:
             # Test seam: a psycopg-compatible connection factory.
             self._connection = None
@@ -60,6 +131,14 @@ class PostgresExecutionStore:
             ensure_relations(cursor, ("agent_executions",), (AGENT_EXECUTIONS_SCHEMA,))
             ensure_journal_index(cursor, "idx_agent_executions_completed_at")
             ensure_journal_index(cursor, "idx_agent_executions_active")
+            ensure_journal_outcomes(cursor)
+
+    def _keeps_outcomes(self, cursor) -> bool:
+        """Asked until it is so: the Master adds the column to a journal
+        whose Agent may not, and may be upgraded after it."""
+        if not self._outcomes:
+            self._outcomes = journal_keeps_outcomes(cursor)
+        return self._outcomes
 
     def start(
         self,
@@ -72,7 +151,15 @@ class PostgresExecutionStore:
         attempt_id: Optional[str] = None,
         attempt_number: int = 0,
         parent_attempt_id: Optional[str] = None,
+        held: bool = False,
+        owner: str = "",
+        lease_seconds: Optional[float] = None,
     ) -> ExecutionRecord:
+        """The execution, new or as another process has it: whose it is, is
+        for the caller to look at (``owner``).
+
+        ``held``: whoever runs the job will say when it starts it
+        (``job_starts``); until then it is certain that it did not run."""
         if started_at.tzinfo is None:
             raise ValueError("execution start timestamp must be timezone-aware")
         if not message_id or not run_id:
@@ -85,15 +172,9 @@ class PostgresExecutionStore:
             raise ValueError("retry attempt requires parent_attempt_id")
         connection = self._connection_or_reconnect()
         with connection.cursor() as cursor:
+            keeps = self._keeps_outcomes(cursor)
             cursor.execute(
-                """
-                INSERT INTO agent_executions (
-                    message_id, run_id, runtime_type, started_at, status,
-                    selected_pool, schedule_instance_id, attempt_id,
-                    attempt_number, parent_attempt_id
-                ) VALUES (%s, %s, %s, %s, 'ACTIVE', %s, %s, %s, %s, %s)
-                ON CONFLICT (message_id) DO NOTHING
-                """,
+                _START if keeps else _START_BEFORE,
                 (
                     message_id,
                     run_id,
@@ -104,6 +185,9 @@ class PostgresExecutionStore:
                     resolved_attempt_id,
                     attempt_number,
                     parent_attempt_id,
+                    owner,
+                    lease_seconds,
+                    *((HELD if held else None,) if keeps else ()),
                 ),
             )
         record = self.get(message_id)
@@ -114,17 +198,7 @@ class PostgresExecutionStore:
     def get(self, message_id: str) -> ExecutionRecord:
         connection = self._connection_or_reconnect()
         with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT message_id, run_id, runtime_type, started_at, status,
-                       remote_handle, completed_at, selected_pool, resume_pool,
-                       checkpoint_ref, preemption_count, preemption_reason,
-                       schedule_instance_id, attempt_id, attempt_number,
-                       parent_attempt_id
-                FROM agent_executions WHERE message_id = %s
-                """,
-                (message_id,),
-            )
+            cursor.execute(_GET if self._keeps_outcomes(cursor) else _GET_BEFORE, (message_id,))
             row = cursor.fetchone()
         if row is None:
             raise KeyError("unknown execution")
@@ -160,16 +234,96 @@ class PostgresExecutionStore:
                     raise ValueError("execution already has a different remote handle")
         return self.get(message_id)
 
+    def set_local_job(self, message_id: str, owner: str, value: Optional[str]) -> bool:
+        """Say what the local job came to. False, and nothing is written,
+        when the execution is over or another process has it."""
+        connection = self._connection_or_reconnect()
+        with connection.cursor() as cursor:
+            if self._keeps_outcomes(cursor):
+                cursor.execute(_LOCAL_JOB, (value, message_id, owner))
+            else:
+                cursor.execute(_LOCAL_JOB_BEFORE, (message_id, owner))
+            return cursor.rowcount == 1
+
+    def claim(self, message_id: str, owner: str, lease_seconds: float) -> bool:
+        """Take an execution another Agent process had. False while that one
+        still renews its lease; whoever is first of two gets it."""
+        connection = self._connection_or_reconnect()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE agent_executions
+                SET owner = %s, lease_expires_at = now() + %s * interval '1 second'
+                WHERE message_id = %s AND status = 'ACTIVE'
+                  AND (owner IN ('', %s) OR lease_expires_at IS NULL OR lease_expires_at <= now())
+                """,
+                (owner, lease_seconds, message_id, owner),
+            )
+            return cursor.rowcount == 1
+
+    def give_back(self, message_id: str, owner: str) -> None:
+        """Let another process have it at once."""
+        connection = self._connection_or_reconnect()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE agent_executions SET owner = '', lease_expires_at = NULL "
+                "WHERE message_id = %s AND owner = %s AND status = 'ACTIVE'", (message_id, owner))
+
+    def request_cancellation(self, message_id: str, command: bytes) -> bool:
+        """Leave a cancellation for the process that has the execution. False
+        when the journal can't keep it or the execution is over."""
+        connection = self._connection_or_reconnect()
+        with connection.cursor() as cursor:
+            if not self._keeps_outcomes(cursor):
+                return False
+            cursor.execute(
+                "UPDATE agent_executions SET cancellation = COALESCE(cancellation, %s) "
+                "WHERE message_id = %s AND status = 'ACTIVE'", (command, message_id))
+            return cursor.rowcount == 1
+
+    def ended_elsewhere(self, message_ids: Sequence[str], owner: str) -> List[Tuple[str, bool, Optional[bytes]]]:
+        """Those of the executions whose job is to end here without having
+        done so: whether the execution still goes on, and the cancellation
+        left for it. Neither, or no cancellation: another process ended it,
+        or has it now."""
+        connection = self._connection_or_reconnect()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                _ENDED_ELSEWHERE if self._keeps_outcomes(cursor) else _ENDED_ELSEWHERE_BEFORE,
+                {"ids": list(message_ids), "owner": owner})
+            return [(row[0], row[1], None if row[2] is None else bytes(row[2])) for row in cursor.fetchall()]
+
+    def finish(self, message_id: str, outcome: bytes) -> Optional[bytes]:
+        """Keep how the execution ended until it is published; returns what
+        to publish. That is another process's outcome if it was here first: a
+        dispatch ends once. None: it has ended, and that is published."""
+        connection = self._connection_or_reconnect()
+        with connection.cursor() as cursor:
+            if not self._keeps_outcomes(cursor):
+                cursor.execute(
+                    "SELECT 1 FROM agent_executions WHERE message_id = %s AND status = 'COMPLETED'", (message_id,))
+                return None if cursor.fetchone() is not None else outcome
+            cursor.execute(
+                """
+                UPDATE agent_executions SET final_outcome = COALESCE(final_outcome, %s)
+                WHERE message_id = %s AND status = 'ACTIVE'
+                RETURNING final_outcome
+                """,
+                (outcome, message_id),
+            )
+            row = cursor.fetchone()
+            if row is not None:
+                return bytes(row[0])
+            cursor.execute("SELECT 1 FROM agent_executions WHERE message_id = %s", (message_id,))
+            return None if cursor.fetchone() is not None else outcome
+
     def complete(self, message_id: str, completed_at: datetime) -> ExecutionRecord:
         if completed_at.tzinfo is None:
             raise ValueError("completion timestamp must be timezone-aware")
         connection = self._connection_or_reconnect()
         with connection.cursor() as cursor:
             cursor.execute(
-                """
-                UPDATE agent_executions SET status = 'COMPLETED', completed_at = %s
-                WHERE message_id = %s AND status = 'ACTIVE'
-                """,
+                _COMPLETE if self._keeps_outcomes(cursor) else _COMPLETE_BEFORE,
                 (completed_at.astimezone(timezone.utc), message_id),
             )
             if cursor.rowcount != 1:
@@ -266,4 +420,9 @@ class PostgresExecutionStore:
             attempt_id=row[13] or derive_attempt_id(row[12] or row[1], row[14] or 0),
             attempt_number=row[14] or 0,
             parent_attempt_id=row[15],
+            owner=row[16],
+            lease_over=row[17],
+            final_outcome=None if row[18] is None else bytes(row[18]),
+            local_job=row[19],
+            cancellation=None if row[20] is None else bytes(row[20]),
         )

@@ -25,6 +25,8 @@ from artio_orchestra_core import Outcome, OutcomeStatus
 
 EVIDENCE_KEY = "artio_orchestra_governance_evidence"
 RUN_STATE_KEY = "artio_orchestra_run_state"
+#: What makes a dispatch, or the job it is made from, governed.
+GOVERNANCE_KEY = "artio_orchestra_governance"
 
 #: Orchestra's evidence states for a run.
 EVIDENCE_DELIVERED = "DELIVERED"
@@ -63,7 +65,10 @@ class BundleDoesNotBelongToRun(ValueError):
 
 
 def attributes(outcome: Outcome) -> Mapping[str, Any]:
-    payload = outcome.envelope.extra_attributes
+    return _object(outcome.envelope.extra_attributes)
+
+
+def _object(payload: bytes) -> Dict[str, Any]:
     if not payload:
         return {}
     try:
@@ -86,8 +91,9 @@ def run_state(outcome: Outcome) -> Optional[Dict[str, Any]]:
             out[name] = value[:_MAXIMUM_TEXT]
     if isinstance(state.get("rows_must_not_be_resent"), bool):
         out["rows_must_not_be_resent"] = state["rows_must_not_be_resent"]
-    if isinstance(state.get("bundle_received"), bool):
-        out["bundle_received"] = state["bundle_received"]
+    for name in ("bundle_received", "repeatable"):
+        if isinstance(state.get(name), bool):
+            out[name] = state[name]
     pending = state.get("pending")
     out["pending"] = [
         item for item in pending if isinstance(item, str) and item in ("checkpoint", "evidence", "archive")
@@ -97,11 +103,66 @@ def run_state(outcome: Outcome) -> Optional[Dict[str, Any]]:
 
 def may_have_committed(outcome: Outcome) -> bool:
     """A failed run whose Agent could not show that it left no rows behind.
-    Nothing runs it, or anything that compensates for it, by itself."""
-    return (
-        outcome.status is OutcomeStatus.FAILED
-        and (run_state(outcome) or {}).get("rows_must_not_be_resent") is True
-    )
+    Nothing runs it, or anything that compensates for it, by itself.
+
+    A governed run whose Agent does not say counts as one: an Agent before
+    v1.7.0 leaves the field out of failures it cannot answer for. One of a job
+    that is declared repeatable does not: it does no harm twice."""
+    if outcome.status is not OutcomeStatus.FAILED:
+        return False
+    state = run_state(outcome) or {}
+    if state.get("repeatable") is True:
+        return False
+    governed = EVIDENCE_KEY in attributes(outcome) or "bundle_received" in state
+    return state.get("rows_must_not_be_resent", governed) is True
+
+
+def is_governed(job_attributes: bytes) -> bool:
+    """Whether a job asks for governance, by its own extra attributes."""
+    return GOVERNANCE_KEY in _object(job_attributes)
+
+
+def is_repeatable(job_attributes: bytes) -> bool:
+    """Whether a job declares that running it a second time does no harm
+    (``artio_orchestra_governance.repeatable``). It does unless it says so."""
+    specification = _object(job_attributes).get(GOVERNANCE_KEY)
+    return isinstance(specification, dict) and specification.get("repeatable") is True
+
+
+def check_job(job_attributes: bytes) -> None:
+    """Refuse a job whose declaration could be taken for the opposite."""
+    specification = _object(job_attributes).get(GOVERNANCE_KEY)
+    if isinstance(specification, dict) and not isinstance(specification.get("repeatable", False), bool):
+        raise ValueError("artio_orchestra_governance.repeatable must be true or false")
+
+
+def judged(outcome: Outcome, bundle: Optional[Mapping[str, Any]] = None, job_attributes: bytes = b"") -> Outcome:
+    """The outcome with what it leaves unsaid about a failed run's rows filled
+    in, so that everything that acts on it or shows it agrees: they must not
+    be resent when its bundle says so, or when the run was governed and its
+    Agent did not say. The job as it is now is asked only for what the Agent,
+    which had the job as it was, leaves out."""
+    if outcome.status is not OutcomeStatus.FAILED:
+        return outcome
+    if "repeatable" not in (run_state(outcome) or {}) and is_repeatable(job_attributes):
+        return _with_run_state(outcome, repeatable=True)
+    governed = is_governed(job_attributes)
+    said = (run_state(outcome) or {}).get("rows_must_not_be_resent")
+    delivery = bundle_sections(bundle)["delivery"] if bundle is not None else None
+    if said is True or not (
+        may_have_committed(outcome)
+        or (governed and said is None)
+        or (delivery or {}).get("rows_must_not_be_resent") is True
+    ):
+        return outcome
+    return _with_run_state(outcome, rows_must_not_be_resent=True)
+
+
+def _with_run_state(outcome: Outcome, **said: bool) -> Outcome:
+    document = dict(attributes(outcome))
+    document[RUN_STATE_KEY] = {**(run_state(outcome) or {}), **said}
+    return replace(outcome, envelope=replace(
+        outcome.envelope, extra_attributes=json.dumps(document, sort_keys=True).encode("utf-8")))
 
 
 def rejected(outcome: Outcome, reason: str) -> Outcome:
@@ -116,8 +177,9 @@ def rejected(outcome: Outcome, reason: str) -> Outcome:
     state = dict(run_state(outcome) or {})
     succeeded = outcome.status in (OutcomeStatus.SUCCESS, OutcomeStatus.COMMITTED_PENDING)
     state.update({"evidence": "rejected", "evidence_error": reason[:_MAXIMUM_TEXT], "bundle_received": True})
-    if succeeded:
+    if succeeded or may_have_committed(outcome):
         state.setdefault("rows_must_not_be_resent", True)
+    if succeeded:
         state["pending"] = [item for item in state.get("pending", []) if item != "evidence"] + ["evidence"]
     return replace(
         outcome,

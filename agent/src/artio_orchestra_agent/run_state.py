@@ -54,12 +54,19 @@ _MODIFIED_TOLERANCE_SECONDS = 2.0
 
 # artio-run's report (cmd/artio-run/main.go, reportCommitted). The header is
 # the first line of the report, the state line its last.
-_COMMITTED = re.compile(r"^run committed: (?P<run_id>\S+)", re.MULTILINE)
-_FINISHED = re.compile(r"^run finished its data: (?P<run_id>\S+)", re.MULTILINE)
-# artio-run's first line on stdout (internal/runner/runner.go): the run has a
-# directory, and may go on to commit.
-_STARTED = re.compile(r"^artio-run: run (?P<run_id>\S+) started \u2014 (?P<run_dir>.+?)\s*$", re.MULTILINE)
-_STATE = re.compile(r"^\s+state: (?P<path>.*run-state\.json)\s*$", re.MULTILINE)
+# Whatever runs it can put a time or a name before each of its lines.
+_COMMITTED = re.compile(r"^(?:.*\s)?run committed: (?P<run_id>\S+)", re.MULTILINE)
+_FINISHED = re.compile(r"^(?:.*\s)?run finished its data: (?P<run_id>\S+)", re.MULTILINE)
+# artio-run's first line on stdout (internal/runner/runner.go, and
+# internal/reverse/run.go for a reverse run): the run has a directory, and may
+# go on to commit.
+_STARTED = re.compile(
+    r"^.*?artio-run: (?:reverse )?run (?P<run_id>\S+) started \u2014 (?P<run_dir>.+?)\s*$", re.MULTILINE)
+_STATE = re.compile(r"^.*?\sstate: (?P<path>\S.*run-state\.json)\s*$", re.MULTILINE)
+
+#: What the Agent puts where it cut a job's output (``drivers``). What was cut
+#: out can have named a run.
+OUTPUT_CUT = "...[artio-orchestra: output truncated at"
 
 # What is carried from run-state.json, and nothing else from it.
 _TEXT_FIELDS = (
@@ -67,6 +74,16 @@ _TEXT_FIELDS = (
     "evidence", "evidence_error", "archive_error", "guidance", "updated_at",
 )
 _MAXIMUM_TEXT = 4096
+
+_EARLIER_ATTEMPT = (
+    "An earlier attempt at this run was started, and how it ended is not known: its rows may be in the "
+    "destination, whatever the last attempt says of its own. Look there. If they are not, start the job again "
+    "on purpose: Run now, with the parameters this run had."
+)
+_REPEATABLE = (
+    "An earlier attempt at this run was started, and how it ended is not known. The job is declared "
+    "repeatable, so it may be run again."
+)
 
 
 class CommittedReport:
@@ -95,20 +112,21 @@ def committed_report(stderr: Optional[str]) -> Optional[CommittedReport]:
 
 
 def started_report(stdout: Optional[str]) -> Optional[CommittedReport]:
-    """The run a job's stdout says artio-run started. Whether its rows
-    committed is for its run-state.json to say; until that is read they may
-    have."""
-    runs = list(_STARTED.finditer(stdout or ""))
-    if not runs:
-        return None
-    return CommittedReport(
-        runs[-1].group("run_id"), True, os.path.join(runs[-1].group("run_dir"), "run-state.json")
-    )
+    """The run a job's stdout says artio-run started, the last if there are
+    several. Whether its rows committed is for its run-state.json to say;
+    until that is read they may have."""
+    return (_started_reports(stdout) or [None])[-1]
+
+
+def _started_reports(stdout: Optional[str]) -> List[CommittedReport]:
+    return [
+        CommittedReport(run.group("run_id"), True, os.path.join(run.group("run_dir"), "run-state.json"))
+        for run in _STARTED.finditer(stdout or "")
+    ]
 
 
 def without_evidence(
     exit_code: int,
-    interrupted: bool,
     stdout: Optional[str],
     stderr: Optional[str],
     started_at: Optional[datetime],
@@ -121,25 +139,62 @@ def without_evidence(
     Its work is done when it exited 0, or 3, or its run-state.json says the
     data committed. Otherwise it failed. ``rows_must_not_be_resent`` is then
     what the Master retries by, and is false only where nothing can have
-    committed: run-state.json says so, or the job ended by itself, saying it
-    failed, and never started an artio-run run. A run that was killed, or
-    whose state is missing, may have committed.
+    committed: every artio-run run it started says so in its run-state.json.
+    Of a job that names no run nothing is known: it may be one of the
+    customer's own that loads rows without artio-run.
     """
     report = committed_report(stderr) or started_report(stdout)
     state = run_state(report, started_at)
-    data = state.get("data")
-    if exit_code in (0, COMMITTED_PENDING_EXIT_CODE) or data in ("committed", "nothing_to_commit"):
+    if exit_code in (0, COMMITTED_PENDING_EXIT_CODE) or state.get("data") in ("committed", "nothing_to_commit"):
         committed = True
         state.setdefault("rows_must_not_be_resent", True)
     else:
         committed = False
-        state["rows_must_not_be_resent"] = data != "not_committed" and (interrupted or report is not None)
+        state["rows_must_not_be_resent"] = not _nothing_committed(stdout, report, started_at)
     state["evidence"] = "failed"
     state["evidence_error"] = reason[:_MAXIMUM_TEXT]
     state["bundle_received"] = False
     outstanding = state.get("pending", [])
     state["pending"] = [*outstanding, *(["evidence"] if "evidence" not in outstanding else [])] if committed else []
     return committed, state
+
+
+def failed_run(
+    interrupted: bool,
+    stdout: Optional[str],
+    stderr: Optional[str],
+    started_at: Optional[datetime],
+) -> Tuple[Dict[str, Any], bool]:
+    """The run state of a job that failed and whose evidence is taken as it
+    is: what its run-state.json says, and by the rule of ``without_evidence``
+    whether its rows must not be resent. With it, whether its bundle may still
+    say that nothing was committed: it may for a job that ended by itself,
+    named no run, and whose output is whole."""
+    report = committed_report(stderr) or started_report(stdout)
+    state = run_state(report, started_at)
+    state["rows_must_not_be_resent"] = not _nothing_committed(stdout, report, started_at)
+    state["pending"] = []
+    return state, not (interrupted or report is not None or OUTPUT_CUT in (stdout or ""))
+
+
+def _nothing_committed(
+    stdout: Optional[str], report: Optional[CommittedReport], started_at: Optional[datetime]
+) -> bool:
+    """Proof that a failed job committed nothing: it can start several
+    artio-run runs, and every one of them must say so."""
+    if OUTPUT_CUT in (stdout or ""):
+        return False
+    reports = _started_reports(stdout) + ([report] if report is not None else [])
+    return bool(reports) and all(
+        run_state(each, started_at).get("data") == "not_committed" for each in reports)
+
+
+def after_an_earlier_attempt(state: Mapping[str, Any]) -> Dict[str, Any]:
+    """A failed run's state when an earlier attempt at it was started and
+    nobody knows how that one ended. What this attempt's own run-state.json
+    says, and its guidance, are about this attempt only."""
+    guidance = _REPEATABLE if state.get("repeatable") is True else _EARLIER_ATTEMPT
+    return {**state, "rows_must_not_be_resent": True, "guidance": guidance}
 
 
 def run_state(
