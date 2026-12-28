@@ -23,3 +23,5 @@ class ExecutionRecord:
     checkpoint_ref: Optional[str] = None
     preemption_count: int = 0
     preemption_reason: Optional[str] = None
+    #: How it ended, encoded, while that is not known to be published.
+    final_outcome: Optional[bytes] = None

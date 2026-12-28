@@ -96,7 +96,11 @@ class OutcomeReporter:
             None,
         )
 
-    def final(
+    def final(self, *arguments, **keywords) -> Outcome:
+        """Publish how a run ended (``finished``)."""
+        return self.publish(self.finished(*arguments, **keywords))
+
+    def finished(
         self,
         work: WorkDispatch,
         run_id: str,
@@ -105,7 +109,11 @@ class OutcomeReporter:
         result: DriverResult,
         taken_before: bool = False,
     ) -> Outcome:
-        """``taken_before``: an earlier attempt at this dispatch may have
+        """How a run ended, not published yet, so that it can be kept first.
+        Its evidence is collected here, once: it is gone from the spool
+        afterwards.
+
+        ``taken_before``: an earlier attempt at this dispatch may have
         started its job, and nobody knows how it ended. A governed run that
         fails then says that its rows must not be resent, whatever this
         attempt did."""
@@ -152,7 +160,7 @@ class OutcomeReporter:
             status = OutcomeStatus.SUCCESS
         else:
             status = OutcomeStatus.FAILED
-        return self._publish(
+        return self._outcome(
             work,
             run_id,
             MessageType.OUTCOME_FINAL,
@@ -185,8 +193,9 @@ class OutcomeReporter:
         started_at: datetime,
         ended_at: datetime,
     ) -> Outcome:
+        """How a cancelled run ended, not published yet."""
         ended_at = _not_before(started_at, ended_at)
-        outcome = Outcome(
+        return Outcome(
             envelope=Envelope(
                 message_id=str(uuid4()),
                 correlation_id=command.target_message_id,
@@ -205,14 +214,19 @@ class OutcomeReporter:
             duration_ms=int((ended_at - started_at).total_seconds() * 1000),
             error=command.reason,
         )
+
+    def publish(self, outcome: Outcome) -> Outcome:
         self._bus.publish(
             TopicNames.outcomes(self._tenant_id),
-            command.project_id,
+            outcome.envelope.project_id,
             self._codec.encode(outcome),
         )
         return outcome
 
-    def _publish(
+    def _publish(self, *arguments) -> Outcome:
+        return self.publish(self._outcome(*arguments))
+
+    def _outcome(
         self,
         work: WorkDispatch,
         run_id: str,
@@ -226,7 +240,7 @@ class OutcomeReporter:
         if ended_at is not None:
             ended_at = _not_before(started_at, ended_at)
             duration_ms = int((ended_at - started_at).total_seconds() * 1000)
-        outcome = Outcome(
+        return Outcome(
             envelope=Envelope(
                 message_id=str(uuid4()),
                 correlation_id=work.envelope.message_id,
@@ -256,12 +270,6 @@ class OutcomeReporter:
             produced_datasets=result.produced_datasets if result else [],
             downstream_signals=result.downstream_signals if result else [],
         )
-        self._bus.publish(
-            TopicNames.outcomes(self._tenant_id),
-            work.envelope.project_id,
-            self._codec.encode(outcome),
-        )
-        return outcome
 
 
 def _failed_state(

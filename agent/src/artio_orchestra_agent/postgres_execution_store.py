@@ -15,7 +15,9 @@ from artio_orchestra_agent.execution_store import ExecutionRecord
 from artio_orchestra_kafka.postgres_schema import (
     AGENT_EXECUTIONS_SCHEMA,
     ensure_journal_index,
+    ensure_journal_outcomes,
     ensure_relations,
+    journal_keeps_outcomes,
 )
 
 
@@ -23,6 +25,7 @@ class PostgresExecutionStore:
     def __init__(self, dsn: str, connect=None) -> None:
         self._dsn = dsn
         self._connect = connect or psycopg.connect
+        self._outcomes = False
         if connect is not None:
             # Test seam: a psycopg-compatible connection factory.
             self._connection = None
@@ -60,6 +63,14 @@ class PostgresExecutionStore:
             ensure_relations(cursor, ("agent_executions",), (AGENT_EXECUTIONS_SCHEMA,))
             ensure_journal_index(cursor, "idx_agent_executions_completed_at")
             ensure_journal_index(cursor, "idx_agent_executions_active")
+            ensure_journal_outcomes(cursor)
+
+    def _keeps_outcomes(self, cursor) -> bool:
+        """Asked until it is so: the Master adds the column to a journal
+        whose Agent may not, and may be upgraded after it."""
+        if not self._outcomes:
+            self._outcomes = journal_keeps_outcomes(cursor)
+        return self._outcomes
 
     def start(
         self,
@@ -114,15 +125,16 @@ class PostgresExecutionStore:
     def get(self, message_id: str) -> ExecutionRecord:
         connection = self._connection_or_reconnect()
         with connection.cursor() as cursor:
+            outcome = "final_outcome" if self._keeps_outcomes(cursor) else "NULL"
             cursor.execute(
                 """
                 SELECT message_id, run_id, runtime_type, started_at, status,
                        remote_handle, completed_at, selected_pool, resume_pool,
                        checkpoint_ref, preemption_count, preemption_reason,
                        schedule_instance_id, attempt_id, attempt_number,
-                       parent_attempt_id
+                       parent_attempt_id, {}
                 FROM agent_executions WHERE message_id = %s
-                """,
+                """.format(outcome),
                 (message_id,),
             )
             row = cursor.fetchone()
@@ -160,6 +172,25 @@ class PostgresExecutionStore:
                     raise ValueError("execution already has a different remote handle")
         return self.get(message_id)
 
+    def finish(self, message_id: str, outcome: bytes) -> bytes:
+        """Keep how the execution ended until it is published; returns what
+        to publish. That is another process's outcome if it was here first: a
+        dispatch ends once."""
+        connection = self._connection_or_reconnect()
+        with connection.cursor() as cursor:
+            if not self._keeps_outcomes(cursor):
+                return outcome
+            cursor.execute(
+                """
+                UPDATE agent_executions SET final_outcome = COALESCE(final_outcome, %s)
+                WHERE message_id = %s AND status = 'ACTIVE'
+                RETURNING final_outcome
+                """,
+                (outcome, message_id),
+            )
+            row = cursor.fetchone()
+        return outcome if row is None else bytes(row[0])
+
     def complete(self, message_id: str, completed_at: datetime) -> ExecutionRecord:
         if completed_at.tzinfo is None:
             raise ValueError("completion timestamp must be timezone-aware")
@@ -167,9 +198,9 @@ class PostgresExecutionStore:
         with connection.cursor() as cursor:
             cursor.execute(
                 """
-                UPDATE agent_executions SET status = 'COMPLETED', completed_at = %s
+                UPDATE agent_executions SET status = 'COMPLETED', completed_at = %s{}
                 WHERE message_id = %s AND status = 'ACTIVE'
-                """,
+                """.format(", final_outcome = NULL" if self._keeps_outcomes(cursor) else ""),
                 (completed_at.astimezone(timezone.utc), message_id),
             )
             if cursor.rowcount != 1:
@@ -266,4 +297,5 @@ class PostgresExecutionStore:
             attempt_id=row[13] or derive_attempt_id(row[12] or row[1], row[14] or 0),
             attempt_number=row[14] or 0,
             parent_attempt_id=row[15],
+            final_outcome=None if row[16] is None else bytes(row[16]),
         )

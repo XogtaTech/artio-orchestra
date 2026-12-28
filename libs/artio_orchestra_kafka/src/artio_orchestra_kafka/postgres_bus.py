@@ -17,7 +17,12 @@ from typing import Optional
 from psycopg.errors import InsufficientPrivilege
 
 from artio_orchestra_kafka.bus import BusRecord
-from artio_orchestra_kafka.postgres_schema import AGENT_JOURNAL, ensure_relations, run_ddl
+from artio_orchestra_kafka.postgres_schema import (
+    AGENT_JOURNAL,
+    ensure_journal_outcomes,
+    ensure_relations,
+    run_ddl,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -157,6 +162,7 @@ class PostgresBus:
                 if self._agent_journal:
                     for relation, statement in AGENT_JOURNAL:
                         ensure_relations(cursor, (relation,), (statement,))
+                    ensure_journal_outcomes(cursor)
 
     @staticmethod
     def _ensure_order(cursor) -> None:

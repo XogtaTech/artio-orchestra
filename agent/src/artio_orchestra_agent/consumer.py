@@ -57,6 +57,8 @@ class ActiveExecution:
     # The journal had this dispatch before: an earlier Agent process took it,
     # and may have started its job.
     taken_before: bool = False
+    # How it ended, once the job is over: all that is left is to report it.
+    finished: Optional[Outcome] = None
 
 
 LOGGER = logging.getLogger("artio_orchestra_agent.consumer")
@@ -191,7 +193,16 @@ class WorkConsumer:
             self._acknowledge(record)
             return None
 
+        if persisted is not None and persisted.final_outcome is not None:
+            # Its job is over and only its outcome was never published: by an
+            # earlier Agent process, or by this one.
+            LOGGER.info("reporting how dispatch %s for job %s ended; it is not run again",
+                        work.envelope.message_id, work.job_id)
+            return self._report(record, self._codec.decode_outcome(persisted.final_outcome))
+
         active = self._active_executions.get(work.envelope.message_id)
+        if active is not None and active.finished is not None:
+            return self._report(record, active.finished)
         if active is None:
             started_at = _utc_now_millis()
             try:
@@ -365,7 +376,7 @@ class WorkConsumer:
         }
         if ran_with:
             result = replace(result, outputs={**ran_with, **dict(result.outputs or {})})
-        outcome = self._reporter.final(
+        outcome = self._reporter.finished(
             work,
             active.run_id,
             active.started_at,
@@ -373,13 +384,13 @@ class WorkConsumer:
             result,
             taken_before=active.taken_before,
         )
-        if self._execution_store is not None:
-            self._execution_store.complete(work.envelope.message_id, ended_at)
+        self._active_executions[work.envelope.message_id] = replace(active, finished=outcome)
         if outcome.status in (OutcomeStatus.SUCCESS, OutcomeStatus.COMMITTED_PENDING):
             # The control file that released the run is marked used. A run
             # whose rows committed has used it too, whatever is still
             # pending: left unmarked, the file would release the same window
-            # again and the rows would be sent twice.
+            # again and the rows would be sent twice. That is why it comes
+            # first: an Agent that stops here leaves no file to do so.
             try:
                 for used in self._local_conditions.consumed(active.plan):
                     LOGGER.info("dispatch %s for job %s: control file marked used: %s",
@@ -387,9 +398,28 @@ class WorkConsumer:
             except OSError as exc:
                 LOGGER.warning("dispatch %s for job %s: control file not marked used: %s",
                                work.envelope.message_id, work.job_id, exc)
-        self._release_active(work.envelope.message_id)
-        self._processed_message_ids.add(work.envelope.message_id)
-        self._acknowledge(record)
+        return self._report(record, outcome)
+
+    def _report(self, record, outcome: Outcome) -> Outcome:
+        """Report how a dispatch ended, whose job is over or was never started.
+
+        The outcome goes to the journal before it is published. If publishing
+        fails, or the Agent stops first, whoever has the dispatch next finds
+        it there and publishes it, and does not run the job again.
+        """
+        message_id = outcome.envelope.correlation_id
+        if self._execution_store is not None:
+            encoded = self._codec.encode(outcome)
+            kept = self._execution_store.finish(message_id, encoded)
+            if kept != encoded:
+                outcome = self._codec.decode_outcome(kept)
+        self._reporter.publish(outcome)
+        if self._execution_store is not None:
+            self._execution_store.complete(message_id, outcome.ended_at or _utc_now_millis())
+        self._release_active(message_id)
+        self._processed_message_ids.add(message_id)
+        if record is not None:
+            self._acknowledge(record)
         return outcome
 
     def _not_started(self, work: WorkDispatch, active: ActiveExecution, error: JobNotStarted) -> DriverResult:
@@ -422,15 +452,9 @@ class WorkConsumer:
                     attempt_number=work.attempt_number, parent_attempt_id=work.parent_attempt_id,
                 )
             run_id, started_at = persisted.run_id, persisted.started_at
-        ended_at = _utc_now_millis()
-        outcome = self._reporter.final(
-            work, run_id, started_at, ended_at, _never_ran(reason), taken_before=taken_before,
-        )
-        if self._execution_store is not None:
-            self._execution_store.complete(work.envelope.message_id, ended_at)
-        self._processed_message_ids.add(work.envelope.message_id)
-        self._acknowledge(record)
-        return outcome
+        return self._report(record, self._reporter.finished(
+            work, run_id, started_at, _utc_now_millis(), _never_ran(reason), taken_before=taken_before,
+        ))
 
     def _advance_active_executions(self) -> Optional[Outcome]:
         """Drive already-started resumable executions to completion.
@@ -444,6 +468,8 @@ class WorkConsumer:
             if pending.work is None or pending.record is None:
                 continue
             active = pending
+            if active.finished is not None:
+                return self._report(active.record, active.finished)
             if active.resource_lease is None:
                 try:
                     active = self._activate_pending_fallback(message_id, active)
@@ -607,24 +633,21 @@ class WorkConsumer:
             return None
         if execution.run_id != command.run_id:
             raise ValueError("cancellation run does not match execution")
+        active = self._active_executions.get(command.target_message_id)
+        # Done with. Left in hand, its record would hold back every later commit.
+        record = active.record if active is not None else None
+        ended = active.finished if active is not None else None
+        if execution.final_outcome is not None:
+            ended = self._codec.decode_outcome(execution.final_outcome)
+        if ended is not None:
+            return self._report(record, ended)  # it was over before it could be cancelled
         driver = self._drivers.resolve(execution.runtime_type)
         if not isinstance(driver, ResumableRuntimeDriver):
             raise ValueError("active runtime does not support external cancellation")
         driver.cancel(command.target_message_id)
-        ended_at = _utc_now_millis()
-        outcome = self._reporter.cancelled(
-            command,
-            execution.started_at,
-            ended_at,
-        )
-        self._execution_store.complete(command.target_message_id, ended_at)
-        active = self._active_executions.get(command.target_message_id)
-        self._release_active(command.target_message_id)
-        self._processed_message_ids.add(command.target_message_id)
-        if active is not None and active.record is not None:
-            # Done with. Left in hand, it would hold back every later commit.
-            self._acknowledge(active.record)
-        return outcome
+        return self._report(record, self._reporter.cancelled(
+            command, execution.started_at, _utc_now_millis(),
+        ))
 
     def _is_mine(self, work: WorkDispatch) -> bool:
         """Whether this dispatch is ours to run. The only way to a run is
