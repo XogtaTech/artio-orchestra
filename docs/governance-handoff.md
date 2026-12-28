@@ -278,9 +278,17 @@ reach) is taken for gone. A governed run is then ended for a person. A repeatabl
 without governance, is started by another replica, and the first ends its own copy
 within a second or so of going on: until then both can run. Such a job has to bear that.
 
-An Agent that has to stop because of an error of its own, such as a database that does
-not answer, also sees its local jobs out first, without a limit, and takes no new work
-until it has been started again.
+**When the database or the broker does not answer,** the Agent does not stop. It takes
+and starts nothing, its local jobs run on with their time limits, and what becomes of
+them is kept until it can be reported. When the answer comes, it first looks whether
+its dispatches are still its own, ends the job of any that another replica has taken,
+reports what has ended, and then takes work again. An Agent with nothing in hand ends
+after ten minutes, to be started again. See "Agent paused" in
+[operator-quickstart.md](operator-quickstart.md).
+
+An Agent that has to stop because of another error of its own, such as a password that
+the database refuses, sees its local jobs out first, without a limit, and takes no new
+work until it has been started again.
 
 **The Master refused the bundle that arrived** (its signature, its dataset, a
 key that is not configured). A run reported as a success becomes

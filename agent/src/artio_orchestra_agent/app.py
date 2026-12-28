@@ -22,6 +22,7 @@ from artio_orchestra_kafka import (
     KafkaClientConfig,
 )
 from artio_orchestra_kafka.kafka_bus import TopicNotAvailable
+from artio_orchestra_kafka.outage import BrokerUnavailable, is_outage
 from artio_orchestra_kafka.postgres_retry import PostgresConsumerRetryStore
 
 from artio_orchestra_agent.consumer import WorkConsumer
@@ -61,6 +62,21 @@ STOP_LIMIT_SECONDS = 600.0
 #: How long after the limit it goes on trying to report them. What stops the
 #: Agent from outside must allow the limit, 10 seconds to end the jobs, and this.
 REPORT_SECONDS = 30.0
+#: How long an Agent with no job in hand waits for a database or a broker that
+#: does not answer before it ends, and is started again.
+IDLE_OUTAGE_SECONDS = 600.0
+#: The longest it waits before it asks again.
+OUTAGE_RETRY_SECONDS = 15.0
+#: How long Kafka tries a message before the Agent looks after its jobs again.
+KAFKA_DELIVERY_SECONDS = 20
+
+
+@dataclass
+class _Outage:
+    since: float
+    began_at: datetime
+    reason: str
+    retry_seconds: float = 0.5
 
 
 def local_driver_for(
@@ -206,6 +222,7 @@ class AgentSettings:
                 ssl_certificate_location=required("ARTIO_ORCHESTRA_KAFKA_SSL_CERTIFICATE_LOCATION"),
                 ssl_key_location=required("ARTIO_ORCHESTRA_KAFKA_SSL_KEY_LOCATION"),
                 client_id=agent_id,
+                delivery_timeout_seconds=KAFKA_DELIVERY_SECONDS,
             )
         # On the postgres transport the bus database also serves as the
         # journal unless a separate one is named; on Kafka there is no
@@ -460,6 +477,7 @@ class AgentApplication:
         self._next_retention = datetime.now(timezone.utc)
         self._ready_file = ready_file
         self._running = True
+        self._outage: Optional[_Outage] = None
         # When the local jobs are ended if they have not ended by themselves.
         self._stop_at: Optional[float] = None
 
@@ -495,7 +513,12 @@ class AgentApplication:
     def run(self) -> None:
         try:
             while self._running:
-                self._round()
+                try:
+                    self._round()
+                except Exception as error:
+                    if not is_outage(error) or not isinstance(self._consumer, WorkConsumer):
+                        raise
+                    self._pause(error)
         except Exception as error:
             # Of this process's own, such as its database: another will start,
             # and could not say how the jobs that run here end.
@@ -504,7 +527,45 @@ class AgentApplication:
             raise
         self._see_jobs_out()
 
+    def _pause(self, error: Exception) -> None:
+        """Wait for a database or a broker that does not answer.
+
+        Nothing is taken and nothing started; the local jobs run on, and what
+        becomes of them is kept until it can be reported. Another process
+        could do no more: it would find the same, and not know these jobs.
+        """
+        consumer, now = self._consumer, self._monotonic_clock()
+        reason = "{} does not answer ({})".format(
+            "the message broker" if isinstance(error, BrokerUnavailable) else "the database", type(error).__name__)
+        if self._outage is None:
+            self._outage = _Outage(now, datetime.now(timezone.utc), reason)
+            self._next_heartbeat = 0.0
+            LOGGER.warning("paused: %s; no work is taken or started, and %d dispatch(es) are in hand",
+                           reason, consumer.in_hand())
+        outage = self._outage
+        outage.reason = reason
+        outage.retry_seconds = min(OUTAGE_RETRY_SECONDS, outage.retry_seconds * 2)
+        if not consumer.in_hand() and now - outage.since >= IDLE_OUTAGE_SECONDS:
+            raise error
+        until = now + outage.retry_seconds
+        while self._running and self._monotonic_clock() < until:
+            consumer.tend()
+            if not self._bus_is_away(error):
+                try:
+                    self._send_heartbeat()
+                except Exception as also:  # noqa: BLE001 - the next round says so
+                    LOGGER.debug("no heartbeat while paused: %s", type(also).__name__)
+            # The process lives, and to end it would end its jobs.
+            mark_ready(self._ready_file)
+            self._stop_requested.wait(min(0.5, outage.retry_seconds))
+
+    def _bus_is_away(self, error: Exception) -> bool:
+        return isinstance(error, BrokerUnavailable) or (
+            self._settings.transport == "postgres" and self._settings.bus_database == self._settings.journal_database)
+
     def _round(self) -> None:
+        if self._outage is not None:
+            self._consumer.resume()
         self._send_heartbeat()
         self._take_cancellation()
         self._consumer.process_once()
@@ -515,12 +576,18 @@ class AgentApplication:
                 interval = min(BACKLOG_INTERVAL_SECONDS, interval)
             self._next_retention = now + timedelta(seconds=interval)
         mark_ready(self._ready_file)
+        if self._outage is not None:
+            LOGGER.warning("goes on after %.0fs: %s no longer", self._monotonic_clock() - self._outage.since,
+                           self._outage.reason.partition(" (")[0].replace("does not answer", "is away"))
+            self._outage = None
+            self._next_heartbeat = 0.0
 
     def _send_heartbeat(self) -> None:
         current = self._monotonic_clock()
         if self._heartbeat_reporter is not None and current >= self._next_heartbeat:
             try:
-                self._heartbeat_reporter.publish()
+                self._heartbeat_reporter.publish(**({} if self._outage is None else {
+                    "paused_since": self._outage.began_at, "paused_reason": self._outage.reason}))
             except TopicNotAvailable as error:
                 # An Agent started beside its cluster; the next one will do.
                 LOGGER.warning("heartbeat not sent: %s", error)
@@ -567,7 +634,7 @@ class AgentApplication:
                 if consumer.local_jobs():
                     LOGGER.error("%d local job(s) could not be ended", len(consumer.local_jobs()))
                 break
-            steps = [self._send_heartbeat, self._take_cancellation, consumer.process_once]
+            steps = [consumer.tend, self._send_heartbeat, self._take_cancellation, consumer.process_once]
             if over and consumer.local_jobs():
                 LOGGER.warning("ending %d local job(s): the Agent has to stop", len(consumer.local_jobs()))
                 steps.insert(0, partial(consumer.end_local_jobs, _STOPPED))

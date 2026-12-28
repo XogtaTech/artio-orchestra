@@ -1,9 +1,13 @@
+import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Optional, Protocol
 
 from artio_orchestra_kafka.bus import BusRecord
+from artio_orchestra_kafka.outage import is_outage
+
+LOGGER = logging.getLogger(__name__)
 
 
 class ConsumerRetriesExhausted(RuntimeError):
@@ -97,6 +101,18 @@ class ConsumerRetryCoordinator:
                 retry.last_error or "no diagnostic",
             )
         )
+
+
+def quarantined(retries: ConsumerRetryCoordinator, record: BusRecord, consumer_group: str) -> None:
+    """The record is in the dead letters and acknowledged. If its history
+    cannot be closed now, it stays as it is, which does no harm; to raise
+    would have the record taken for one still to be dealt with."""
+    try:
+        retries.succeeded(record, consumer_group)
+    except Exception as error:
+        if not is_outage(error):
+            raise
+        LOGGER.warning("the retry history of a quarantined record stays open: %s", type(error).__name__)
 
 
 def _aware(value: datetime) -> datetime:

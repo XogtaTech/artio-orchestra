@@ -385,33 +385,99 @@ def test_publishing_to_a_topic_that_does_not_exist_is_told_apart(raised) -> None
         assert not isinstance(failure.value, TopicNotAvailable)
 
 
-def test_a_process_that_stops_stays_in_its_group_and_takes_nothing() -> None:
-    class Consumer(SequenceConsumer):
-        paused, polled = [], 0
+class PausableConsumer(SequenceConsumer):
+    """Takes and gives as told; what a new partition brings comes even so."""
 
-        def assignment(self):
-            return ["work-0"]
+    def __init__(self, properties, messages) -> None:
+        super().__init__(properties, messages)
+        self.paused, self.refuse = None, []
 
-        def pause(self, partitions):
-            self.paused = self.paused + partitions
+    def assignment(self):
+        return ["work-0"]
 
-        def poll(self, timeout):
-            self.polled += 1
-            return super().poll(timeout)
+    def pause(self, partitions):
+        self.paused = True
 
-    messages = [FakeMessage("work", b"p", b"", offset=4), FakeMessage("work", b"p", b"", offset=5)]
+    def resume(self, partitions):
+        self.paused = False
+
+    def commit(self, message, asynchronous):
+        if self.refuse:
+            raise RuntimeError(FakeError(self.refuse.pop(0)))
+        super().commit(message, asynchronous)
+
+
+def pausable(offsets):
     consumers = []
+    messages = [FakeMessage("work", b"p", b"", offset=offset) for offset in offsets]
     bus = KafkaBus(kafka_config(), FakeProducer(), lambda properties: consumers.append(
-        Consumer(properties, messages)) or consumers[-1])
+        PausableConsumer(properties, messages)) or consumers[-1])
+    return bus, consumers
+
+
+def test_a_process_that_takes_nothing_stays_in_its_group_and_loses_nothing() -> None:
+    bus, consumers = pausable([4, 5, 6])
     bus.hold("work", "agent")  # before the first poll there is no group to stay in
     assert consumers == []
     four = bus.poll("work", "agent")
 
+    bus.hold("work", "agent")  # these two are from partitions it was given just now
     bus.hold("work", "agent")
-
-    assert consumers[0].paused[0] == "work-0" and consumers[0].polled == 2
+    assert consumers[0].paused and consumers[0].polls == 3
     bus.acknowledge(four, "agent")
     assert [message.offset() for message, _ in consumers[0].commits] == [4]
+
+    bus.go_on("work", "agent")
+    assert not consumers[0].paused
+    assert [bus.poll("work", "agent").offset for _ in range(2)] == [5, 6]
+
+
+def test_a_commit_that_failed_is_made_again() -> None:
+    from artio_orchestra_kafka.outage import BrokerUnavailable
+
+    bus, consumers = pausable([4, 5])
+    four, five = bus.poll("work", "agent"), bus.poll("work", "agent")
+    consumers[0].refuse = ["_TIMED_OUT"]
+    bus.acknowledge(five, "agent")  # held back by the one before: nothing is committed
+    with pytest.raises(BrokerUnavailable):
+        bus.acknowledge(four, "agent")
+    assert consumers[0].commits == []
+
+    bus.acknowledge(four, "agent")
+
+    assert [message.offset() for message, _ in consumers[0].commits] == [5]
+    with pytest.raises(ValueError, match="not awaiting"):
+        bus.acknowledge(four, "agent")
+
+
+def test_a_record_whose_partition_has_gone_to_another_is_done_with() -> None:
+    bus, consumers = pausable([4])
+    four = bus.poll("work", "agent")
+    consumers[0].refuse = ["ILLEGAL_GENERATION"]
+
+    bus.acknowledge(four, "agent")
+
+    assert consumers[0].commits == []
+
+
+@pytest.mark.parametrize(("name", "retriable", "unavailable"), (
+    ("_MSG_TIMED_OUT", False, True), ("_TRANSPORT", False, True), ("NOT_ENOUGH_REPLICAS", True, True),
+    ("TOPIC_AUTHORIZATION_FAILED", False, False), ("_FATAL", False, False),
+))
+@pytest.mark.parametrize("raised", (True, False))
+def test_a_broker_that_does_not_answer_is_told_from_one_that_refuses(raised, name, retriable, unavailable) -> None:
+    from artio_orchestra_kafka.outage import is_outage
+
+    class Producer(FakeProducer):
+        def produce(self, topic, key, value, on_delivery):
+            if raised:
+                raise RuntimeError(FakeError(name, retriable))
+            on_delivery(FakeError(name, retriable), None)
+
+    bus = KafkaBus(kafka_config(), Producer(), lambda properties: FakeConsumer(properties, None))
+    with pytest.raises(RuntimeError) as failure:
+        bus.publish("outcomes", "p", b"")
+    assert is_outage(failure.value) is unavailable
 
 
 @pytest.mark.parametrize("raised", (True, False))

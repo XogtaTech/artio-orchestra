@@ -9,9 +9,9 @@ from datetime import datetime, timedelta, timezone
 from threading import RLock
 from typing import Optional
 
-import psycopg
 
 from artio_orchestra_kafka.bus import BusRecord
+from artio_orchestra_kafka.outage import connect as network_connect
 from artio_orchestra_kafka.postgres_schema import (
     AGENT_CONSUMER_RETRIES_SCHEMA,
     ensure_journal_index,
@@ -27,7 +27,7 @@ class PostgresConsumerRetryStore:
         if not dsn.strip():
             raise ValueError("PostgreSQL DSN is required")
         self._dsn = dsn
-        self._connect = connect or psycopg.connect
+        self._connect = connect or network_connect
         self._lock = RLock()
         if connect is not None:
             # Test seam: a psycopg-compatible connection factory.

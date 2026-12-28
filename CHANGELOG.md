@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Changed: an Agent waits for a database or a broker that does not answer
+
+- One failed statement was enough: the Agent took no new work until its local jobs had
+  ended, hours perhaps, and was then started again. It now waits, and goes on where it was
+  when the answer comes. Its local jobs run on, with their time limits, and what ended
+  meanwhile is reported afterwards.
+- An outage no longer counts as a failed attempt at a dispatch, and no longer sends one to
+  the dead letters.
+- A paused Agent is `PAUSED` in the health projection and the console, with since when and
+  why, when its heartbeat can still be sent. Upgrade the Master first: `child_heartbeats`
+  gets two columns.
+- A password that is refused, or a database that is not there, is no outage: the Agent
+  ends, as before. So does one with nothing in hand after ten minutes.
+- Every connection of the Agent to PostgreSQL has a limit on how long it can hang
+  (`connect_timeout`, keepalives, `tcp_user_timeout`); what the DSN says itself stands. On
+  Kafka the Agent tries a message for 20 seconds at a time instead of 300.
+
+### Fixed
+
+- An Agent that stops tries to store a result until 30 seconds after its stop limit. It
+  gave up 30 seconds after its last job had ended.
+- The handle of a managed job that could not be stored right after the job was submitted
+  was lost, and the job could be submitted again.
+
 ## v1.7.0
 
 **A governed run that may have loaded rows is not run again by itself any more. A

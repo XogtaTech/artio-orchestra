@@ -17,6 +17,7 @@ from typing import Optional
 from psycopg.errors import InsufficientPrivilege
 
 from artio_orchestra_kafka.bus import BusRecord
+from artio_orchestra_kafka.outage import connect as network_connect
 from artio_orchestra_kafka.postgres_schema import (
     AGENT_JOURNAL,
     ensure_journal_outcomes,
@@ -139,9 +140,7 @@ class PostgresBus:
             self._connection = None
             self._ensure_schema()
         else:
-            import psycopg
-
-            self._connect = psycopg.connect
+            self._connect = network_connect
             self._connection = self._open()
             self._ensure_schema()
 

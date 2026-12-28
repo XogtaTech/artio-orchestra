@@ -182,6 +182,14 @@ auth "$MASTER/projects/$PROJECT/child-airflows/health"
 kubectl get pods -n artio-orchestra -l app.kubernetes.io/name=artio-orchestra-agent
 ```
 
+**Agent paused** — its database or its message broker does not answer. It lives, its
+local jobs run on, and it takes no new work until the answer comes; restarting it helps
+nothing and costs those jobs. When only the journal's database is away, its heartbeat
+says so: the child is `PAUSED` in the health projection and the console, with
+`paused_since` and `paused_reason`. When the bus itself is away no heartbeat can arrive,
+and the child turns `STALE`; the Agent's log has `paused: ...` and, once it is over,
+`goes on after ...`.
+
 ## 6. Cancel
 
 Pending requests cancel before dispatch; active remote runs cancel through

@@ -8,9 +8,9 @@ not just process restarts.
 from datetime import datetime, timezone
 from typing import Optional
 
-import psycopg
 
 from artio_orchestra_agent.drivers import DriverResult
+from artio_orchestra_kafka.outage import connect as network_connect
 from artio_orchestra_kafka.postgres_schema import (
     AGENT_EXECUTIONS_SCHEMA,
     AGENT_MANAGED_RESULTS_SCHEMA,
@@ -36,7 +36,7 @@ class PostgresManagedResultStore:
         if not dsn.strip():
             raise ValueError("PostgreSQL DSN is required")
         self._dsn = dsn
-        self._connect = connect or psycopg.connect
+        self._connect = connect or network_connect
         if connect is not None:
             self._connection = None
             self._ensure_schema()

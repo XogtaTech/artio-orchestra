@@ -239,7 +239,7 @@ def test_a_result_that_cannot_be_stored_is_tried_for_as_long_as_the_limit(
     def away_for_a_while(*arguments):
         clock[0] += 10
         if clock[0] < away:
-            raise psycopg.OperationalError("the database does not answer")
+            raise psycopg.OperationalError("password authentication failed")  # no outage: it ends
         return finish(*arguments)
 
     monkeypatch.setattr(store, "finish", away_for_a_while)

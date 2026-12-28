@@ -12,6 +12,7 @@ import psycopg
 
 from artio_orchestra_core import RuntimeType, attempt_id as derive_attempt_id
 from artio_orchestra_agent.execution_store import HELD, ExecutionRecord
+from artio_orchestra_kafka.outage import connect as network_connect
 from artio_orchestra_kafka.postgres_schema import (
     AGENT_EXECUTIONS_SCHEMA,
     ensure_journal_index,
@@ -92,7 +93,7 @@ WHERE message_id = %s AND status = 'ACTIVE'
 class PostgresExecutionStore:
     def __init__(self, dsn: str, connect=None) -> None:
         self._dsn = dsn
-        self._connect = connect or psycopg.connect
+        self._connect = connect or network_connect
         self._outcomes = False
         if connect is not None:
             # Test seam: a psycopg-compatible connection factory.
@@ -260,6 +261,15 @@ class PostgresExecutionStore:
                 (owner, lease_seconds, message_id, owner),
             )
             return cursor.rowcount == 1
+
+    def renew(self, owner: str, lease_seconds: float) -> None:
+        """Hold on to what is still this process's. What another has taken
+        since stays with that one."""
+        connection = self._connection_or_reconnect()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE agent_executions SET lease_expires_at = now() + %s * interval '1 second' "
+                "WHERE owner = %s AND status = 'ACTIVE'", (lease_seconds, owner))
 
     def give_back(self, message_id: str, owner: str) -> None:
         """Let another process have it at once."""

@@ -61,6 +61,8 @@ class _Unanswered:
 class RemoteExecution:
     handle: str
     runtime_type: RuntimeType
+    #: The journal has the handle.
+    journalled: bool = True
 
 
 class ManagedServiceDriver:
@@ -153,14 +155,14 @@ class ManagedServiceDriver:
                 raise JobNotStarted(str(error)) from error
             if not handle:
                 raise RuntimeError("managed service returned an empty execution handle")
-            if self._execution_store is not None:
-                self._execution_store.attach_remote_handle(
-                    plan.message_id,
-                    plan.runtime_type,
-                    handle,
-                )
-            execution = RemoteExecution(handle=handle, runtime_type=plan.runtime_type)
+            # Known here first: if the journal does not answer, this process
+            # still knows that it has submitted the job, and as what.
+            execution = RemoteExecution(
+                handle=handle, runtime_type=plan.runtime_type, journalled=self._execution_store is None)
             self._executions[plan.message_id] = execution
+        if not execution.journalled:
+            self._execution_store.attach_remote_handle(plan.message_id, plan.runtime_type, execution.handle)
+            execution = self._executions[plan.message_id] = replace(execution, journalled=True)
         unanswered = self._unanswered.get(plan.message_id)
         if unanswered is not None and monotonic() < unanswered.ask_again:
             return None
