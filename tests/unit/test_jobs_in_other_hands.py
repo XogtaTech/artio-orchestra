@@ -217,6 +217,47 @@ def test_an_agent_that_fails_sees_its_jobs_out_first(tmp_path, postgres_dsn) -> 
     assert outcome.exit_code == 0
 
 
+@pytest.mark.parametrize(("asked", "away", "reported"), (
+    (True, 500, True),  # the database is back before the limit of 600 seconds
+    (True, 700, False),
+    (False, 500, True),
+    (False, 700, False),
+))
+def test_a_result_that_cannot_be_stored_is_tried_for_as_long_as_the_limit(
+    tmp_path, postgres_dsn, monkeypatch, asked, away, reported
+) -> None:
+    """Here a round of the loop takes ten seconds."""
+    bus, store, clock = InMemoryBus(), PostgresExecutionStore(postgres_dsn), [0.0]
+    bus.close = lambda: None
+    request = governed(code="pass")
+    publish(bus, request)
+    consumer = agent(bus, InterruptibleLocalCommandDriver(), store)
+    assert consumer.process_once() is None
+    consumer._drivers.resolve(RuntimeType.PYTHON)._processes[request.envelope.message_id].process.wait()
+    finish = store.finish
+
+    def away_for_a_while(*arguments):
+        clock[0] += 10
+        if clock[0] < away:
+            raise psycopg.OperationalError("the database does not answer")
+        return finish(*arguments)
+
+    monkeypatch.setattr(store, "finish", away_for_a_while)
+    monkeypatch.setattr("artio_orchestra_agent.app.time.sleep", lambda _: None)
+    application = AgentApplication(
+        AgentSettings.from_environment(environment()), bus=bus, consumer=consumer, ready_file=tmp_path / "ready",
+        monotonic_clock=lambda: clock[0])
+    if asked:
+        application.stop()
+        application.run()
+    else:
+        with pytest.raises(psycopg.OperationalError):
+            application.run()
+
+    assert bool(finals(bus)) is reported
+    assert (consumer.unreported() == []) is reported
+
+
 @pytest.mark.parametrize("name", ("STOP_LIMIT", "EXECUTION_LEASE"))
 def test_the_limits_are_checked(name) -> None:
     with pytest.raises(ValueError, match=name):

@@ -58,9 +58,8 @@ _STOPPED = "the Agent was told to stop and ended the job"
 
 #: How long an Agent that has been told to stop waits for its local jobs.
 STOP_LIMIT_SECONDS = 600.0
-#: How long it goes on trying to report them once none runs any more. What
-#: stops the Agent from outside must allow the limit, 10 seconds to end the
-#: jobs, and this.
+#: How long after the limit it goes on trying to report them. What stops the
+#: Agent from outside must allow the limit, 10 seconds to end the jobs, and this.
 REPORT_SECONDS = 30.0
 
 
@@ -539,6 +538,11 @@ class AgentApplication:
         Meanwhile the Agent sends its heartbeats, takes cancellations and
         leaves new dispatches where they are. Without a stop asked for there
         is no limit: nobody waits, and the jobs are well.
+
+        A result that cannot be stored or published, because the database or
+        the broker does not answer, is tried again for as long as the jobs
+        would have been waited for: what is left of the limit, or the limit
+        from now when no stop was asked for.
         """
         consumer = self._consumer
         if not isinstance(consumer, WorkConsumer):
@@ -548,16 +552,21 @@ class AgentApplication:
         if jobs:
             LOGGER.info("no new work is taken; waiting for %d local job(s) to end%s", len(jobs), (
                 "" if self._stop_at is None else ", at most {:g}s".format(self._stop_at - self._monotonic_clock())))
-        give_up = None
+        ended_at = None
         while consumer.local_jobs() or consumer.unreported():
             now = self._monotonic_clock()
             over = self._stop_at is not None and now >= self._stop_at
-            if over or not consumer.local_jobs():
-                give_up = give_up if give_up is not None else now + REPORT_SECONDS
-                if now >= give_up:
-                    LOGGER.error("%d local job(s) could not be ended and %d not be reported",
-                                 len(consumer.local_jobs()), len(consumer.unreported()))
-                    break
+            if not consumer.local_jobs() and ended_at is None:
+                ended_at = now
+            until = self._stop_at
+            if until is None and ended_at is not None:
+                until = ended_at + self._settings.stop_limit_seconds
+            if until is not None and now >= until + REPORT_SECONDS:
+                for message_id in consumer.unreported():
+                    LOGGER.error("how dispatch %s ended could not be stored and is lost with this process", message_id)
+                if consumer.local_jobs():
+                    LOGGER.error("%d local job(s) could not be ended", len(consumer.local_jobs()))
+                break
             steps = [self._send_heartbeat, self._take_cancellation, consumer.process_once]
             if over and consumer.local_jobs():
                 LOGGER.warning("ending %d local job(s): the Agent has to stop", len(consumer.local_jobs()))
