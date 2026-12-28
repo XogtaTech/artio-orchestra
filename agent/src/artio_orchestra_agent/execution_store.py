@@ -36,6 +36,9 @@ class ExecutionRecord:
     #: That process has not renewed its lease in time.
     lease_over: bool = True
 
+    #: The encoded command of whoever cancelled it, for the process that has it.
+    cancellation: Optional[bytes] = None
+
     @property
     def may_have_started(self) -> bool:
         return self.local_job != HELD

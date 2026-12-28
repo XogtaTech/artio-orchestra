@@ -34,8 +34,11 @@ def group_exists(group: int) -> bool:
         except ProcessLookupError:
             return False
         except PermissionError:
-            return True
-        return True
+            pass
+        listed = _ps("-A", "-o", "pgid=,stat=")
+        return listed is None or any(
+            fields[0] == str(group) and not fields[1].startswith("Z")
+            for fields in (line.split() for line in listed.splitlines()) if len(fields) == 2)
     for entry in _PROC.iterdir():
         if entry.name.isdigit():
             fields = _stat(int(entry.name))
@@ -145,9 +148,12 @@ def _started(pid: int) -> Optional[str]:
     if (_PROC / "self" / "stat").exists():
         fields = _stat(pid)
         return fields[19] if fields is not None and fields[0] not in ("Z", "X") else None
+    return (_ps("-o", "lstart=", "-p", str(pid)) or "").strip() or None
+
+
+def _ps(*arguments: str) -> Optional[str]:
     try:
-        listed = subprocess.run(  # nosec B603 B607 -- fixed argument list, no shell
-            ["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10, check=False)
+        return subprocess.run(  # nosec B603 B607 -- fixed options and a number, no shell
+            ["ps", *arguments], capture_output=True, text=True, timeout=10, check=False).stdout
     except (OSError, subprocess.SubprocessError):
         return None
-    return listed.stdout.strip() or None

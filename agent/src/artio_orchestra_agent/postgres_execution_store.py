@@ -6,7 +6,7 @@ deduplication state across pod restarts and failovers.
 """
 
 from datetime import datetime, timezone
-from typing import Optional
+from typing import List, Optional, Sequence, Tuple
 
 import psycopg
 
@@ -134,7 +134,7 @@ class PostgresExecutionStore:
     def get(self, message_id: str) -> ExecutionRecord:
         connection = self._connection_or_reconnect()
         with connection.cursor() as cursor:
-            added = "final_outcome, local_job" if self._keeps_outcomes(cursor) else "NULL, NULL"
+            added = "final_outcome, local_job, cancellation" if self._keeps_outcomes(cursor) else "NULL, NULL, NULL"
             cursor.execute(
                 """
                 SELECT message_id, run_id, runtime_type, started_at, status,
@@ -216,14 +216,41 @@ class PostgresExecutionStore:
             )
             return cursor.rowcount == 1
 
-    def finish(self, message_id: str, outcome: bytes) -> bytes:
-        """Keep how the execution ended until it is published; returns what
-        to publish. That is another process's outcome if it was here first: a
-        dispatch ends once."""
+    def request_cancellation(self, message_id: str, command: bytes) -> bool:
+        """Leave a cancellation for the process that has the execution. False
+        when the journal can't keep it or the execution is over."""
         connection = self._connection_or_reconnect()
         with connection.cursor() as cursor:
             if not self._keeps_outcomes(cursor):
-                return outcome
+                return False
+            cursor.execute(
+                "UPDATE agent_executions SET cancellation = COALESCE(cancellation, %s) "
+                "WHERE message_id = %s AND status = 'ACTIVE'", (command, message_id))
+            return cursor.rowcount == 1
+
+    def ended_elsewhere(self, message_ids: Sequence[str]) -> List[Tuple[str, Optional[bytes]]]:
+        """Those of the executions that are to end without their job having
+        done so: with the cancellation left for it, or with nothing when the
+        execution is over already."""
+        connection = self._connection_or_reconnect()
+        with connection.cursor() as cursor:
+            left = "cancellation" if self._keeps_outcomes(cursor) else "NULL::bytea"
+            cursor.execute(
+                "SELECT message_id, CASE WHEN status = 'ACTIVE' THEN {0} END FROM agent_executions "
+                "WHERE message_id = ANY(%s) AND (status = 'COMPLETED' OR {0} IS NOT NULL)".format(left),
+                (list(message_ids),))
+            return [(row[0], None if row[1] is None else bytes(row[1])) for row in cursor.fetchall()]
+
+    def finish(self, message_id: str, outcome: bytes) -> Optional[bytes]:
+        """Keep how the execution ended until it is published; returns what
+        to publish. That is another process's outcome if it was here first: a
+        dispatch ends once. None: it has ended, and that is published."""
+        connection = self._connection_or_reconnect()
+        with connection.cursor() as cursor:
+            if not self._keeps_outcomes(cursor):
+                cursor.execute(
+                    "SELECT 1 FROM agent_executions WHERE message_id = %s AND status = 'COMPLETED'", (message_id,))
+                return None if cursor.fetchone() is not None else outcome
             cursor.execute(
                 """
                 UPDATE agent_executions SET final_outcome = COALESCE(final_outcome, %s)
@@ -233,7 +260,10 @@ class PostgresExecutionStore:
                 (outcome, message_id),
             )
             row = cursor.fetchone()
-        return outcome if row is None else bytes(row[0])
+            if row is not None:
+                return bytes(row[0])
+            cursor.execute("SELECT 1 FROM agent_executions WHERE message_id = %s", (message_id,))
+            return None if cursor.fetchone() is not None else outcome
 
     def complete(self, message_id: str, completed_at: datetime) -> ExecutionRecord:
         if completed_at.tzinfo is None:
@@ -345,4 +375,5 @@ class PostgresExecutionStore:
             lease_over=row[17],
             final_outcome=None if row[18] is None else bytes(row[18]),
             local_job=row[19],
+            cancellation=None if row[20] is None else bytes(row[20]),
         )

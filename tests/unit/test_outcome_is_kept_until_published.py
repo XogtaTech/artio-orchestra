@@ -251,5 +251,5 @@ def test_the_first_outcome_kept_for_a_dispatch_is_the_one_published(postgres_dsn
     assert store.finish("m-1", b"first") == b"first"
     assert store.finish("m-1", b"second") == b"first"
     store.complete("m-1", NOW)
-    assert store.finish("m-1", b"third") == b"third"
+    assert store.finish("m-1", b"third") is None  # it has ended: nothing more to publish
     assert store.get("m-1").final_outcome is None

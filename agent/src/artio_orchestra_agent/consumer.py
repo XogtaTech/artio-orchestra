@@ -22,6 +22,7 @@ from artio_orchestra_agent.drivers import (
     DriverRegistry,
     DriverResult,
     JobNotStarted,
+    LocalCommandDriver,
     ResumableRuntimeDriver,
     RuntimeDriver,
 )
@@ -116,6 +117,8 @@ class WorkConsumer:
         self._stopping = False
         # Since when a lease of another process is seen to have run out.
         self._run_out: Dict[str, float] = {}
+        # When to look for cancellations that another replica was given.
+        self._look_again = 0.0
         # When it was last said that a job is in other hands.
         self._said: Dict[str, float] = {}
 
@@ -156,7 +159,7 @@ class WorkConsumer:
             raise failure
 
     def process_once(self) -> Optional[Outcome]:
-        outcome = self._advance_active_executions()
+        outcome = self._take_left_cancellations() or self._advance_active_executions()
         if outcome is not None:
             return outcome
         if self._stopping:
@@ -197,6 +200,26 @@ class WorkConsumer:
             )
             self._retries.succeeded(record, self._consumer_group)
             return None
+
+    def _take_left_cancellations(self) -> Optional[Outcome]:
+        """End here what another replica was told to cancel, or has reported
+        as over: its job must not go on loading."""
+        if self._execution_store is None or not self._active_executions or monotonic() < self._look_again:
+            return None
+        self._look_again = monotonic() + 1.0
+        outcome = None
+        for message_id, command in self._execution_store.ended_elsewhere(list(self._active_executions)):
+            if command is not None:
+                outcome = self.cancel_execution(self._codec.decode_cancellation(command)) or outcome
+                continue
+            active = self._active_executions[message_id]
+            if active.finished is None:
+                LOGGER.warning("dispatch %s is over by way of another replica: its job is ended here", message_id)
+                self._drivers.resolve(active.plan.runtime_type).cancel(message_id)
+            self._release_active(message_id)
+            self._processed_message_ids.add(message_id)
+            self._acknowledge(active.record)
+        return outcome
 
     def _stay_in_group(self) -> None:
         """Without a new dispatch: a Kafka consumer that is not polled is put
@@ -314,6 +337,11 @@ class WorkConsumer:
                 if self._in_other_hands(work, persisted):
                     self._waiting[work.envelope.message_id] = (work, record)
                     return None
+                if persisted.cancellation is not None:
+                    return self._report(record, self._reporter.cancelled(
+                        self._codec.decode_cancellation(persisted.cancellation), persisted.started_at,
+                        _utc_now_millis(), _whether_it_runs(persisted) if persisted.may_have_started else "",
+                    ))
                 if _is_lost(work, persisted):
                     return self._never_started(
                         record, work, started_at, _lost(persisted), taken_before=True)
@@ -523,7 +551,7 @@ class WorkConsumer:
                                work.envelope.message_id, work.job_id, exc)
         return self._report(record, outcome)
 
-    def _report(self, record, outcome: Outcome) -> Outcome:
+    def _report(self, record, outcome: Outcome) -> Optional[Outcome]:
         """Report how a dispatch ended, whose job is over or was never started.
 
         The outcome goes to the journal before it is published. If publishing
@@ -531,20 +559,27 @@ class WorkConsumer:
         it there and publishes it, and does not run the job again.
         """
         message_id = outcome.envelope.correlation_id
+        kept = b""
         if self._execution_store is not None:
             encoded = self._codec.encode(outcome)
             kept = self._execution_store.finish(message_id, encoded)
-            if kept != encoded:
+            if kept is None:
+                # The run is over for everybody: cancelled by another replica,
+                # or taken for lost. A second end would be acted on as well.
+                LOGGER.warning("dispatch %s for job %s had ended before; that it ended as %s here is not reported",
+                               message_id, outcome.job_id, outcome.status.value)
+            elif kept != encoded:
                 outcome = self._codec.decode_outcome(kept)
-        self._reporter.publish(outcome)
-        if self._execution_store is not None:
+        if kept is not None:
+            self._reporter.publish(outcome)
+        if self._execution_store is not None and kept is not None:
             self._execution_store.complete(message_id, outcome.ended_at or _utc_now_millis())
         self._release_active(message_id)
         self._waiting.pop(message_id, None)
         self._processed_message_ids.add(message_id)
         if record is not None:
             self._acknowledge(record)
-        return outcome
+        return outcome if kept is not None else None
 
     def _not_started(self, work: WorkDispatch, active: ActiveExecution, error: JobNotStarted) -> DriverResult:
         """How a run ends whose job the driver could not start."""
@@ -765,21 +800,50 @@ class WorkConsumer:
             raise ValueError("cancellation run does not match execution")
         active = self._active_executions.get(command.target_message_id)
         # Done with. Left in hand, its record would hold back every later commit.
-        record = active.record if active is not None else None
+        record = active.record if active is not None else self._waiting.get(command.target_message_id, (None, None))[1]
         ended = active.finished if active is not None else None
         if execution.final_outcome is not None:
             ended = self._codec.decode_outcome(execution.final_outcome)
         if ended is not None:
             return self._report(record, ended)  # it was over before it could be cancelled
-        process = JobProcess.from_text(execution.local_job)
-        if active is None and process is not None and process.runs() and not process.end():
-            raise RuntimeError("the job still runs, as {}, and cannot be ended".format(process))
+        remark = ""
+        if active is None and execution.runtime_type in LocalCommandDriver.SUPPORTED_RUNTIMES:
+            return self._cancel_elsewhere(record, command, execution)
         driver = self._drivers.resolve(execution.runtime_type)
         if not isinstance(driver, ResumableRuntimeDriver):
             raise ValueError("active runtime does not support external cancellation")
-        driver.cancel(command.target_message_id)
+        try:
+            driver.cancel(command.target_message_id)
+        except Exception as error:  # noqa: BLE001 - whatever a service answers, a person's word ends the run
+            if execution.runtime_type in LocalCommandDriver.SUPPORTED_RUNTIMES:
+                LOGGER.error("dispatch %s is cancelled and its job cannot be ended yet: %s",
+                             command.target_message_id, type(error).__name__)
+                self._execution_store.request_cancellation(command.target_message_id, self._codec.encode(command))
+                return None
+            LOGGER.warning("the service did not cancel the execution of dispatch %s: %s",
+                           command.target_message_id, type(error).__name__)
+            remark = "the service did not cancel it ({}): it may still be running there".format(type(error).__name__)
+        return self._report(record, self._reporter.cancelled(
+            command, execution.started_at, _utc_now_millis(), remark,
+        ))
+
+    def _cancel_elsewhere(self, record, command: CancelExecution, execution: ExecutionRecord) -> Optional[Outcome]:
+        """Cancel a local job that this process does not have."""
+        message_id = command.target_message_id
+        if execution.owner and not execution.lease_over and self._execution_store.request_cancellation(
+            message_id, self._codec.encode(command)
+        ):
+            # Another replica has it. That one takes the cancellation from the
+            # journal and reports it when the job is gone.
+            LOGGER.info("the cancellation of dispatch %s is left for the process that has its job", message_id)
+            return None
+        # Its process is gone or unknown. What it left behind here is ended.
+        process = JobProcess.from_text(execution.local_job)
+        if process is not None and process.runs():
+            process.end()
         return self._report(record, self._reporter.cancelled(
             command, execution.started_at, _utc_now_millis(),
+            _whether_it_runs(execution) if execution.may_have_started else "",
         ))
 
     def _is_mine(self, work: WorkDispatch) -> bool:
@@ -848,17 +912,19 @@ def _is_lost(work: WorkDispatch, persisted: ExecutionRecord) -> bool:
     )
 
 
-def _lost(persisted: ExecutionRecord) -> str:
+def _whether_it_runs(persisted: ExecutionRecord) -> str:
     process = JobProcess.from_text(persisted.local_job)
     if process is None:
-        whether = "it is not known whether it still runs"
-    elif process.runs() is None:
-        whether = "it may still be running, as {}".format(process)
-    else:
-        whether = "it no longer runs"
+        return "it is not known whether it still runs"
+    if process.runs() is None:
+        return "it may still be running, as {}".format(process)
+    return "it no longer runs"
+
+
+def _lost(persisted: ExecutionRecord) -> str:
     return (
         "the Agent lost hold of this run's job, which it had started, before it knew how the job ended; "
-        "{}. It was not started again".format(whether)
+        "{}. It was not started again".format(_whether_it_runs(persisted))
     )
 
 

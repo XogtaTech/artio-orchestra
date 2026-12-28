@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS agent_executions (
     owner TEXT NOT NULL DEFAULT '',
     lease_expires_at TIMESTAMPTZ,
     final_outcome BYTEA,
-    local_job TEXT
+    local_job TEXT,
+    cancellation BYTEA
 )
 """
 
@@ -54,11 +55,14 @@ CREATE TABLE IF NOT EXISTS agent_executions (
 # not started, then its first process, as JSON. NULL says neither, and is what
 # an Agent before v1.6.8 leaves: the job may have been started.
 #
+# cancellation is a cancellation another replica was given: only the process
+# that has the job can end it and say that it is gone.
+#
 # owner and lease_expires_at name the Agent process that has a local job in
 # hand. It renews the lease for as long as it lives.
 AGENT_EXECUTIONS_NEW_COLUMNS = (
     "ALTER TABLE agent_executions ADD COLUMN IF NOT EXISTS final_outcome BYTEA, "
-    "ADD COLUMN IF NOT EXISTS local_job TEXT"
+    "ADD COLUMN IF NOT EXISTS local_job TEXT, ADD COLUMN IF NOT EXISTS cancellation BYTEA"
 )
 
 # What the retention purge finds overdue executions by.
@@ -166,10 +170,10 @@ def journal_keeps_outcomes(cursor) -> bool:
     """Whether agent_executions has the columns that v1.6.8 added."""
     cursor.execute(
         "SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass('agent_executions') "
-        "AND attname IN ('final_outcome', 'local_job') AND NOT attisdropped"
+        "AND attname IN ('final_outcome', 'local_job', 'cancellation') AND NOT attisdropped"
     )
     row = cursor.fetchone()
-    return row is not None and int(row[0]) == 2
+    return row is not None and int(row[0]) == 3
 
 
 def ensure_journal_outcomes(cursor) -> None:
@@ -180,8 +184,8 @@ def ensure_journal_outcomes(cursor) -> None:
         run_ddl(cursor, (AGENT_EXECUTIONS_NEW_COLUMNS,))
     except InsufficientPrivilege:
         LOGGER.warning(
-            "column final_outcome or local_job of agent_executions is missing and this Agent's role may not add "
-            "it: until a Master of this version has started, a job whose outcome cannot be published may run "
+            "column final_outcome, local_job or cancellation of agent_executions is missing and this Agent's role "
+            "may not add it: until a Master of this version has started, a job whose outcome cannot be published may run "
             "again, and a governed job that was waiting its turn when an Agent stopped is ended as failed"
         )
 

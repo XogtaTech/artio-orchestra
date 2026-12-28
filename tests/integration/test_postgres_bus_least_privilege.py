@@ -190,7 +190,7 @@ def test_an_agent_upgraded_before_the_master_keeps_outcomes_once_the_master_has_
         admin.execute("ALTER TABLE agent_executions DROP COLUMN final_outcome")  # as v1.6.7 left it
         journal = PostgresExecutionStore(bus_database["agent"])
         try:
-            assert "column final_outcome or local_job of agent_executions is missing" in caplog.text
+            assert "column final_outcome, local_job or cancellation of agent_executions is missing" in caplog.text
             journal.start("m-1", "run-1", RuntimeType.PYTHON, NOW)
             assert journal.finish("m-1", b"outcome") == b"outcome"
             assert journal.get("m-1").final_outcome is None

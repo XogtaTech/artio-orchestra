@@ -200,8 +200,10 @@ class OutcomeReporter:
         command: CancelExecution,
         started_at: datetime,
         ended_at: datetime,
+        remark: str = "",
     ) -> Outcome:
-        """How a cancelled run ended, not published yet."""
+        """How a cancelled run ended, not published yet. ``remark``: what is
+        not known to be over."""
         ended_at = _not_before(started_at, ended_at)
         return Outcome(
             envelope=Envelope(
@@ -220,7 +222,7 @@ class OutcomeReporter:
             started_at=started_at,
             ended_at=ended_at,
             duration_ms=int((ended_at - started_at).total_seconds() * 1000),
-            error=command.reason,
+            error="; ".join(part for part in (command.reason, remark) if part) or None,
         )
 
     def publish(self, outcome: Outcome) -> Outcome:
