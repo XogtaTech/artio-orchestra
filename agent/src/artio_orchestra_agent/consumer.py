@@ -289,7 +289,8 @@ class WorkConsumer:
                 # delivered, an expired one, an exchange this Agent cannot
                 # make) fails this run; the Agent goes on serving the rest.
                 self._local_resources.release(lease)
-                return self._never_started(record, work, started_at, _REFUSED.format(refused))
+                return self._never_started(
+                    record, work, started_at, _REFUSED.format(refused), taken_before=persisted is not None)
             except Exception:
                 self._local_resources.release(lease)
                 raise
@@ -453,7 +454,7 @@ class WorkConsumer:
                     self._active_executions.pop(message_id, None)
                     return self._never_started(
                         pending.record, pending.work, pending.started_at, _REFUSED.format(refused),
-                        run_id=pending.run_id,
+                        run_id=pending.run_id, taken_before=pending.taken_before,
                     )
                 if active is None:
                     continue
@@ -533,6 +534,7 @@ class WorkConsumer:
             spot_first=False,
             fallback_pool=None,
             checkpoint_ref=checkpoint_ref,
+            taken_before=True,  # the job ran until its machine was taken away, and may have committed
         )
         return None
 
