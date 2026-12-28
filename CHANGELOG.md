@@ -24,6 +24,12 @@ load them twice.
 - **Whatever stops an Agent** has to give it more time: an Agent told to stop now lets
   its local jobs end, for up to 600 seconds. The chart does it. Under Docker or
   systemd see docs/governance-handoff.md ("When an Agent ends under a local job").
+- **With one Agent,** nothing new starts while it waits for its local jobs to end. That
+  is up to 10 minutes at a restart. After an error of its own, such as a lost database
+  connection, it is as long as those jobs take. The log says "the Agent stops".
+- **With several replicas,** another one takes over about 90 seconds after one was
+  killed. A governed job that was running is not started again: its run waits for a
+  person.
 - **Alerts:** somebody has to read them. Configure `escalation_channels` or `NOTIFY`
   for governed jobs. The same document says what to do ("A run that waits for a
   person").
@@ -35,6 +41,11 @@ governed run that fails, and whose Agent does not say whether its rows may be se
 again, is alerted on instead of retried. Stop the earlier Agents when no local job
 runs: they still leave theirs to be run a second time. Replace all replicas of an
 Agent together: an earlier one does not say what it has in hand.
+
+**File watches without a control file:** move files that have been loaded out of the
+watched directory before you upgrade. An Agent that starts does not know which files an
+earlier process, or another replica, has already run for, and runs the job again for one
+that is still there.
 
 ### Fixed: a local job was run again when its Agent stopped
 
@@ -156,6 +167,10 @@ publishes it from there and does not run the job.
 
 ### Known
 
+- Which files a watch has already run for is kept in the memory of each Agent process, as
+  in every version before. With several replicas, or after a restart, a file that is still
+  in the directory can release another run. Use a control file, which is renamed after its
+  run succeeded, or have the job move its files away.
 - A replica that stands still for longer than its lease of 60 seconds is taken for gone.
   A repeatable job, or one without governance, is then started by another replica, and
   for about a second after the first goes on both can run.
