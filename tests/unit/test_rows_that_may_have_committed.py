@@ -55,6 +55,7 @@ from tests.unit.test_committed_pending import (
     SIGNER,
     Master,
     committed_outcome,
+    final,
     signed_bundle,
     spool,
     write_run_state,
@@ -362,6 +363,31 @@ def test_a_failed_run_whose_evidence_is_refused_says_it_as_well() -> None:
     refused = run_evidence.rejected(failed({EVIDENCE_KEY: {"schema_version": "1.0.0"}}), "no such dataset")
 
     assert run_evidence.run_state(refused)["rows_must_not_be_resent"] is True
+
+
+# ── a job without governance ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("data", "may_have_committed"), (("not_committed", False), ("incomplete", True)))
+@pytest.mark.parametrize("ended", (
+    {"exit_code": 1}, {"exit_code": -9}, {"exit_code": 1, "interrupted": True},
+))
+def test_an_ungoverned_artio_run_job_is_taken_at_its_word(tmp_path, ended, data, may_have_committed) -> None:
+    write_run_state(tmp_path / "r1", data=data, rows_must_not_be_resent=may_have_committed)
+
+    outcome = final(DriverResult(outputs={
+        "stdout": "artio-run: run {} started — {}\n".format(NATIVE_RUN_ID, tmp_path / "r1")}, **ended))
+
+    assert state_of(outcome)["rows_must_not_be_resent"] is may_have_committed
+    assert run_evidence.may_have_committed(outcome) is may_have_committed
+    assert run_evidence.summary(outcome, None)["evidence"] == "NOT_REQUESTED"
+
+
+def test_any_other_job_says_nothing_of_rows_and_is_retried_as_configured() -> None:
+    outcome = final(DriverResult(exit_code=-9, outputs={"stdout": "rows in"}))
+
+    assert outcome.envelope.extra_attributes == b""
+    assert not run_evidence.may_have_committed(outcome)
 
 
 # ── a file watch whose run was started before ──────────────────────────────

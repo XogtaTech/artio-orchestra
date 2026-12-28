@@ -25,6 +25,7 @@ from artio_orchestra_agent.run_state import (
     committed_report,
     failed_run,
     run_state,
+    started_report,
     without_evidence,
 )
 
@@ -300,14 +301,21 @@ def _failed_state(
 ) -> Optional[dict]:
     """The run state a failed run goes out with. A governed one always has
     one, because the Master retries by it: it says that its rows may be resent
-    only where nothing can have committed."""
+    only where nothing can have committed. None: the job said nothing of
+    rows."""
+    stdout = result.outputs.get("stdout")
     if not is_governed(work.envelope.extra_attributes):
-        return None
+        # A job that speaks artio-run's contract is taken at its word, as on
+        # exit 3. Any other says nothing about rows: it is retried as
+        # configured, which is for jobs that can be repeated.
+        if started_report(stdout) is None and committed_report(result.error) is None:
+            return None
+        return failed_run(stopped, stdout, result.error, started_at)
     if result.not_started:
         return without_evidence(
             result.exit_code, False, None, None, started_at, result.error or "the job was not started")[1]
     if result.governance_handoff is not None:
-        return failed_run(stopped, result.outputs.get("stdout"), result.error, started_at)
+        return failed_run(stopped, stdout, result.error, started_at)
     # A job elsewhere, or one the Agent lost hold of: what it did is not known here.
     return {**run_state(None), "rows_must_not_be_resent": True, "bundle_received": False}
 
