@@ -162,6 +162,18 @@ def test_control_files_that_are_there_together_get_a_run_each(feed, restarted) -
     assert days == [("b.csv", "1"), ("c.csv", "2"), ("a.csv", "3")]
 
 
+@pytest.mark.parametrize(("marker", "is_one"), (("ctl", True), ("done", True), ("true", True), ("false", False), ("", False)))
+def test_whatever_makes_a_control_file_makes_it_for_the_run_and_for_its_end(feed, marker, is_one) -> None:
+    feed.file("a.csv", "done", age=20)
+    feed.file("b.csv", "done", age=10)
+    process, request = feed.process(), feed.dispatch(marker=marker)
+
+    assert feed.releases(process, request) == (["a.csv"] if is_one else ["a.csv", "b.csv"])
+
+    process.consumed(GenericDagInterpreter().interpret(request))
+    assert sorted(os.listdir(feed.directory)) == (["a.csv.used", "b.csv"] if is_one else ["a.csv", "b.csv"])
+
+
 def test_a_control_file_that_came_late_with_an_old_time_does_not_take_anothers_place(feed) -> None:
     feed.file("b.csv", "{}", age=10)
     request = feed.dispatch(marker="json")

@@ -332,7 +332,7 @@ class LocalConditionEvaluator:
         if plan.trigger_context.trigger_type is not TriggerType.FILE_WATCH:
             return ()
         details = plan.trigger_context.details
-        if not str(details.get("marker", "")).strip():
+        if not _is_marker_watch(details):
             return ()
         renamed = []
         self._marker_parameters.pop(plan.message_id, None)
@@ -405,7 +405,9 @@ class LocalResourceManager:
 
 
 def _is_marker_watch(details) -> bool:
-    return str(details.get("marker", "")).lower() in ("json", "true", "1", "yes")
+    """Whether the files are control files: with any ``marker`` but a no. The
+    same answer decides that a run gets one of them, and that it is renamed."""
+    return str(details.get("marker", "")).strip().lower() not in ("", "false", "0", "no")
 
 
 def _refuse_duplicate_keys(pairs):

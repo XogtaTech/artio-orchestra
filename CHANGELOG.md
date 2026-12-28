@@ -33,6 +33,9 @@ releases one run and its retry.
 - Known: a directory that gets another name, or a watch with another `watch_path`, makes
   all files there new arrivals. A file that has not been seen for 400 days is forgotten.
 - Watches for `modify` and `delete` are as they were.
+- A watch with any `marker` other than `false`, `0` or `no` is one of control files: a run
+  gets one, and that one is renamed. With a value such as `ctl` a run got all that were
+  there, and all were renamed.
 
 ### Changed: an Agent waits for a database or a broker that does not answer
 
