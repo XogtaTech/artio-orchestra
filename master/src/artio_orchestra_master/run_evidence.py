@@ -106,7 +106,7 @@ def may_have_committed(outcome: Outcome) -> bool:
     Nothing runs it, or anything that compensates for it, by itself.
 
     A governed run whose Agent does not say counts as one: an Agent before
-    v1.6.8 leaves the field out of failures it cannot answer for. One of a job
+    v1.7.0 leaves the field out of failures it cannot answer for. One of a job
     that is declared repeatable does not: it does no harm twice."""
     if outcome.status is not OutcomeStatus.FAILED:
         return False

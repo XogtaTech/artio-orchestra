@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.6.8
+## v1.7.0
 
 **A governed run that may have loaded rows is not run again by itself any more. A
 person decides.** Until now several kinds of failure, and every stop of an Agent
@@ -52,7 +52,12 @@ restart or upgrade was enough.
   is waited for. A job that had only waited its turn is run.
 - With several replicas, the PostgreSQL transport gave a dispatch to a second one after
   five minutes, and that one ran the job beside the first. The journal now says whose a
-  job is, and the others leave it alone.
+  job is. It is asked in the same statement that marks the job as started, so only one
+  replica starts it.
+- A job whose first process has ended, and that left another holding its output, kept the
+  Agent waiting without end. What is left is ended after 60 seconds.
+- A file watch whose job could not be started at once, because no local resource was
+  free, was never released again by the same file.
 
 ### Fixed: rows could be loaded twice when a governed run was retried
 
@@ -87,7 +92,9 @@ runs, and the operator audit log has who declared it or took it back.
 With several replicas, the one that was given a cancellation reported the run as
 cancelled while the job ran on in another, which then reported it as failed; that could
 be retried. The replica that has the job now ends it, and the run is `CANCELLED` when
-the job is gone. A run that is over is never reported a second time.
+the job is gone. A run that is over is never reported a second time. A job that had ended
+just before it was cancelled is reported as it ended, and the error of any other
+cancelled run whose job had been started says that it may have committed rows.
 
 ### Fixed: a job ran again when its outcome could not be published
 
@@ -107,10 +114,12 @@ publishes it from there and does not run the job.
 - When a dispatch ends in the dead letters because its outcome could not be
   published at any attempt, replay it: `artio-orchestra dead-letter replay`
   publishes the outcome, and nothing runs.
-- To go back to v1.6.7, stop the Agents once nothing is waiting to be published:
-  `SELECT message_id FROM agent_executions WHERE status = 'ACTIVE' AND
-  final_outcome IS NOT NULL` finds what is. An earlier Agent does not know the
-  column, and runs those jobs again. The columns can stay.
+- To go back to v1.6.7, stop the Agents and then look for what they left:
+  `SELECT message_id, final_outcome IS NOT NULL AS ended, local_job FROM
+  agent_executions WHERE status = 'ACTIVE'`. An earlier Agent runs every local job in
+  that list again: one that has ended and only was not reported (`ended`), and one that
+  may have been started (`local_job` is not `HELD`). Start this version once more to have
+  them reported, or see to them by hand. The columns can stay.
 - A run's control file is marked used before its outcome is published. If an Agent
   stopped between the two, the file could release the same window again.
 
@@ -140,8 +149,17 @@ publishes it from there and does not run the job.
 - A cancellation by a person ends such a run at once, whatever the service answers. When
   the service did not cancel the job, the run's error says so.
 
+- When an Agent ended while it submitted a job to Lambda, Cloud Functions, Azure
+  Functions or Synapse, the next one submitted it again. A governed run now ends as
+  `FAILED` for a person to look at.
+
 ### Known
 
+- A replica that stands still for longer than its lease of 60 seconds is taken for gone.
+  A repeatable job, or one without governance, is then started by another replica, and
+  for about a second after the first goes on both can run.
+- A job left behind by an Agent that was killed is waited for on the same host. One
+  without `timeout_seconds` that hangs is waited for until somebody cancels its run.
 - A job's processes are those of its process group. One that a job moves out of the
   group (`setsid`) is not seen, and is not ended with it.
 

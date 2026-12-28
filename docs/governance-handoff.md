@@ -198,7 +198,7 @@ named a run; a managed job that was submitted; a run whose bundle says so; and a
 of which an earlier attempt was started and nobody knows how that one ended.
 
 The Master takes a governed failure without the field as `true`. Agents before
-v1.6.8 left it out where they could not tell.
+v1.7.0 left it out where they could not tell.
 
 ### A job that can be repeated
 
@@ -222,6 +222,9 @@ it or takes it back, the operator audit log has the change's path with
 
 Such a run is `FAILED`, its alert and `run_state.guidance` say why, and nothing
 starts it again by itself.
+
+A cancelled run whose job had been started is to be looked at the same way before it is
+run again: it may have committed rows by then, and its error says so.
 
 1. **Make sure that the job no longer runs.** The error says so when the Agent could
    see it, and names the process and its host when it could not.
@@ -256,10 +259,24 @@ was started:
 
 - While the other process renews its lease in the journal, or the job still runs on
   this host, it waits. The lease lasts 60 seconds
-  (`ARTIO_ORCHESTRA_EXECUTION_LEASE_SECONDS`).
+  (`ARTIO_ORCHESTRA_EXECUTION_LEASE_SECONDS`). A job left behind on this host is ended
+  once it is past its `timeout_seconds`, or when somebody cancels its run; one without a
+  time limit that hangs is waited for until then.
 - Then a governed run ends as `FAILED` for a person to look at, unless the job is
   repeatable. A job that was only waiting its turn was never started, and is run.
 - A job without governance is run again, as before.
+- A managed job goes on at its service and is asked about again. If the Agent ended
+  while it was submitting the job and never learned its handle, it submits it again
+  under the same id where the service recognises that (Databricks, EMR, Glue,
+  Dataproc, Dataflow). Lambda, Cloud Functions, Azure Functions and Synapse do not, so
+  there a governed run ends as `FAILED`, as a local one does.
+
+**With several replicas** a job is started by one only: the journal says whose it is,
+and that is checked in the same statement that marks the job as started. A replica that
+stands still for longer than its lease (a paused virtual machine, a database it cannot
+reach) is taken for gone. A governed run is then ended for a person. A repeatable job, or one
+without governance, is started by another replica, and the first ends its own copy
+within a second or so of going on: until then both can run. Such a job has to bear that.
 
 An Agent that has to stop because of an error of its own, such as a database that does
 not answer, also sees its local jobs out first, without a limit, and takes no new work

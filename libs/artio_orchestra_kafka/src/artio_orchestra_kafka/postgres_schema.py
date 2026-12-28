@@ -48,12 +48,12 @@ CREATE TABLE IF NOT EXISTS agent_executions (
 
 # How the run ended, as it goes to the outcome topic, from the moment the
 # Agent knows it until it is published and the row is COMPLETED. The row stays
-# ACTIVE meanwhile: an Agent before v1.6.8 that takes the dispatch would
+# ACTIVE meanwhile: an Agent before v1.7.0 that takes the dispatch would
 # acknowledge a COMPLETED one, and the outcome would never arrive.
 #
 # local_job is what a local job came to: HELD while it is certain that it was
 # not started, then its first process, as JSON. NULL says neither, and is what
-# an Agent before v1.6.8 leaves: the job may have been started.
+# an Agent before v1.7.0 leaves: the job may have been started.
 #
 # cancellation is a cancellation another replica was given: only the process
 # that has the job can end it and say that it is gone.
@@ -167,7 +167,7 @@ def ensure_relations(cursor, relations: Sequence[str], statements: Iterable[str]
 
 
 def journal_keeps_outcomes(cursor) -> bool:
-    """Whether agent_executions has the columns that v1.6.8 added."""
+    """Whether agent_executions has the columns that v1.7.0 added."""
     cursor.execute(
         "SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass('agent_executions') "
         "AND attname IN ('final_outcome', 'local_job', 'cancellation') AND NOT attisdropped"
