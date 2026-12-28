@@ -660,14 +660,13 @@ class AgentApplication:
             if over and consumer.local_jobs():
                 LOGGER.warning("ending %d local job(s): the Agent has to stop", len(consumer.local_jobs()))
                 steps.insert(0, partial(consumer.end_local_jobs, _STOPPED))
-            for step in steps:
+            # The jobs after each: a database that hangs takes a minute of every one.
+            for step in [each for part in steps for each in (part, consumer.tend)]:
                 try:
                     step()
                 except Exception as error:  # noqa: BLE001 - one that fails must not keep a job from being reported
                     LOGGER.warning("while the Agent stops: %s", type(error).__name__)
                     time.sleep(0.5)
-                # After each: a database that hangs takes a minute of every one.
-                consumer.tend()
                 mark_ready(self._ready_file)
 
     def _purge_journal(self, now: datetime) -> bool:

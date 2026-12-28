@@ -223,13 +223,29 @@ def test_an_agent_that_may_not_use_the_watch_tables_goes_on_from_memory(bus_data
             kept = journal.watch_arrivals("agent-a")
             assert not kept.kept and "run bus-agent-grants.sql again" in caplog.text
             assert kept.take(watch, arrivals) == arrivals and kept.undecided(watch, arrivals) == []
-            assert kept.that_released(watch, "m-0") is None and kept.purge_completed(NOW) == 0
+            assert kept.that_released(watch, "m-0") == [] and kept.purge_completed(NOW) == 0
             for statement in _grant_statements(bus_database["agent_role"]):
                 admin.execute(statement)
             kept = journal.watch_arrivals("agent-a")
             assert kept.kept and kept.take(watch, arrivals) == arrivals
         finally:
             journal.close()
+
+
+def test_the_grants_are_all_or_nothing(bus_database) -> None:
+    """Run too early, before a table of this version is there."""
+    PostgresBus(bus_database["owner"], idle_pause_seconds=0.0, agent_journal=True).close()
+    held = "SELECT has_table_privilege(%s, %s, 'INSERT')"
+    with psycopg.connect(bus_database["admin"], autocommit=True) as admin:
+        for statement in _grant_statements(bus_database["agent_role"]):
+            admin.execute(statement)
+        admin.execute("DROP TABLE agent_watched_jobs")
+        with pytest.raises(psycopg.errors.UndefinedTable):
+            for statement in _grant_statements(bus_database["agent_role"]):
+                admin.execute(statement)
+        admin.execute("ROLLBACK")  # as psql does when it ends
+        for table in ("agent_workload_tokens", "agent_executions"):
+            assert admin.execute(held, (bus_database["agent_role"], table)).fetchone() == (True,)
 
 
 def test_grants_file_names_every_agent_table() -> None:

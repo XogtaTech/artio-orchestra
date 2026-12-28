@@ -14,6 +14,7 @@ from artio_orchestra_agent import PostgresExecutionStore
 from artio_orchestra_agent.drivers import InterruptibleLocalCommandDriver
 from artio_orchestra_agent.generic_dag import GenericDagInterpreter
 from artio_orchestra_agent.local_triggers import LocalConditionEvaluator, MarkerRefused, WatchUndecided
+from artio_orchestra_agent.watch_arrivals import Arrival, Watch
 from artio_orchestra_core import OutcomeStatus, RuntimeType, TriggerContext, TriggerType
 from artio_orchestra_kafka import InMemoryBus
 from artio_orchestra_master import run_evidence
@@ -129,6 +130,71 @@ def test_one_agents_files_are_not_anothers(feed) -> None:
     assert feed.releases(other, feed.dispatch()) == ["feed.csv"]
 
 
+def test_a_file_waits_for_its_dispatch_though_another_looks_first(feed) -> None:
+    """The process it had released went away before the job started. In the
+    next one another dispatch of the job looks before it does."""
+    feed.file()
+    first, following = feed.dispatch(), feed.dispatch()
+    assert feed.releases(feed.process(), first) == ["feed.csv"]
+    process = feed.process()
+    assert feed.releases(process, following) == []
+
+    assert feed.releases(process, first) == ["feed.csv"]
+
+    feed.file("next.csv")
+    assert feed.releases(process, following) == ["next.csv"]
+
+
+@pytest.mark.parametrize("restarted", (True, False))
+def test_control_files_that_are_there_together_get_a_run_each(feed, restarted) -> None:
+    for name, day, age in (("b.csv", 1, 30), ("c.csv", 2, 20), ("a.csv", 3, 10)):
+        feed.file(name, json.dumps({"day": day}), age=age)
+    process, days = feed.process(), []
+    for _ in range(3):
+        request = feed.dispatch(marker="json")
+        assert len(feed.releases(process, request)) == 1
+        process = feed.process() if restarted else process
+        [name] = feed.releases(process, request)  # the same one, wherever it goes
+        plan = GenericDagInterpreter().interpret(request)
+        days.append((name, process.environment_for(plan)["ARTIO_ORCHESTRA_PARAM_DAY"]))
+        assert len(process.consumed(plan)) == 1
+
+    assert days == [("b.csv", "1"), ("c.csv", "2"), ("a.csv", "3")]
+
+
+def test_a_control_file_that_came_late_with_an_old_time_does_not_take_anothers_place(feed) -> None:
+    feed.file("b.csv", "{}", age=10)
+    request = feed.dispatch(marker="json")
+    assert feed.releases(feed.process(), request) == ["b.csv"]
+    feed.file("a.csv", "{}", age=20)
+
+    assert feed.releases(feed.process(), request) == ["b.csv"]
+    assert feed.releases(feed.process(), feed.dispatch(marker="json")) == ["a.csv"]
+
+
+def test_a_name_that_is_no_text(feed) -> None:
+    name = os.fsdecode(b"Stra\xdfe.csv")
+    try:
+        feed.file(name)
+    except OSError:
+        pytest.skip("this file system takes no such name")
+    failed = feed.dispatch()
+    assert feed.releases(feed.process(), failed) == [name]
+
+    assert feed.releases(feed.process(), feed.dispatch()) == []
+    retry = feed.dispatch(action_type="RERUN", origin_correlation_id=failed.envelope.message_id)
+    assert feed.releases(feed.process(), retry) == [name]
+
+
+def test_a_path_that_is_no_text_is_kept_as_one_that_is(feed) -> None:
+    arrivals = feed.process().arrivals
+    odd, plain = Arrival(os.fsdecode(b"/landing/Stra\xdfe.csv"), 1, 1), Arrival("/landing/ok.csv", 1, 1)
+    watch = Watch("finance", "feed", "m-1", asks=False)
+
+    assert arrivals.take(watch, [odd, plain]) == [odd, plain]
+    assert [each.path for each in arrivals.that_released(watch, "m-1")] == ["/landing/Stra\\udcdfe.csv", "/landing/ok.csv"]
+
+
 # ── a retry ────────────────────────────────────────────────────────────────
 
 
@@ -138,10 +204,36 @@ def test_a_retry_runs_on_its_files_in_any_process_and_on_no_others(feed) -> None
     assert feed.releases(feed.process(), failed) == ["day1.csv"]
     feed.file("day2.csv")
 
-    retry = feed.dispatch(action_type="RERUN", origin_correlation_id=failed.envelope.message_id)
-    assert feed.releases(feed.process(), retry) == ["day1.csv"]
+    retry, process = feed.dispatch(action_type="RERUN", origin_correlation_id=failed.envelope.message_id), feed.process()
+    assert feed.releases(process, retry) == ["day1.csv"]
 
-    assert feed.releases(feed.process(), feed.dispatch()) == ["day2.csv"]
+    assert feed.releases(process, feed.dispatch()) == ["day2.csv"]
+    assert feed.releases(feed.process(), feed.dispatch()) == []
+
+
+def test_a_retry_that_finds_its_file_written_again_uses_that_up_too(feed) -> None:
+    feed.file(text="a part of it", age=60)
+    failed = feed.dispatch()
+    assert feed.releases(feed.process(), failed) == ["feed.csv"]
+    feed.file(text="all of it")
+    retry = feed.dispatch(action_type="RERUN", origin_correlation_id=failed.envelope.message_id)
+
+    assert feed.releases(feed.process(), retry) == ["feed.csv"]
+
+    assert feed.releases(feed.process(), feed.dispatch()) == []
+
+
+def test_a_retry_does_not_load_what_another_run_has(feed) -> None:
+    """The next day's file came under the same name, and was run on."""
+    feed.file(text="day 1", age=60)
+    failed = feed.dispatch()
+    assert feed.releases(feed.process(), failed) == ["feed.csv"]
+    feed.file(text="day 2")
+    assert feed.releases(feed.process(), feed.dispatch()) == ["feed.csv"]
+    retry = feed.dispatch(action_type="RERUN", origin_correlation_id=failed.envelope.message_id)
+
+    with pytest.raises(ValueError, match="was written again since, and released another run"):
+        feed.releases(feed.process(), retry)
 
 
 def test_a_retry_of_a_run_from_before_uses_up_the_files_it_takes(feed) -> None:
@@ -225,7 +317,7 @@ def test_the_run_that_asks_waits_for_a_person(feed) -> None:
 # ── how long it is kept ────────────────────────────────────────────────────
 
 
-def test_an_arrival_is_kept_while_its_file_is_seen_and_ninety_days_after(feed) -> None:
+def test_an_arrival_is_kept_while_its_file_is_seen_and_four_hundred_days_after(feed) -> None:
     for name in ("gone.csv", "stays.csv"):
         feed.file(name)
     process = feed.process()
@@ -237,10 +329,10 @@ def test_an_arrival_is_kept_while_its_file_is_seen_and_ninety_days_after(feed) -
             connection.execute("UPDATE agent_watch_arrivals SET seen_at = now() - %s * interval '1 day'", (days,))
 
     now = datetime.now(timezone.utc)
-    age(89)
+    age(399)
     assert process.arrivals.purge_completed(now - timedelta(days=30)) == 0
-    age(91)
-    assert process.arrivals.purge_completed(now - timedelta(days=365)) == 0  # a longer retention period holds
+    age(401)
+    assert process.arrivals.purge_completed(now - timedelta(days=500)) == 0  # a longer retention period holds
     assert feed.releases(feed.process(), feed.dispatch()) == []  # and one of them is still there
 
     assert process.arrivals.purge_completed(now - timedelta(days=30)) == 1

@@ -12,6 +12,9 @@
 -- report outcomes; it cannot create, alter or drop anything, delete or
 -- rewrite a published message, or read a table of the Master's.
 \set ON_ERROR_STOP on
+-- All or nothing: run too early, before a table is there, it leaves the grants
+-- as they were.
+BEGIN;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM :"agent_role";
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM :"agent_role";
 REVOKE CREATE ON SCHEMA public FROM :"agent_role";
@@ -33,3 +36,4 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON agent_executions, agent_managed_results,
 GRANT SELECT, INSERT, UPDATE, DELETE ON agent_watch_agents, agent_watched_jobs, agent_watch_arrivals TO :"agent_role";
 -- The jti of each identity token delivered, until it expires (replay refusal).
 GRANT SELECT, INSERT, DELETE ON agent_workload_tokens TO :"agent_role";
+COMMIT;

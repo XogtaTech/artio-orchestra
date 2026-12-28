@@ -19,12 +19,18 @@ releases one run and its retry.
   ends as `FAILED`, once, names them and runs nothing: `touch` those that are to be loaded.
   Other jobs run on them, as after every restart before.
 - **A failed run has used its file.** A restart no longer releases it again. Its retry runs
-  on it; to have it loaded otherwise, `touch` it.
+  on it; to have it loaded otherwise, `touch` it. A file that is moved out and in again, or
+  copied, can have kept its time, and then releases nothing. If it was written again before
+  the retry began, the retry loads it as it is now, unless another run has.
 - A retry finds the files of the failed attempt in the journal. In another process it had
   to take what was there.
 - **Upgrade the Master first, and then run `deploy/postgres/bus-agent-grants.sql` again** if
-  the Agents have roles of their own: there are three new tables. Until then the Agent logs
-  a warning and goes on from memory. Replace all replicas of an Agent together.
+  the Agents have roles of their own: there are three new tables. An Agent that started
+  before that logs a warning and goes on from memory: restart it then. The file is all or
+  nothing now; run too early, it left some grants out. Replace all replicas of an Agent
+  together.
+- Known: a directory that gets another name, or a watch with another `watch_path`, makes
+  all files there new arrivals. A file that has not been seen for 400 days is forgotten.
 - Watches for `modify` and `delete` are as they were.
 
 ### Changed: an Agent waits for a database or a broker that does not answer

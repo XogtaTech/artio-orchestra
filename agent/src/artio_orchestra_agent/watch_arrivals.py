@@ -17,14 +17,15 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from time import monotonic
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Sequence, Tuple
 
 from artio_orchestra_kafka.postgres_schema import ensure_watch_tables
 
 LOGGER = logging.getLogger(__name__)
 
-#: How long an arrival is kept once its file is no longer seen.
-KEPT_DAYS = 90
+#: How long an arrival is kept once its file is no longer seen: longer than a
+#: year, for a job that looks once in one.
+KEPT_DAYS = 400
 #: How often a file that is still there is said to be.
 _SEEN_SECONDS = 6 * 3600.0
 
@@ -45,6 +46,16 @@ class Arrival:
     path: str
     size: int
     modified_ns: int
+
+    @property
+    def kept_path(self) -> str:
+        return kept_path(self.path)
+
+
+def kept_path(path: str) -> str:
+    """The path as the journal has it, which is text: a name can hold bytes
+    that are none."""
+    return path.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 _REGISTER = """
@@ -98,7 +109,7 @@ class WatchArrivals:
         arrivals = list(arrivals)
         return {
             "agent": self._agent_id, "project": watch.project_id, "job": watch.job_id, "message": watch.message_id,
-            "paths": [each.path for each in arrivals], "sizes": [each.size for each in arrivals],
+            "paths": [each.kept_path for each in arrivals], "sizes": [each.size for each in arrivals],
             "times": [each.modified_ns for each in arrivals],
         }
 
@@ -151,7 +162,7 @@ class WatchArrivals:
             cursor.execute(_TAKE, values)
             cursor.execute(_WHOSE, values)
             mine = {tuple(row[:3]) for row in cursor.fetchall() if row[3] == watch.message_id}
-        return [each for each in arrivals if (each.path, each.size, each.modified_ns) in mine]
+        return [each for each in arrivals if (each.kept_path, each.size, each.modified_ns) in mine]
 
     def give_back(self, watch: Watch) -> None:
         """The files released nothing after all."""
@@ -161,17 +172,17 @@ class WatchArrivals:
                     "DELETE FROM agent_watch_arrivals WHERE agent_id = %s AND project_id = %s AND job_id = %s "
                     "AND message_id = %s", (self._agent_id, watch.project_id, watch.job_id, watch.message_id))
 
-    def that_released(self, watch: Watch, message_id: str) -> Optional[List[str]]:
-        """The files that released another dispatch of the job; None when that
-        is not known."""
+    def that_released(self, watch: Watch, message_id: str) -> List[Arrival]:
+        """The files that released a dispatch of the job, with their paths as
+        the journal has them; none when that is not known."""
         if not self.kept or not message_id:
-            return None
+            return []
         with self._connection() as cursor:
             cursor.execute(
-                "SELECT path FROM agent_watch_arrivals WHERE agent_id = %s AND project_id = %s AND job_id = %s "
-                "AND message_id = %s ORDER BY path",
+                "SELECT path, size, modified_ns FROM agent_watch_arrivals WHERE agent_id = %s AND project_id = %s "
+                "AND job_id = %s AND message_id = %s ORDER BY path",
                 (self._agent_id, watch.project_id, watch.job_id, message_id))
-            return [row[0] for row in cursor.fetchall()] or None
+            return [Arrival(*row) for row in cursor.fetchall()]
 
     def purge_completed(self, before: datetime, limit: int = 1000) -> int:
         """Forget arrivals whose file has not been seen for ``KEPT_DAYS``, or

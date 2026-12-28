@@ -268,8 +268,8 @@ def ensure_watch_tables(cursor) -> bool:
     except InsufficientPrivilege:
         LOGGER.warning(
             "the tables of the file watches (agent_watch_arrivals) are missing and this Agent's role may not create "
-            "them: until a Master of this version has started, and bus-agent-grants.sql was run again, a file that "
-            "stays in its directory releases another run after a restart, and in each replica"
+            "them: start a Master of this version, run bus-agent-grants.sql again, and then restart the Agent. Until "
+            "then a file that stays in its directory releases another run after a restart, and in each replica"
         )
         return False
     cursor.execute(
@@ -281,7 +281,7 @@ def ensure_watch_tables(cursor) -> bool:
         return True
     LOGGER.warning(
         "this Agent's role may not use the tables of the file watches (agent_watch_arrivals): run "
-        "bus-agent-grants.sql again. Until then a file that stays in its directory releases another run after a "
+        "bus-agent-grants.sql again, and then restart the Agent. Until then a file that stays in its directory releases another run after a "
         "restart, and in each replica")
     return False
 
