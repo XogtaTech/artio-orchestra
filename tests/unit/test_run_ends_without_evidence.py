@@ -97,12 +97,12 @@ def test_a_bundle_the_agent_cannot_sign_does_not_make_a_success(tmp_path, bundle
     assert reason in state["evidence_error"]
 
 
-def test_a_job_that_failed_before_a_run_began_has_failed_and_may_run_again(tmp_path) -> None:
+def test_a_job_that_failed_and_named_no_run_may_have_loaded_rows_of_its_own(tmp_path) -> None:
     status, state = governed(tmp_path, exit_code=1, error="contract cards.yaml: no such catalog")
 
     assert status is OutcomeStatus.FAILED
     assert state["evidence_error"] == NO_BUNDLE
-    assert state["rows_must_not_be_resent"] is False
+    assert state["rows_must_not_be_resent"] is True
 
 
 def test_a_run_whose_state_says_nothing_committed_may_run_again(tmp_path) -> None:

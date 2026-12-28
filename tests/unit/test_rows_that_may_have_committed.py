@@ -55,6 +55,7 @@ from tests.unit.test_committed_pending import (
     NATIVE_RUN_ID,
     SIGNER,
     Master,
+    artio_run_report,
     committed_outcome,
     final,
     signed_bundle,
@@ -119,8 +120,7 @@ def state_of(outcome) -> dict:
 
 
 class FailsByItself:
-    """A job that never started a run of its own: by itself it may be sent
-    again. ``preempted`` takes the machine under its first attempt away."""
+    """A job that fails and says what ``stdout`` says. ``preempted`` takes the machine under its first attempt away."""
 
     SUPPORTED_RUNTIMES = frozenset({RuntimeType.PYTHON})
 
@@ -147,11 +147,15 @@ class FailsByItself:
 # ── an earlier attempt nobody knows the end of ─────────────────────────────
 
 
-def test_a_first_attempt_that_fails_by_itself_may_be_sent_again(tmp_path, postgres_dsn) -> None:
+def test_a_first_attempt_that_says_it_committed_nothing_may_be_sent_again(tmp_path, postgres_dsn) -> None:
+    run_dir = tmp_path / "runs" / "r1"
+    write_run_state(run_dir, data="not_committed", rows_must_not_be_resent=False)
     bus = InMemoryBus()
     publish(bus, governed())
 
-    outcome = to_its_end(agent(bus, FailsByItself(tmp_path), PostgresExecutionStore(postgres_dsn)))
+    outcome = to_its_end(agent(bus, FailsByItself(
+        tmp_path, stdout="artio-run: run {} started — {}\n".format(NATIVE_RUN_ID, run_dir)),
+        PostgresExecutionStore(postgres_dsn)))
 
     assert state_of(outcome)["rows_must_not_be_resent"] is False
 
@@ -244,6 +248,50 @@ def test_a_job_of_two_runs_may_have_committed_the_first(tmp_path) -> None:
     outcome = to_its_end(agent(bus, FailsByItself(tmp_path, stdout=said)))
 
     assert state_of(outcome)["rows_must_not_be_resent"] is True
+
+
+@pytest.mark.parametrize("line", (
+    "artio-run: run {run} started — {directory}",
+    "artio-run: reverse run {run} started — {directory}",
+    "12:00:01 INFO artio-run: run {run} started — {directory}",
+))
+@pytest.mark.parametrize(("data", "may_have_committed"), (("not_committed", False), ("incomplete", True), (None, True)))
+def test_a_run_is_recognised_however_it_is_named(tmp_path, line, data, may_have_committed) -> None:
+    if data is not None:
+        write_run_state(tmp_path / "r1", data=data, rows_must_not_be_resent=may_have_committed)
+    bus = InMemoryBus()
+    publish(bus, governed())
+
+    outcome = to_its_end(agent(bus, FailsByItself(
+        tmp_path, stdout=line.format(run=NATIVE_RUN_ID, directory=tmp_path / "r1"))))
+
+    assert state_of(outcome)["native_run_id"] == NATIVE_RUN_ID
+    assert state_of(outcome)["rows_must_not_be_resent"] is may_have_committed
+
+
+def test_output_that_was_cut_can_hide_a_run(tmp_path) -> None:
+    write_run_state(tmp_path / "r1", data="not_committed", rows_must_not_be_resent=False)
+    code = (
+        "import sys\nprint('artio-run: run {} started — {}')\nprint('x' * 3_000_000)\nsys.exit(1)"
+    ).format(NATIVE_RUN_ID, tmp_path / "r1")
+    bus = InMemoryBus()
+    publish(bus, governed(code=code))
+
+    outcome = to_its_end(agent(bus, InterruptibleLocalCommandDriver(
+        governance=GovernanceHandoffManager(spool(tmp_path)))))
+
+    state = state_of(outcome)
+    assert (state["data"], state["rows_must_not_be_resent"]) == ("not_committed", True)
+
+
+def test_a_committed_report_behind_a_prefix_is_read(tmp_path) -> None:
+    path = write_run_state(tmp_path / "r1")
+    said = "\n".join("12:00:01 job " + line for line in artio_run_report(path).splitlines())
+
+    outcome = final(DriverResult(exit_code=3, error=said))
+
+    assert outcome.status is OutcomeStatus.COMMITTED_PENDING
+    assert json.loads(outcome.envelope.extra_attributes)[RUN_STATE_KEY]["data"] == "committed"
 
 
 class RemoteJob:

@@ -29,6 +29,7 @@ from artio_orchestra_agent.governance import GovernanceHandoff, GovernanceHandof
 from artio_orchestra_agent.isolation import Isolation, job_environment
 from artio_orchestra_agent.isolation import unavailable as isolation_unavailable
 from artio_orchestra_agent.local_process import JobProcess, end_groups
+from artio_orchestra_agent.run_state import OUTPUT_CUT
 
 LOGGER = logging.getLogger(__name__)
 
@@ -136,7 +137,7 @@ MAX_CAPTURE_BYTES = 1_048_576
 #: last (artio-run's committed-run report is the last lines of its stderr), so
 #: the end of a long stream matters more than its middle.
 TAIL_CAPTURE_BYTES = 65_536
-_TRUNCATION_NOTICE = "\n...[artio-orchestra: output truncated at {} bytes; the last {} bytes follow]\n"
+_TRUNCATION_NOTICE = "\n" + OUTPUT_CUT + " {} bytes; the last {} bytes follow]\n"
 
 
 class _BoundedCapture:

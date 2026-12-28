@@ -133,6 +133,7 @@ class GovernanceEvidenceCollector:
         producer_attributes: bytes,
         committed_pending: bool = False,
         run_state: Optional[Mapping[str, object]] = None,
+        bundle_can_clear: bool = False,
     ) -> bytes:
         """The outcome's extra attributes: the signed evidence bundle, the
         run's state when it reported one, and the producer's own attributes.
@@ -142,6 +143,9 @@ class GovernanceEvidenceCollector:
         bundle is then not a broken handoff but evidence still to come:
         nothing is signed, the run state says evidence is pending, and the
         bundle arrives later through ``POST .../runs/{run_id}/evidence``.
+
+        ``bundle_can_clear`` is a failed run of which nothing else says
+        whether it committed: a bundle that says it did not settles it.
         """
         if handoff is None:
             if run_state is None:
@@ -169,8 +173,11 @@ class GovernanceEvidenceCollector:
             if run_state is not None:
                 state = {**_state_for_bundle(run_state, bundle), "bundle_received": True}
                 delivery = bundle.get("delivery")
-                if isinstance(delivery, dict) and delivery.get("rows_must_not_be_resent") is True:
+                delivery = delivery if isinstance(delivery, dict) else {}
+                if delivery.get("rows_must_not_be_resent") is True:
                     state["rows_must_not_be_resent"] = True
+                elif bundle_can_clear and delivery.get("data") == "not_committed":
+                    state["rows_must_not_be_resent"] = False
                 payload[RUN_STATE_KEY] = state
             return _payload(payload, producer_attributes)
         except FileNotFoundError as error:

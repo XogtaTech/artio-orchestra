@@ -1,7 +1,7 @@
 import logging
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Optional, Tuple
 from uuid import uuid4
 
 from artio_orchestra_core import (
@@ -125,16 +125,19 @@ class OutcomeReporter:
         attempt did."""
         committed, state = committed_pending(result, started_at)
         stopped = result.interrupted or result.exit_code < 0 or result.exit_code > 128
+        bundle_can_clear = False
         if not committed and result.exit_code != 0:
-            state = _with_declaration(work, _failed_state(work, result, started_at, stopped))
+            state, bundle_can_clear = _failed_state(work, result, started_at, stopped)
+            state = _with_declaration(work, state)
             if state is not None and taken_before:
-                state = after_an_earlier_attempt(state)
+                state, bundle_can_clear = after_an_earlier_attempt(state), False
         try:
             evidence_attributes = self._governance.collect(
                 result.governance_handoff,
                 result.extra_attributes,
                 committed_pending=committed,
                 run_state=state,
+                bundle_can_clear=bundle_can_clear,
             )
         except Exception as error:
             if result.governance_handoff is None:
@@ -146,7 +149,7 @@ class OutcomeReporter:
             # error can carry a URL or a credential.
             reason = str(error) if isinstance(error, ValueError) else type(error).__name__
             committed, state = without_evidence(
-                result.exit_code, stopped, result.outputs.get("stdout"), result.error, started_at, reason,
+                result.exit_code, result.outputs.get("stdout"), result.error, started_at, reason,
             )
             if not committed:
                 state = _with_declaration(work, state)
@@ -310,26 +313,27 @@ def _with_declaration(work: WorkDispatch, state: Optional[dict]) -> Optional[dic
 
 def _failed_state(
     work: WorkDispatch, result: DriverResult, started_at: datetime, stopped: bool
-) -> Optional[dict]:
+) -> Tuple[Optional[dict], bool]:
     """The run state a failed run goes out with. A governed one always has
     one, because the Master retries by it: it says that its rows may be resent
     only where nothing can have committed. None: the job said nothing of
-    rows."""
+    rows. With it, whether a bundle that says so is proof as well."""
     stdout = result.outputs.get("stdout")
     if not is_governed(work.envelope.extra_attributes):
         # A job that speaks artio-run's contract is taken at its word, as on
         # exit 3. Any other says nothing about rows: it is retried as
         # configured, which is for jobs that can be repeated.
         if started_report(stdout) is None and committed_report(result.error) is None:
-            return None
+            return None, False
         return failed_run(stopped, stdout, result.error, started_at)
     if result.not_started:
-        return without_evidence(
-            result.exit_code, False, None, None, started_at, result.error or "the job was not started")[1]
+        _, state = without_evidence(
+            result.exit_code, None, None, started_at, result.error or "the job was not started")
+        return {**state, "rows_must_not_be_resent": False}, False
     if result.governance_handoff is not None:
         return failed_run(stopped, stdout, result.error, started_at)
     # A job elsewhere, or one the Agent lost hold of: what it did is not known here.
-    return {**run_state(None), "rows_must_not_be_resent": True, "bundle_received": False}
+    return {**run_state(None), "rows_must_not_be_resent": True, "bundle_received": False}, False
 
 
 def committed_pending(result: DriverResult, started_at: Optional[datetime] = None):
