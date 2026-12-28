@@ -24,8 +24,6 @@ from artio_orchestra_agent.drivers import (
     RuntimeDriver,
 )
 from artio_orchestra_agent.postgres_execution_store import PostgresExecutionStore
-from artio_orchestra_agent.governance import GovernanceEvidenceCollector, is_governed
-from artio_orchestra_agent.run_state import without_evidence
 from artio_orchestra_agent.generic_dag import ExecutionPlan, GenericDagInterpreter
 from artio_orchestra_agent.local_triggers import (
     LocalConditionEvaluator,
@@ -373,6 +371,7 @@ class WorkConsumer:
             active.started_at,
             ended_at,
             result,
+            taken_before=active.taken_before,
         )
         if self._execution_store is not None:
             self._execution_store.complete(work.envelope.message_id, ended_at)
@@ -402,7 +401,7 @@ class WorkConsumer:
                 raise error
         LOGGER.warning("dispatch %s for job %s could not be started: %s",
                        work.envelope.message_id, work.job_id, error)
-        return _never_ran(work, active.started_at, _NOT_STARTED.format(error), active.taken_before)
+        return _never_ran(_NOT_STARTED.format(error))
 
     def _never_started(
         self, record, work: WorkDispatch, started_at: datetime, reason: str,
@@ -425,7 +424,7 @@ class WorkConsumer:
             run_id, started_at = persisted.run_id, persisted.started_at
         ended_at = _utc_now_millis()
         outcome = self._reporter.final(
-            work, run_id, started_at, ended_at, _never_ran(work, started_at, reason, taken_before),
+            work, run_id, started_at, ended_at, _never_ran(reason), taken_before=taken_before,
         )
         if self._execution_store is not None:
             self._execution_store.complete(work.envelope.message_id, ended_at)
@@ -676,18 +675,14 @@ _NOT_STARTED = "the job could not be started: {}"
 _REFUSED = "the run's identity was refused: {}"
 
 
-def _never_ran(work: WorkDispatch, started_at: datetime, reason: str, taken_before: bool) -> DriverResult:
+def _never_ran(reason: str) -> DriverResult:
     """The result of a job this Agent never started.
 
     Nothing of it ran, so nothing can have committed and the Master retries it
-    as configured. A governed run says so in its run state. It does not when an
-    earlier Agent process had the dispatch: that one may have started the job.
+    as configured, unless an earlier attempt had the dispatch: that one may
+    have started the job (``taken_before``).
     """
-    attributes = b""
-    if is_governed(work.envelope.extra_attributes):
-        _, state = without_evidence(1, taken_before, None, None, started_at, reason)
-        attributes = GovernanceEvidenceCollector.without_evidence(state, b"")
-    return DriverResult(exit_code=1, error=reason, extra_attributes=attributes)
+    return DriverResult(exit_code=1, error=reason, not_started=True)
 
 
 # What the Master's scheduler writes before the dispatcher picks the Agent.

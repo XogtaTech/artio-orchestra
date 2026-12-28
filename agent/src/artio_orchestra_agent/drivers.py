@@ -55,6 +55,8 @@ class DriverResult:
     governance_handoff: Optional[GovernanceHandoff] = None
     #: The Agent stopped the job (its timeout): the exit code is not its own.
     interrupted: bool = False
+    #: Nothing of the job ran in this attempt; ``error`` says why.
+    not_started: bool = False
     preemption: Optional[PreemptionNotice] = None
 
 

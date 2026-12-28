@@ -1,0 +1,264 @@
+"""A governed run that failed says whether its rows may be sent again, always,
+and says that they may only where nothing can have committed.
+
+The Master retries by what the Agent says. Two ways it was wrong: an attempt
+that failed by itself answered for an earlier one whose end nobody knows, and
+some failures said nothing at all.
+"""
+
+import json
+import sys
+import time
+from dataclasses import replace
+
+import pytest
+
+from artio_orchestra_agent import (
+    DriverRegistry,
+    DriverResult,
+    LocalResourceManager,
+    ManagedServiceDriver,
+    OutcomeReporter,
+    PostgresExecutionStore,
+    PreemptionNotice,
+    RemoteStatus,
+    WorkConsumer,
+)
+from artio_orchestra_agent.drivers import InterruptibleLocalCommandDriver, JobNotStarted, LocalCommandDriver
+from artio_orchestra_agent.governance import EVIDENCE_KEY, GovernanceEvidenceCollector, GovernanceHandoffManager
+from artio_orchestra_agent.run_state import RUN_STATE_KEY
+from artio_orchestra_core import (
+    CapacityClass,
+    ContractCodec,
+    ExecutionMode,
+    OutcomeStatus,
+    RuntimeResources,
+    RuntimeType,
+)
+from artio_orchestra_kafka import InMemoryBus, TopicNames
+from tests.unit.test_committed_pending import NATIVE_RUN_ID, SIGNER, signed_bundle, spool, write_run_state
+from tests.unit.test_resumable_delivery import ROOT, work_request
+
+SPECIFICATION = {
+    "dataset_id": "finance.daily-ledger", "identity_audit_handle": "irsa:finance-runner",
+    "component_version": "2.4.0", "container_image_digest": "sha256:" + "a" * 64, "definition_version": "7",
+}
+URIS = {"context_uri": "s3://g/context/1.json", "evidence_uri": "s3://g/evidence/1.json"}
+
+
+def governed(spot: bool = False, code: str = "pass", **launch):
+    request = work_request()
+    specification = {**SPECIFICATION, **(URIS if launch.get("execution_mode") is ExecutionMode.REMOTE else {})}
+    resources = RuntimeResources(
+        pool="spot", capacity_class=CapacityClass.SPOT_FIRST, fallback_pool="on-demand",
+    ) if spot else RuntimeResources()
+    return replace(
+        request,
+        envelope=replace(request.envelope, extra_attributes=json.dumps(
+            {"artio_orchestra_governance": specification}).encode()),
+        launch_spec=replace(
+            request.launch_spec, resources=resources, **{"command": [sys.executable, "-c", code], **launch}),
+    )
+
+
+def agent(bus, driver, store=None) -> WorkConsumer:
+    codec = ContractCodec(ROOT)
+    registry = DriverRegistry()
+    registry.register(getattr(driver, "runtime_types", driver.SUPPORTED_RUNTIMES), driver)
+    return WorkConsumer(
+        "finance-agent-a", "xogta", "finance", bus, codec, LocalCommandDriver(),
+        OutcomeReporter(
+            "finance-agent-a", bus, codec, governance=GovernanceEvidenceCollector(signer=SIGNER), tenant_id="xogta"),
+        driver_registry=registry, execution_store=store,
+        local_resources=LocalResourceManager({"spot": 1, "on-demand": 1}),
+    )
+
+
+def publish(bus, request) -> None:
+    bus.publish(TopicNames.work("xogta", "finance"), "finance", ContractCodec(ROOT).encode(request))
+
+
+def to_its_end(consumer: WorkConsumer):
+    until = time.monotonic() + 30
+    while time.monotonic() < until:
+        outcome = consumer.process_once()
+        if outcome is not None:
+            return outcome
+        time.sleep(0.01)
+    raise AssertionError("the run did not end")
+
+
+def state_of(outcome) -> dict:
+    assert outcome.status is OutcomeStatus.FAILED
+    return json.loads(outcome.envelope.extra_attributes)[RUN_STATE_KEY]
+
+
+class FailsByItself:
+    """A job that never started a run of its own: by itself it may be sent
+    again. ``preempted`` takes the machine under its first attempt away."""
+
+    SUPPORTED_RUNTIMES = frozenset({RuntimeType.PYTHON})
+
+    def __init__(self, directory, preempted: bool = False, stdout: str = "", second=None) -> None:
+        self._handoffs = GovernanceHandoffManager(spool(directory))
+        self._preempted = preempted
+        self._stdout = stdout
+        self._second = second
+
+    def advance(self, plan):
+        if self._preempted:
+            self._preempted = False
+            return DriverResult(exit_code=143, preemption=PreemptionNotice(reason="reclaimed"))
+        if self._second is not None:
+            raise self._second
+        _, handoff = self._handoffs.prepare_local(plan)
+        return DriverResult(
+            exit_code=1, error="could not reach the source", outputs={"stdout": self._stdout}, governance_handoff=handoff)
+
+    def cancel(self, message_id: str) -> None:
+        pass
+
+
+# ── an earlier attempt nobody knows the end of ─────────────────────────────
+
+
+def test_a_first_attempt_that_fails_by_itself_may_be_sent_again(tmp_path, postgres_dsn) -> None:
+    bus = InMemoryBus()
+    publish(bus, governed())
+
+    outcome = to_its_end(agent(bus, FailsByItself(tmp_path), PostgresExecutionStore(postgres_dsn)))
+
+    assert state_of(outcome)["rows_must_not_be_resent"] is False
+
+
+def test_the_attempt_after_another_agent_process_does_not_answer_for_it(tmp_path, postgres_dsn) -> None:
+    """Not even when its own run-state.json says that nothing committed."""
+    run_dir = tmp_path / "runs" / "r1"
+    write_run_state(run_dir, data="not_committed", rows_must_not_be_resent=False, guidance="running it again is safe.")
+    bus, request, store = InMemoryBus(), governed(), PostgresExecutionStore(postgres_dsn)
+    publish(bus, request)
+    store.start(request.envelope.message_id, "run-1", request.launch_spec.runtime_type, request.envelope.timestamp)
+
+    outcome = to_its_end(agent(bus, FailsByItself(
+        tmp_path, stdout="artio-run: run {} started — {}\n".format(NATIVE_RUN_ID, run_dir)), store))
+
+    state = state_of(outcome)
+    assert state["data"] == "not_committed"
+    assert state["rows_must_not_be_resent"] is True
+    assert "earlier attempt" in state["guidance"] and "safe" not in state["guidance"]
+
+
+@pytest.mark.parametrize("second", (None, JobNotStarted("no such program")))
+def test_the_attempt_after_a_preemption_does_not_answer_for_the_one_before(tmp_path, second) -> None:
+    bus = InMemoryBus()
+    publish(bus, governed(spot=True))
+
+    outcome = to_its_end(agent(bus, FailsByItself(tmp_path, preempted=True, second=second)))
+
+    assert state_of(outcome)["rows_must_not_be_resent"] is True
+
+
+# ── failures that said nothing ─────────────────────────────────────────────
+
+LEAVES_ITS_BUNDLE = """
+import json, os, signal, sys
+def argument(name): return sys.argv[sys.argv.index(name) + 1]
+context, bundle = json.load(open(argument("--artio-orchestra-context"))), json.loads({bundle!r})
+json.dump(bundle, open(argument("--evidence-out"), "w"))
+{end}
+"""
+
+
+@pytest.mark.parametrize(("end", "rows", "may_have_committed"), (
+    ("os.kill(os.getpid(), signal.SIGKILL)", False, True),
+    ("sys.exit(1)", True, True),
+    ("sys.exit(1)", False, False),
+))
+def test_a_failed_job_that_left_its_bundle_says_so_too(tmp_path, end, rows, may_have_committed) -> None:
+    bundle = signed_bundle("c-1", delivery={
+        "data": "committed" if rows else "not_committed", "checkpoint": "pending", "rows_must_not_be_resent": rows})
+    bus = InMemoryBus()
+    publish(bus, governed(code=LEAVES_ITS_BUNDLE.format(bundle=json.dumps(bundle), end=end)))
+
+    outcome = to_its_end(agent(bus, InterruptibleLocalCommandDriver(
+        governance=GovernanceHandoffManager(spool(tmp_path)))))
+
+    assert EVIDENCE_KEY in json.loads(outcome.envelope.extra_attributes)
+    assert state_of(outcome)["rows_must_not_be_resent"] is may_have_committed
+
+
+def test_a_job_the_agent_stopped_for_an_error_of_its_own_may_have_committed(tmp_path, postgres_dsn) -> None:
+    bus = InMemoryBus()
+    publish(bus, governed(code="import time; time.sleep(30)"))
+    driver = InterruptibleLocalCommandDriver(governance=GovernanceHandoffManager(spool(tmp_path)))
+    consumer = agent(bus, driver, PostgresExecutionStore(postgres_dsn))
+    assert consumer.process_once() is None
+    advance = driver.advance
+
+    def fails(plan):
+        raise OSError("no space left on device")
+
+    driver.advance = fails
+    with pytest.raises(OSError):
+        consumer.process_once()
+    driver.advance = advance
+
+    outcome = to_its_end(consumer)
+    assert outcome.error == "local execution cancelled"
+    assert state_of(outcome)["rows_must_not_be_resent"] is True
+
+
+def test_a_job_of_two_runs_may_have_committed_the_first(tmp_path) -> None:
+    said = ""
+    for name, data in (("r1", "committed"), ("r2", "not_committed")):
+        write_run_state(tmp_path / name, run_id=name, data=data, rows_must_not_be_resent=data == "committed")
+        said += "artio-run: run {} started — {}\n".format(name, tmp_path / name)
+    bus = InMemoryBus()
+    publish(bus, governed())
+
+    outcome = to_its_end(agent(bus, FailsByItself(tmp_path, stdout=said)))
+
+    assert state_of(outcome)["rows_must_not_be_resent"] is True
+
+
+class RemoteJob:
+    def submit(self, target_ref, identity_ref, extra_attributes, request_id=""):
+        return "remote-1"
+
+    def poll_status(self, handle):
+        return RemoteStatus.FAILED
+
+    def fetch_result(self, handle):
+        return DriverResult(exit_code=1, error="task 7 failed")
+
+    def cancel(self, handle):
+        pass
+
+
+REMOTE = {
+    "execution_mode": ExecutionMode.REMOTE, "runtime_type": RuntimeType.DATABRICKS, "command": [],
+    "target_ref": {"job_id": "1"},
+}
+
+
+def test_a_failed_remote_job_may_have_committed_and_keeps_its_evidence_descriptor() -> None:
+    bus = InMemoryBus()
+    publish(bus, governed(**REMOTE))
+
+    outcome = to_its_end(agent(bus, ManagedServiceDriver({RuntimeType.DATABRICKS: RemoteJob()})))
+
+    assert state_of(outcome)["rows_must_not_be_resent"] is True
+    assert json.loads(outcome.envelope.extra_attributes)[EVIDENCE_KEY]["evidence_uri"] == URIS["evidence_uri"]
+
+
+def test_a_remote_job_that_was_never_submitted_may_be_sent_again() -> None:
+    class Refuses(RemoteJob):
+        def submit(self, *arguments, **keywords):
+            raise ValueError("target_ref needs a job_id")
+
+    bus = InMemoryBus()
+    publish(bus, governed(**REMOTE))
+
+    outcome = to_its_end(agent(bus, ManagedServiceDriver({RuntimeType.DATABRICKS: Refuses()})))
+
+    assert state_of(outcome)["rows_must_not_be_resent"] is False

@@ -68,6 +68,11 @@ _TEXT_FIELDS = (
 )
 _MAXIMUM_TEXT = 4096
 
+_EARLIER_ATTEMPT = (
+    "An earlier attempt at this run was started, and how it ended is not known: its rows may be in the "
+    "destination, whatever the last attempt says of its own. Look there before you run it again."
+)
+
 
 class CommittedReport:
     """artio-run's account of a committed run, read from its stderr."""
@@ -95,15 +100,17 @@ def committed_report(stderr: Optional[str]) -> Optional[CommittedReport]:
 
 
 def started_report(stdout: Optional[str]) -> Optional[CommittedReport]:
-    """The run a job's stdout says artio-run started. Whether its rows
-    committed is for its run-state.json to say; until that is read they may
-    have."""
-    runs = list(_STARTED.finditer(stdout or ""))
-    if not runs:
-        return None
-    return CommittedReport(
-        runs[-1].group("run_id"), True, os.path.join(runs[-1].group("run_dir"), "run-state.json")
-    )
+    """The run a job's stdout says artio-run started, the last if there are
+    several. Whether its rows committed is for its run-state.json to say;
+    until that is read they may have."""
+    return (_started_reports(stdout) or [None])[-1]
+
+
+def _started_reports(stdout: Optional[str]) -> List[CommittedReport]:
+    return [
+        CommittedReport(run.group("run_id"), True, os.path.join(run.group("run_dir"), "run-state.json"))
+        for run in _STARTED.finditer(stdout or "")
+    ]
 
 
 def without_evidence(
@@ -127,19 +134,52 @@ def without_evidence(
     """
     report = committed_report(stderr) or started_report(stdout)
     state = run_state(report, started_at)
-    data = state.get("data")
-    if exit_code in (0, COMMITTED_PENDING_EXIT_CODE) or data in ("committed", "nothing_to_commit"):
+    if exit_code in (0, COMMITTED_PENDING_EXIT_CODE) or state.get("data") in ("committed", "nothing_to_commit"):
         committed = True
         state.setdefault("rows_must_not_be_resent", True)
     else:
         committed = False
-        state["rows_must_not_be_resent"] = data != "not_committed" and (interrupted or report is not None)
+        state["rows_must_not_be_resent"] = _may_have_committed(interrupted, stdout, report, started_at)
     state["evidence"] = "failed"
     state["evidence_error"] = reason[:_MAXIMUM_TEXT]
     state["bundle_received"] = False
     outstanding = state.get("pending", [])
     state["pending"] = [*outstanding, *(["evidence"] if "evidence" not in outstanding else [])] if committed else []
     return committed, state
+
+
+def failed_run(
+    interrupted: bool,
+    stdout: Optional[str],
+    stderr: Optional[str],
+    started_at: Optional[datetime],
+) -> Dict[str, Any]:
+    """The run state of a job that failed and whose evidence is taken as it
+    is: what its run-state.json says, and by the rule of ``without_evidence``
+    whether its rows must not be resent."""
+    report = committed_report(stderr) or started_report(stdout)
+    state = run_state(report, started_at)
+    state["rows_must_not_be_resent"] = _may_have_committed(interrupted, stdout, report, started_at)
+    state["pending"] = []
+    return state
+
+
+def _may_have_committed(
+    interrupted: bool, stdout: Optional[str], report: Optional[CommittedReport], started_at: Optional[datetime]
+) -> bool:
+    """A job can start several artio-run runs: every one of them must say
+    that it committed nothing."""
+    reports = _started_reports(stdout) + ([report] if report is not None else [])
+    if not reports:
+        return interrupted
+    return any(run_state(each, started_at).get("data") != "not_committed" for each in reports)
+
+
+def after_an_earlier_attempt(state: Mapping[str, Any]) -> Dict[str, Any]:
+    """A failed run's state when an earlier attempt at it was started and
+    nobody knows how that one ended. What this attempt's own run-state.json
+    says, and its guidance, are about this attempt only."""
+    return {**state, "rows_must_not_be_resent": True, "guidance": _EARLIER_ATTEMPT}
 
 
 def run_state(

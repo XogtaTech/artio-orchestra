@@ -17,10 +17,12 @@ from artio_orchestra_kafka import MessageBus, TopicNames
 
 from artio_orchestra_identity.own_link import with_egress_proxy_attribute
 from artio_orchestra_agent.drivers import DriverResult
-from artio_orchestra_agent.governance import GovernanceEvidenceCollector
+from artio_orchestra_agent.governance import GovernanceEvidenceCollector, is_governed
 from artio_orchestra_agent.run_state import (
     COMMITTED_PENDING_EXIT_CODE,
+    after_an_earlier_attempt,
     committed_report,
+    failed_run,
     run_state,
     without_evidence,
 )
@@ -101,8 +103,18 @@ class OutcomeReporter:
         started_at: datetime,
         ended_at: datetime,
         result: DriverResult,
+        taken_before: bool = False,
     ) -> Outcome:
+        """``taken_before``: an earlier attempt at this dispatch may have
+        started its job, and nobody knows how it ended. A governed run that
+        fails then says that its rows must not be resent, whatever this
+        attempt did."""
         committed, state = committed_pending(result, started_at)
+        stopped = result.interrupted or result.exit_code < 0 or result.exit_code > 128
+        if not committed and result.exit_code != 0:
+            state = _failed_state(work, result, started_at, stopped)
+            if state is not None and taken_before:
+                state = after_an_earlier_attempt(state)
         try:
             evidence_attributes = self._governance.collect(
                 result.governance_handoff,
@@ -120,9 +132,10 @@ class OutcomeReporter:
             # error can carry a URL or a credential.
             reason = str(error) if isinstance(error, ValueError) else type(error).__name__
             committed, state = without_evidence(
-                result.exit_code, result.interrupted or result.exit_code < 0 or result.exit_code > 128,
-                result.outputs.get("stdout"), result.error, started_at, reason,
+                result.exit_code, stopped, result.outputs.get("stdout"), result.error, started_at, reason,
             )
+            if not committed and taken_before:
+                state = after_an_earlier_attempt(state)
             LOGGER.error(
                 "dispatch %s for job %s left no evidence that can be signed: %s",
                 work.envelope.message_id, work.job_id, reason,
@@ -249,6 +262,23 @@ class OutcomeReporter:
             self._codec.encode(outcome),
         )
         return outcome
+
+
+def _failed_state(
+    work: WorkDispatch, result: DriverResult, started_at: datetime, stopped: bool
+) -> Optional[dict]:
+    """The run state a failed run goes out with. A governed one always has
+    one, because the Master retries by it: it says that its rows may be resent
+    only where nothing can have committed."""
+    if not is_governed(work.envelope.extra_attributes):
+        return None
+    if result.not_started:
+        return without_evidence(
+            result.exit_code, False, None, None, started_at, result.error or "the job was not started")[1]
+    if result.governance_handoff is not None:
+        return failed_run(stopped, result.outputs.get("stdout"), result.error, started_at)
+    # A job elsewhere, or one the Agent lost hold of: what it did is not known here.
+    return {**run_state(None), "rows_must_not_be_resent": True, "bundle_received": False}
 
 
 def committed_pending(result: DriverResult, started_at: Optional[datetime] = None):

@@ -146,7 +146,7 @@ class GovernanceEvidenceCollector:
         if handoff is None:
             if run_state is None:
                 return producer_attributes
-            return _payload({RUN_STATE_KEY: dict(run_state)}, producer_attributes)
+            return _with_run_state(run_state, producer_attributes)
         try:
             try:
                 stat = handoff.evidence_path.stat()
@@ -167,7 +167,11 @@ class GovernanceEvidenceCollector:
             evidence = self.attest(bundle, stat.st_size, handoff.evidence_path, handoff.evidence_uri)
             payload = {EVIDENCE_KEY: evidence}
             if run_state is not None:
-                payload[RUN_STATE_KEY] = {**_state_for_bundle(run_state, bundle), "bundle_received": True}
+                state = {**_state_for_bundle(run_state, bundle), "bundle_received": True}
+                delivery = bundle.get("delivery")
+                if isinstance(delivery, dict) and delivery.get("rows_must_not_be_resent") is True:
+                    state["rows_must_not_be_resent"] = True
+                payload[RUN_STATE_KEY] = state
             return _payload(payload, producer_attributes)
         except FileNotFoundError as error:
             raise ValueError("governed execution did not produce its evidence bundle") from error
@@ -207,6 +211,20 @@ class GovernanceEvidenceCollector:
         self._uri_publisher.publish_json(path, evidence_uri)
         evidence.update({"transport": "URI", "evidence_uri": evidence_uri})
         return evidence
+
+
+def _with_run_state(run_state: Mapping[str, object], attributes: bytes) -> bytes:
+    """The attributes with the run state beside a managed job's evidence
+    descriptor, where the Master looks for both; any others are the
+    producer's own and are kept as such."""
+    try:
+        document = json.loads(attributes) if attributes else None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        document = None
+    if isinstance(document, dict) and EVIDENCE_KEY in document:
+        document[RUN_STATE_KEY] = dict(run_state)
+        return _payload(document, b"")
+    return _payload({RUN_STATE_KEY: dict(run_state)}, attributes)
 
 
 def _payload(document: dict, producer_attributes: bytes) -> bytes:
