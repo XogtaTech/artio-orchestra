@@ -38,12 +38,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from artio_orchestra_core.outcome_attributes import RUN_STATE_KEY as RUN_STATE_KEY
+
 #: artio-run's exit code for "the rows committed; something after them is
 #: pending". Distinct from 1 so that nothing acting on exit codes retries it.
 COMMITTED_PENDING_EXIT_CODE = 3
 
-#: The extra-attributes key the run state travels under.
-RUN_STATE_KEY = "artio_orchestra_run_state"
 RUN_STATE_SCHEMA_VERSION = "1.0.0"
 
 #: run-state.json is a few hundred bytes; anything this large is not one.

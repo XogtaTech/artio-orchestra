@@ -223,6 +223,15 @@ EGRESS_PROXY_ATTRIBUTE = "artio_orchestra_egress_proxy"
 _MAXIMUM_RECORDED_PROXY = 300
 
 
+def attributes_json(document: Mapping[str, object]) -> bytes:
+    """Outcome extra attributes as they are sent. Text goes out as it is: with
+    each letter outside ASCII written as an escape, an evidence bundle within
+    its limit became three times as long, which Kafka does not take. Half a
+    character is the one thing that only an escape can say."""
+    text = json.dumps(document, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
+    return text.encode("utf-8", "backslashreplace")
+
+
 def with_egress_proxy_attribute(payload: bytes, proxy: Optional[str]) -> bytes:
     """Outcome extra attributes with the run's egress proxy recorded. A JSON
     object gains the key; anything else is kept as the producer's own
@@ -240,7 +249,7 @@ def with_egress_proxy_attribute(payload: bytes, proxy: Optional[str]) -> bytes:
         if payload:
             document["producer_extra_attributes_base64"] = base64.b64encode(payload).decode("ascii")
     document[EGRESS_PROXY_ATTRIBUTE] = proxy
-    return json.dumps(document, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return attributes_json(document)
 
 
 def egress_proxy_attribute(document: Mapping[str, object]) -> Optional[str]:

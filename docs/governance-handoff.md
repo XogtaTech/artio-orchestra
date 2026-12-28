@@ -173,6 +173,7 @@ sign with). Nothing is signed. The run ends by what the Agent can tell:
 | The job | The run | Retried |
 |---|---|---|
 | exited 0, or its `run-state.json` says the data committed | `COMMITTED_PENDING` | Never |
+| succeeded, and its bundle, parameters or signals are too large for one message of Kafka | `COMMITTED_PENDING` | Never |
 | failed, and the `run-state.json` of every artio-run run it started says that nothing committed; or it could not be started at all | `FAILED` | As the job configures |
 | failed in any other way | `FAILED`, `rows_must_not_be_resent` | Never: it may have committed. As for `COMMITTED_PENDING`, only `NOTIFY` actions and escalation channels fire. See "A run that waits for a person". |
 
@@ -341,7 +342,7 @@ file) is closed the same way, with a context whose `correlation_id` is the
 run's `correlation_id`: that is what binds evidence to an Orchestra run.
 Until a bundle is accepted the run stays `COMMITTED_PENDING`; the job's next
 run that finishes is what its dependants then follow. Bundles are taken
-inline, up to 512 KiB.
+inline, up to 512 KiB as it is sent: without white space, and text in UTF-8.
 
 The API refuses a run that is not `COMMITTED_PENDING` (409), and a bundle that
 is not the run's (422): its evidence events must carry the run's dispatch id,

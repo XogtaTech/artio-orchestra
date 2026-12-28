@@ -16,6 +16,10 @@ class TopicNames:
         return "artio-orchestra.{}.outcomes".format(TopicNames._segment(tenant_id))
 
     @staticmethod
+    def is_outcomes(topic: str) -> bool:
+        return topic.startswith("artio-orchestra.") and topic.endswith(".outcomes")
+
+    @staticmethod
     def heartbeats(tenant_id: str) -> str:
         return "artio-orchestra.{}.child-heartbeats".format(TopicNames._segment(tenant_id))
 

@@ -164,6 +164,10 @@ describe("Artio Orchestra dashboard", () => {
         evidence: "PENDING", agent_id: "agent-a", native_run_id: "r-41", pending: ["evidence"], dq: [], delivery: null,
         run_state: { native_run_id: "r-41", data: "committed", checkpoint: "published", evidence: "failed", rows_must_not_be_resent: true, guidance: "The rows of this run are in the destination. Do not run this window again or resend its rows.", pending: ["evidence"] },
       } },
+      { ...base, run_id: "run-signals", correlation_id: "dispatch-5", status: "COMMITTED_PENDING", exit_code: 0, evidence: {
+        evidence: "NOT_REQUESTED", agent_id: "agent-a", native_run_id: null, pending: [], dq: [], delivery: null,
+        run_state: { guidance: "The rows are in the destination. 9 signals (a, b, c, ...) were not sent.", pending: [] },
+      } },
       { ...base, run_id: "run-refused", correlation_id: "dispatch-3", status: "FAILED", exit_code: 1, evidence: {
         evidence: "REJECTED", agent_id: "agent-a", native_run_id: null, pending: [], dq: [], delivery: null,
         run_state: { evidence: "rejected", evidence_error: "unknown dataset: finance/ledger", pending: [] },
@@ -195,7 +199,9 @@ describe("Artio Orchestra dashboard", () => {
     await waitFor(() => expect(screen.getByText("run-pending")).toBeInTheDocument());
     expect(screen.queryByText("run-delivered")).not.toBeInTheDocument();
     expect(screen.getAllByText("◐ Committed Pending").length).toBeGreaterThan(0);
-    expect(screen.getByText(/Rows committed · pending: evidence/)).toBeInTheDocument();
+    expect(screen.getByText(/Rows committed · pending: evidence.*submit the bundle/)).toBeInTheDocument();
+    expect(screen.getByText("Rows committed. Do not rerun this window.")).toBeInTheDocument();
+    expect(screen.getByText(/9 signals \(a, b, c, \.\.\.\) were not sent/)).toBeInTheDocument();
     expect(screen.getByText(/Do not run this window again or resend its rows/)).toBeInTheDocument();
     expect(screen.getByText("Rows must not be resent")).toBeInTheDocument();
 

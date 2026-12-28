@@ -22,9 +22,9 @@ from typing import Any, Dict, List, Mapping, Optional
 from uuid import NAMESPACE_URL, uuid5
 
 from artio_orchestra_core import Outcome, OutcomeStatus
+from artio_orchestra_core.outcome_attributes import EVIDENCE_KEY as EVIDENCE_KEY
+from artio_orchestra_core.outcome_attributes import RUN_STATE_KEY as RUN_STATE_KEY
 
-EVIDENCE_KEY = "artio_orchestra_governance_evidence"
-RUN_STATE_KEY = "artio_orchestra_run_state"
 #: What makes a dispatch, or the job it is made from, governed.
 GOVERNANCE_KEY = "artio_orchestra_governance"
 

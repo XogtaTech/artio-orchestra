@@ -79,6 +79,33 @@ releases one run and its retry.
   was there. The file is looked at first.
 - The handle of a managed job that could not be stored right after the job was submitted
   was lost, and the job could be submitted again.
+- **On Kafka, a run whose outcome was too large for one message never ended.** The Agent tried it
+  again and again, was started again five times, and each process took no new work for up to ten
+  minutes. How a run ended always arrives now:
+  - Text goes out as it is. Each letter outside ASCII was sent as an escape of six bytes, so an
+    evidence bundle within its limit of 512 KiB could become larger than what Kafka takes.
+  - All outputs of a job together are cut to 32 KiB, and its error to as much, when the message is
+    too large with them. It was 32,768 letters for each.
+  - What is too large even so goes out as a last, short form: the status, whether the rows may be
+    sent again, `repeatable`, the parameters and up to 32 KiB of signals, and in `evidence_error`
+    that the bundle was too large, and its size. The pointer to a managed job's evidence stays.
+  - A parameter (`param.<name>`) is never cut, as a job that depends on the run takes it. Where the
+    parameters do not fit even alone, or the signals have more than 32 KiB, they are left out
+    and `error` names the first of them.
+  - A run that succeeded, and whose bundle, parameters or signals were left out, is
+    `COMMITTED_PENDING`: its alerts are sent, it is not run again, and what depends on it does not start.
+    `guidance` and the alert say what was not sent, and to start the jobs that wait for it with Run now.
+    Where its evidence is still to come and is delivered later, the run succeeds, and jobs that
+    depend on it start without what was not sent.
+- The alert and the console ask for an evidence bundle only when the evidence is what is pending.
+- **A control file with half a character in it, such as `"caf\ud83d"`, held its run up for ever.** Neither
+  the Agent's journal nor a message takes such a text, and every attempt to report the run failed. It is
+  written out as `\ud83d` in the outcome now.
+- The limit of 512 KiB for a bundle counts its size as it is sent, in the Agent and in
+  `POST .../runs/{run_id}/evidence`. The API counted escapes, and refused bundles that the Agent takes;
+  the Agent counted the file, and white space in it.
+- A bundle delivered later that was too large together with its run's output was tried every
+  15 seconds without end. It goes out with the output cut.
 
 ## v1.7.1
 

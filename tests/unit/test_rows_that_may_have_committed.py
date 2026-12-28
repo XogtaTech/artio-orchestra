@@ -42,6 +42,7 @@ from artio_orchestra_core import (
     TriggerContext,
     TriggerType,
 )
+from artio_orchestra_kafka.kafka_bus import MessageTooLarge
 from artio_orchestra_kafka import InMemoryBus, TopicNames
 from artio_orchestra_master import run_evidence
 from artio_orchestra_master.actions import (
@@ -214,6 +215,43 @@ def test_a_failed_job_that_left_its_bundle_says_so_too(tmp_path, end, rows, may_
 
     assert EVIDENCE_KEY in json.loads(outcome.envelope.extra_attributes)
     assert state_of(outcome)["rows_must_not_be_resent"] is may_have_committed
+
+
+LEAVES_A_LARGE_BUNDLE = """
+import json, sys
+bundle = json.loads({bundle!r})
+bundle["delivery"]["guidance"] = {letter!r} * ({size} // len({letter!r}.encode()))
+path = sys.argv[sys.argv.index("--evidence-out") + 1]
+json.dump(bundle, open(path, "w", encoding="utf-8"), ensure_ascii=False)
+sys.stdout.reconfigure(encoding="utf-8")
+sys.stderr.reconfigure(encoding="utf-8")
+sys.stdout.write({letter!r} * 300_000)
+sys.stderr.write({letter!r} * 300_000)
+sys.exit(1)
+"""
+
+
+@pytest.mark.parametrize("letter", ("a", "\u00e9", "\u20ac"))
+def test_a_bundle_and_an_output_outside_ascii_fit_into_one_message_of_kafka(tmp_path, monkeypatch, letter) -> None:
+    """Whatever Kafka does not take is never reported, and its run never ends."""
+    bundle = signed_bundle("c-1", delivery={"data": "not_committed", "rows_must_not_be_resent": False})
+    bus = InMemoryBus()
+    publish(bus, governed(code=LEAVES_A_LARGE_BUNDLE.format(bundle=json.dumps(bundle), letter=letter, size=510_000)))
+    publish_to = bus.publish
+
+    def limited(topic, key, value):
+        if len(value) > 1_000_000:
+            raise MessageTooLarge("Message size too large")
+        return publish_to(topic, key, value)
+
+    monkeypatch.setattr(bus, "publish", limited)
+
+    outcome = to_its_end(agent(bus, InterruptibleLocalCommandDriver(
+        governance=GovernanceHandoffManager(spool(tmp_path)))))
+
+    evidence = json.loads(outcome.envelope.extra_attributes)[EVIDENCE_KEY]
+    assert set(evidence["bundle"]["delivery"]["guidance"]) == {letter}
+    assert outcome.outputs["stdout"].endswith(letter)
 
 
 def test_a_job_the_agent_stopped_for_an_error_of_its_own_may_have_committed(tmp_path, postgres_dsn) -> None:
