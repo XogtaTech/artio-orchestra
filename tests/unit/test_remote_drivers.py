@@ -166,6 +166,40 @@ def test_remote_driver_reuses_request_id_when_handle_persistence_crashes(postgre
     assert store.get(plan.message_id).remote_handle == "remote-run-42"
 
 
+@pytest.mark.parametrize("question", ("poll_status", "fetch_result"))
+def test_a_question_the_service_does_not_answer_does_not_end_the_job(question) -> None:
+    client = FakeManagedClient([RemoteStatus.SUCCEEDED] * 3)
+    answer = getattr(client, question)
+    failures = [ConnectionError("network"), PermissionError("403")]
+
+    def fails_twice(handle):
+        if failures:
+            raise failures.pop(0)
+        return answer(handle)
+
+    setattr(client, question, fails_twice)
+    driver, plan = ManagedServiceDriver({RuntimeType.DATABRICKS: client}, ask_again_seconds=0.0), remote_plan()
+
+    assert [driver.advance(plan) for _ in range(3)] == [None, None, client.result]
+    assert (len(client.submissions), client.cancellations) == (1, [])
+
+
+def test_a_service_that_does_not_answer_is_not_asked_at_every_turn() -> None:
+    class Silent(FakeManagedClient):
+        def poll_status(self, handle):
+            self.polls.append(handle)
+            raise ConnectionError("network")
+
+    client = Silent([])
+    driver, plan = ManagedServiceDriver({RuntimeType.DATABRICKS: client}), remote_plan()
+
+    assert [driver.advance(plan) for _ in range(5)] == [None] * 5
+    assert len(client.polls) == 1
+
+    driver.cancel(plan.message_id)
+    assert client.cancellations == ["remote-run-42"]
+
+
 def test_remote_failure_maps_success_shaped_provider_result_to_failure() -> None:
     client = FakeManagedClient([RemoteStatus.FAILED])
     driver = ManagedServiceDriver({RuntimeType.DATABRICKS: client})

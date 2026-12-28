@@ -1,5 +1,7 @@
+import logging
 from dataclasses import dataclass, replace
 from enum import Enum
+from time import monotonic
 from typing import Dict, Mapping, Protocol
 
 from artio_orchestra_core import ExecutionMode, RuntimeType
@@ -7,6 +9,8 @@ from artio_orchestra_core import ExecutionMode, RuntimeType
 from artio_orchestra_agent.drivers import DriverResult, JobNotStarted
 from artio_orchestra_agent.generic_dag import ExecutionPlan
 from artio_orchestra_agent.governance import GovernanceHandoffManager
+
+LOGGER = logging.getLogger(__name__)
 
 
 class RemoteStatus(str, Enum):
@@ -61,6 +65,7 @@ class ManagedServiceDriver:
         clients: Mapping[RuntimeType, ManagedServiceClient],
         execution_store=None,
         governance=None,
+        ask_again_seconds: float = 15.0,
     ) -> None:
         unsupported = set(clients) - self.SUPPORTED_RUNTIMES
         if unsupported:
@@ -73,6 +78,9 @@ class ManagedServiceDriver:
         self._executions: Dict[str, RemoteExecution] = {}
         self._execution_store = execution_store
         self._governance = governance or GovernanceHandoffManager()
+        self._ask_again_seconds = ask_again_seconds
+        # When to ask again about an execution whose service did not answer.
+        self._ask_again: Dict[str, float] = {}
 
     @property
     def runtime_types(self):
@@ -126,38 +134,52 @@ class ManagedServiceDriver:
                 )
             execution = RemoteExecution(handle=handle, runtime_type=plan.runtime_type)
             self._executions[plan.message_id] = execution
-        status = client.poll_status(execution.handle)
-        if status in {RemoteStatus.PENDING, RemoteStatus.RUNNING}:
+        if monotonic() < self._ask_again.get(plan.message_id, 0.0):
             return None
         try:
-            if status is RemoteStatus.SUCCEEDED:
-                result = client.fetch_result(execution.handle)
-                return (
-                    replace(result, extra_attributes=governance_attributes)
-                    if governed
-                    else result
-                )
+            status = client.poll_status(execution.handle)
+            if status in {RemoteStatus.PENDING, RemoteStatus.RUNNING}:
+                self._ask_again.pop(plan.message_id, None)
+                return None
             result = client.fetch_result(execution.handle)
-            if result.exit_code == 0:
-                return DriverResult(
-                    exit_code=1,
-                    extra_attributes=result.extra_attributes,
-                    outputs=result.outputs,
-                    artifact_refs=result.artifact_refs,
-                    produced_datasets=result.produced_datasets,
-                    downstream_signals=result.downstream_signals,
-                    metrics=result.metrics,
-                    error=result.error or "remote execution {}".format(status.value.lower()),
-                )
+        except Exception as error:
+            # The question failed, not the job. To raise would cancel a job
+            # that may be running well, or be about to commit; it goes on, and
+            # so does the Agent. Only the kind of error is logged: a library's
+            # message can carry a URL or a credential.
+            LOGGER.warning(
+                "could not ask how the %s execution of dispatch %s is doing (%s); asking again in %gs",
+                plan.runtime_type.value, plan.message_id, type(error).__name__, self._ask_again_seconds,
+            )
+            self._ask_again[plan.message_id] = monotonic() + self._ask_again_seconds
+            return None
+        self._executions.pop(plan.message_id, None)
+        self._ask_again.pop(plan.message_id, None)
+        if status is RemoteStatus.SUCCEEDED:
             return (
                 replace(result, extra_attributes=governance_attributes)
                 if governed
                 else result
             )
-        finally:
-            self._executions.pop(plan.message_id, None)
+        if result.exit_code == 0:
+            return DriverResult(
+                exit_code=1,
+                extra_attributes=result.extra_attributes,
+                outputs=result.outputs,
+                artifact_refs=result.artifact_refs,
+                produced_datasets=result.produced_datasets,
+                downstream_signals=result.downstream_signals,
+                metrics=result.metrics,
+                error=result.error or "remote execution {}".format(status.value.lower()),
+            )
+        return (
+            replace(result, extra_attributes=governance_attributes)
+            if governed
+            else result
+        )
 
     def cancel(self, message_id: str) -> None:
+        self._ask_again.pop(message_id, None)
         execution = self._executions.pop(message_id, None)
         if execution is None and self._execution_store is not None:
             persisted = self._execution_store.find(message_id)
