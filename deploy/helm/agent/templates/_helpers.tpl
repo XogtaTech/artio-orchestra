@@ -71,6 +71,13 @@ The retention settings. `helm upgrade --reuse-values` from a chart before
 v1.6.7 brings values without agent.retention, so each falls back to the
 default values.yaml documents.
 */}}
+{{/* The seconds a stopping Agent waits for its local jobs; an earlier
+     chart's values, kept with --reuse-values, do not have it. */}}
+{{- define "artio-orchestra-agent.stopLimitSeconds" -}}
+{{- $limit := .Values.agent.stopLimitSeconds -}}
+{{- if kindIs "invalid" $limit }}600{{ else }}{{ $limit | int64 }}{{ end -}}
+{{- end }}
+
 {{- define "artio-orchestra-agent.retentionEnv" -}}
 {{- $retention := .Values.agent.retention | default dict -}}
 - name: ARTIO_ORCHESTRA_RETENTION_DAYS

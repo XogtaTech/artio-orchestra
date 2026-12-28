@@ -46,6 +46,10 @@ spec:
     spec:
       serviceAccountName: {{ include "artio-orchestra-agent.serviceAccountName" . }}
       automountServiceAccountToken: false
+      # A stopping Agent waits for its local jobs up to the limit, takes up to
+      # 10 seconds to end what is left and 30 to report it. Killed before
+      # that, it leaves governed runs for a person to look at.
+      terminationGracePeriodSeconds: {{ add (include "artio-orchestra-agent.stopLimitSeconds" . | int64) 60 }}
       securityContext:
         runAsNonRoot: true
         # The image's own user, stated so the pod does not depend on it.
@@ -78,6 +82,8 @@ spec:
               value: {{ .Values.agent.childAirflowRef | quote }}
             - name: ARTIO_ORCHESTRA_HEARTBEAT_SECONDS
               value: {{ .Values.agent.heartbeatSeconds | quote }}
+            - name: ARTIO_ORCHESTRA_STOP_LIMIT_SECONDS
+              value: {{ include "artio-orchestra-agent.stopLimitSeconds" . | quote }}
             - name: ARTIO_ORCHESTRA_CONSUMER_RETRY_MAX_ATTEMPTS
               value: {{ .Values.agent.consumerRetry.maxAttempts | quote }}
             - name: ARTIO_ORCHESTRA_CONSUMER_RETRY_BASE_SECONDS

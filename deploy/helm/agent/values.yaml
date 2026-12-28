@@ -19,6 +19,10 @@ agent:
     # are overdue.
     batchSize: 1000
     purgeIntervalSeconds: 3600
+  # How long an Agent that is told to stop (an upgrade, a node that is
+  # drained) lets its local jobs run on before it ends them. It takes no new
+  # work meanwhile. The pod's grace period is this and a minute.
+  stopLimitSeconds: 600
   airflowVersion: "3.2.2"
   genericDagVersion: "1.0.0"
   health:

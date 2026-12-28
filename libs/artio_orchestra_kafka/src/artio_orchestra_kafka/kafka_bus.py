@@ -168,6 +168,20 @@ class KafkaBus:
             uncommitted[record.offset] = None
         return record
 
+    def hold(self, topic: str, consumer_group: str) -> None:
+        """Stay in the group and take nothing: for a process that will still
+        acknowledge what it has in hand. A consumer that is not polled for
+        ``max.poll.interval.ms`` loses its partitions, and its commits fail."""
+        consumer = self._consumers.get((topic, consumer_group))
+        if consumer is None:
+            return
+        consumer.pause(consumer.assignment())
+        message = consumer.poll(0)
+        if message is not None and message.error() is None:
+            # From a partition given to this process just now. No commit made
+            # here passes it, so whoever has the partition next gets it.
+            consumer.pause(consumer.assignment())
+
     def _wait(self, polled: Tuple[str, str], consumer: Any) -> Optional[Any]:
         each = self._poll_timeout_seconds
         if self._inflight:
