@@ -54,8 +54,9 @@ restart or upgrade was enough.
   five minutes, and that one ran the job beside the first. The journal now says whose a
   job is. It is asked in the same statement that marks the job as started, so only one
   replica starts it.
-- A job whose first process has ended, and that left another holding its output, kept the
-  Agent waiting without end. What is left is ended after 60 seconds.
+- A job that starts its loader in the background and ends is over when the loader is, as
+  before. The Agent stood still meanwhile; it now goes on with its other work, and the
+  job's `timeout_seconds` and a cancellation end the loader too.
 - A file watch whose job could not be started at once, because no local resource was
   free, was never released again by the same file.
 

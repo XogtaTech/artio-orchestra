@@ -62,5 +62,6 @@ class JobJournal:
         """It was certainly not started after all."""
         self._store.set_local_job(message_id, self._owner, HELD)
 
-    def job_started(self, message_id: str, process: str) -> None:
-        self._store.set_local_job(message_id, self._owner, process)
+    def job_started(self, message_id: str, process: str) -> bool:
+        """What process it is. False as for ``job_starts``."""
+        return self._store.set_local_job(message_id, self._owner, process)

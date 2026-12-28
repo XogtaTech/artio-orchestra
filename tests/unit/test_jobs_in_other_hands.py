@@ -15,7 +15,7 @@ from artio_orchestra_agent import ManagedServiceDriver, PostgresExecutionStore, 
 from artio_orchestra_agent.app import AgentApplication, AgentSettings
 from artio_orchestra_agent.drivers import InterruptibleLocalCommandDriver, JobNotStarted
 from artio_orchestra_agent.execution_lease import ExecutionLease
-from artio_orchestra_agent.execution_store import HELD
+from artio_orchestra_agent.execution_store import HELD, JobJournal
 from artio_orchestra_agent.generic_dag import GenericDagInterpreter
 from artio_orchestra_agent.governance import GovernanceHandoffManager, is_repeatable
 from artio_orchestra_agent.local_process import JobProcess, end_groups, group_exists
@@ -34,6 +34,7 @@ from tests.unit.test_rows_that_may_have_committed import (
     publish,
     state_of,
     to_its_end,
+    watching,
 )
 
 NOW = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
@@ -450,13 +451,84 @@ def test_a_job_that_another_replica_has_by_now_is_ended_here(counted) -> None:
 
 def test_a_dispatch_let_go_is_released_by_its_file_once_more(tmp_path) -> None:
     """The other replica went away before it had started the job."""
-    from tests.unit.test_rows_that_may_have_committed import watching
-
     (tmp_path / "day.csv").write_text("1")
     conditions, plan = LocalConditionEvaluator(), GenericDagInterpreter().interpret(watching(tmp_path, governed()))
 
     assert conditions.ready(plan, NOW) and conditions.ready(plan, NOW)
     assert conditions.released_files(plan) == (str(tmp_path / "day.csv"),)
+
+
+@pytest.mark.parametrize("known", ("before", "at the start", "at the launch"))
+def test_the_next_dispatch_of_a_watched_job_is_not_skipped_for_one_that_runs_elsewhere(
+    tmp_path, postgres_dsn, monkeypatch, known
+) -> None:
+    """Nobody else would watch for its file."""
+    (tmp_path / "day1.csv").write_text("1")
+    bus, store = ManyInHand(), PostgresExecutionStore(postgres_dsn)
+    current, following = watching(tmp_path, governed()), watching(tmp_path, governed())
+    publish(bus, current)
+    message_id = current.envelope.message_id
+
+    def another_takes_it():
+        store.start(message_id, "run-1", RuntimeType.PYTHON, NOW, owner="another", lease_seconds=60)
+
+    consumer = agent(bus, InterruptibleLocalCommandDriver(), store, ExecutionLease(postgres_dsn))
+    start = store.start
+    if known == "before":
+        another_takes_it()
+    elif known == "at the start":
+        monkeypatch.setattr(store, "start", lambda *a, **k: (
+            start(message_id, "run-1", RuntimeType.PYTHON, NOW, owner="another", lease_seconds=60), start(*a, **k))[1])
+    else:
+        monkeypatch.setattr(JobJournal, "job_starts", lambda self, _: False)
+    assert consumer.process_once() is None
+    monkeypatch.undo()
+    if known == "at the launch":
+        with psycopg.connect(postgres_dsn, autocommit=True) as connection:
+            connection.execute(
+                "UPDATE agent_executions SET owner = 'another', lease_expires_at = now() + interval '60 seconds'")
+    (tmp_path / "day1.csv").unlink()
+
+    publish(bus, following)
+    for _ in range(3):
+        assert consumer.process_once() is None
+
+    assert set(consumer._waiting) == {message_id, following.envelope.message_id}
+    (tmp_path / "day2.csv").write_text("2")
+    assert to_its_end(consumer).envelope.correlation_id == following.envelope.message_id
+
+
+def test_a_job_that_was_taken_over_as_it_started_is_ended_at_once(counted, monkeypatch) -> None:
+    job = counted()
+    consumer, _ = job.replica(0)
+    spawn, started = job.drivers[0]._spawn, []
+
+    def taken_over_meanwhile(*arguments):
+        with psycopg.connect(job.dsn, autocommit=True) as connection:
+            connection.execute("UPDATE agent_executions SET owner = 'another'")
+        started.append(spawn(*arguments))
+        return started[-1]
+
+    monkeypatch.setattr(job.drivers[0], "_spawn", taken_over_meanwhile)
+    assert consumer.process_once() is None
+
+    assert not group_exists(started[0].pid)
+    assert job.drivers[0].running() == [] and job.drivers[0]._cancelled == set()
+    assert job.request.envelope.message_id in consumer._waiting
+
+
+def test_a_dispatch_whose_identity_could_not_be_had_is_given_back(counted) -> None:
+    class Away:
+        def open(self, plan):
+            raise ConnectionError("the token service does not answer")
+
+    job = counted()
+    consumer, _ = job.replica(0, Away())
+    with pytest.raises(ConnectionError):
+        consumer.process_once()
+
+    row = consumer._execution_store.get(job.request.envelope.message_id)
+    assert (row.owner, row.local_job) == ("", HELD)
 
 
 # ── a job that an earlier process left behind ──────────────────────────────
@@ -519,19 +591,38 @@ def test_a_job_that_had_ended_when_it_is_cancelled_reports_how(postgres_dsn) -> 
     assert finals(bus) == [outcome]
 
 
-def test_what_a_job_leaves_behind_does_not_keep_its_run_open(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr("artio_orchestra_agent.drivers.LEFT_BEHIND_SECONDS", 0.5)
+def test_a_job_that_loads_in_the_background_is_not_over_before_that_is(tmp_path, monkeypatch) -> None:
+    """Its first process has ended with 0; the loader has not, however long
+    it takes: here a second counts as an hour."""
+    monkeypatch.setattr("artio_orchestra_agent.drivers.monotonic", lambda: time.monotonic() * 3600)
+    rows = tmp_path / "rows"
+    loader = "import time\nfor _ in range(8):\n    open({!r}, 'a').write('x'); time.sleep(0.2)".format(str(rows))
     bus = SingleDeliveryBus()
-    publish(bus, governed(code=(
-        "import subprocess, sys\nchild = subprocess.Popen(['sleep', '60'])\n"
-        "open({!r}, 'w').write(str(child.pid))\nprint('done')").format(str(tmp_path / "child"))))
+    publish(bus, replace(governed(
+        code="import subprocess, sys; subprocess.Popen([sys.executable, '-c', {!r}])".format(loader)), timeout_seconds=None))
 
     outcome = to_its_end(agent(bus, InterruptibleLocalCommandDriver()))
 
-    assert (outcome.exit_code, outcome.outputs["stdout"]) == (0, "done\n")
-    listed = subprocess.run(
-        ["ps", "-o", "stat=", "-p", (tmp_path / "child").read_text()], capture_output=True, text=True).stdout.strip()
-    assert listed in ("", "Z")
+    assert outcome.exit_code == 0
+    assert rows.read_text() == "x" * 8
+
+
+@pytest.mark.parametrize("how", ("time limit", "cancellation"))
+def test_a_loader_in_the_background_ends_with_its_job(postgres_dsn, how) -> None:
+    bus = SingleDeliveryBus()
+    request = governed(code="import subprocess; subprocess.Popen(['sleep', '60'])")
+    request = replace(request, timeout_seconds=1 if how == "time limit" else None)
+    publish(bus, request)
+    driver = InterruptibleLocalCommandDriver()
+    consumer = agent(bus, driver, PostgresExecutionStore(postgres_dsn))
+    assert consumer.process_once() is None
+    process = driver._processes[request.envelope.message_id].process
+    process.wait()
+
+    outcome = to_its_end(consumer) if how == "time limit" else consumer.cancel_execution(cancellation(request))
+
+    assert outcome.status is (OutcomeStatus.FAILED if how == "time limit" else OutcomeStatus.CANCELLED)
+    assert not group_exists(process.pid)
 
 
 # ── a service that would run it again ──────────────────────────────────────

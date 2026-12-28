@@ -261,6 +261,14 @@ class PostgresExecutionStore:
             )
             return cursor.rowcount == 1
 
+    def give_back(self, message_id: str, owner: str) -> None:
+        """Let another process have it at once."""
+        connection = self._connection_or_reconnect()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE agent_executions SET owner = '', lease_expires_at = NULL "
+                "WHERE message_id = %s AND owner = %s AND status = 'ACTIVE'", (message_id, owner))
+
     def request_cancellation(self, message_id: str, command: bytes) -> bool:
         """Leave a cancellation for the process that has the execution. False
         when the journal can't keep it or the execution is over."""

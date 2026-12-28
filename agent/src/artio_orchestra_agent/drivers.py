@@ -75,10 +75,6 @@ class TakenOver(RuntimeError):
     started here."""
 
 
-#: How long what a job left behind may hold its output once its first process
-#: has ended. After that it is ended, and the job is over.
-LEFT_BEHIND_SECONDS = 60.0
-
 #: Why the operating system will not start a program, when the program named is
 #: the reason. Anything else (no memory, no processes, no files left) is the
 #: host's.
@@ -389,21 +385,16 @@ class _LocalProcess:
     captures: Optional[tuple] = None
     readers: Optional[list] = None
     log_file: Optional[Any] = None
-    ended_at: Optional[float] = None
 
     def running(self) -> bool:
         """Its first process, or whatever still holds its output: that one
-        can have left others at work behind it."""
+        can have started the loader in the background and ended. Its time
+        limit and a cancellation end it, and nothing else."""
         if self.process.poll() is None:
             return True
-        if self.ended_at is None:
-            self.ended_at = monotonic()
         for reader in self.readers or []:
             reader.join(timeout=0.2)
-        return any(reader.is_alive() for reader in self.readers or []) and not self.left_behind()
-
-    def left_behind(self) -> bool:
-        return self.ended_at is not None and monotonic() - self.ended_at >= LEFT_BEHIND_SECONDS
+        return any(reader.is_alive() for reader in self.readers or [])
 
     def collect(self, timeout: Optional[float] = None) -> tuple:
         for reader in self.readers or []:
@@ -498,7 +489,9 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
             self._held.discard(plan.message_id)
             execution = self._launch(plan)
             self._processes[plan.message_id] = execution
-            self._journal_process(plan.message_id, execution.process.pid)
+            if not self._journal_process(plan.message_id, execution.process.pid):
+                self.let_go(plan.message_id)
+                raise TakenOver("another process of this Agent has dispatch {}".format(plan.message_id))
         if execution.running():
             if (
                 execution.timeout_seconds is not None
@@ -556,13 +549,15 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
             log_file=log_file,
         )
 
-    def _journal_process(self, message_id: str, pid: int) -> None:
+    def _journal_process(self, message_id: str, pid: int) -> bool:
+        """False when another process has the dispatch by now."""
         if self.journal is None:
-            return
+            return True
         try:
-            self.journal.job_started(message_id, JobProcess.of(pid).to_text())
+            return self.journal.job_started(message_id, JobProcess.of(pid).to_text())
         except Exception as error:  # noqa: BLE001 - the job runs; only a later Agent process would have used it
             LOGGER.warning("the process of dispatch %s is not in the journal (%s)", message_id, type(error).__name__)
+            return True
 
     def _spawn(self, command: Sequence[str], environment: Mapping[str, str]) -> subprocess.Popen:
         try:
@@ -585,6 +580,11 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
                 raise
             raise JobNotStarted(str(error)) from error
 
+    def let_go(self, message_id: str) -> None:
+        """End the job here; the dispatch can come back and be started again."""
+        self.cancel(message_id)
+        self._cancelled.discard(message_id)
+
     def cancel(self, message_id: str) -> None:
         execution = self._processes.get(message_id)
         if execution is not None and end_groups([execution.process]):
@@ -599,9 +599,7 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
             execution.governance_handoff.cleanup()
 
     def _finish(self, message_id: str, execution: _LocalProcess) -> DriverResult:
-        if execution.left_behind() and end_groups([execution.process]):
-            LOGGER.error("what the job of dispatch %s left behind cannot be ended", message_id)
-        stdout, stderr = execution.collect(timeout=5)
+        stdout, stderr = execution.collect()
         self._processes.pop(message_id, None)
         return DriverResult(
             exit_code=execution.process.returncode,

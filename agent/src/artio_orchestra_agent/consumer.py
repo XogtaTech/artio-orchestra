@@ -111,6 +111,9 @@ class WorkConsumer:
         self._processed_message_ids: Set[str] = set()
         self._active_executions: Dict[str, ActiveExecution] = {}
         self._waiting: Dict[str, Tuple[WorkDispatch, object]] = {}
+        # Those of them that another process of this Agent has: they wait for
+        # that one, not for a file.
+        self._elsewhere: Set[str] = set()
         # Says in the journal that this process lives and has its jobs in hand.
         self._lease = lease
         self._owner = lease.owner if lease is not None else ""
@@ -221,7 +224,8 @@ class WorkConsumer:
             if active.finished is None:
                 LOGGER.warning("dispatch %s is over, or is another replica's by now: its job is ended here", message_id)
                 if active.plan.runtime_type in LocalCommandDriver.SUPPORTED_RUNTIMES:
-                    self._drivers.resolve(active.plan.runtime_type).cancel(message_id)
+                    driver = self._drivers.resolve(active.plan.runtime_type)
+                    getattr(driver, "let_go", driver.cancel)(message_id)
             elif goes_on:
                 continue  # how it ended is known here, and goes out first
             if goes_on:
@@ -305,7 +309,7 @@ class WorkConsumer:
 
     def _already_watching(self, work: WorkDispatch) -> Optional[str]:
         for message_id, (other, _) in self._waiting.items():
-            if message_id == work.envelope.message_id:
+            if message_id == work.envelope.message_id or message_id in self._elsewhere:
                 continue
             if other.envelope.project_id == work.envelope.project_id and other.job_id == work.job_id:
                 return message_id
@@ -328,6 +332,7 @@ class WorkConsumer:
         )
         if persisted is not None and persisted.status == "COMPLETED":
             self._waiting.pop(work.envelope.message_id, None)
+            self._elsewhere.discard(work.envelope.message_id)
             self._acknowledge(record)
             return None
         if work.envelope.message_id in self._processed_message_ids:
@@ -351,8 +356,8 @@ class WorkConsumer:
             started_at = _utc_now_millis()
             if persisted is not None:
                 if self._in_other_hands(work, persisted):
-                    self._waiting[work.envelope.message_id] = (work, record)
-                    return None
+                    return self._wait_for_another(work, record)
+                self._elsewhere.discard(work.envelope.message_id)
                 if persisted.cancellation is not None:
                     return self._report(record, self._reporter.cancelled(
                         self._codec.decode_cancellation(persisted.cancellation), persisted.started_at,
@@ -472,8 +477,7 @@ class WorkConsumer:
                 if persisted.owner != self._owner:
                     # Another replica took it since the journal was read.
                     self._local_resources.release(lease)
-                    self._waiting[work.envelope.message_id] = (work, record)
-                    return None
+                    return self._wait_for_another(work, record)
             credential_session = None
             try:
                 if self._credential_sessions is not None:
@@ -489,6 +493,8 @@ class WorkConsumer:
                     record, work, started_at, _REFUSED.format(refused), taken_before=started_before)
             except Exception:
                 self._local_resources.release(lease)
+                if self._execution_store is not None:
+                    self._execution_store.give_back(work.envelope.message_id, self._owner)
                 raise
             if self._execution_store is not None:
                 run_id = persisted.run_id
@@ -601,6 +607,7 @@ class WorkConsumer:
             self._execution_store.complete(message_id, outcome.ended_at or _utc_now_millis())
         self._release_active(message_id)
         self._waiting.pop(message_id, None)
+        self._elsewhere.discard(message_id)
         self._processed_message_ids.add(message_id)
         if record is not None:
             self._acknowledge(record)
@@ -611,7 +618,11 @@ class WorkConsumer:
         not acknowledged, until that one is done with it, or gone."""
         LOGGER.info("dispatch %s for job %s is another process's of this Agent", work.envelope.message_id, work.job_id)
         self._release_active(work.envelope.message_id)
+        return self._wait_for_another(work, record)
+
+    def _wait_for_another(self, work: WorkDispatch, record) -> None:
         self._waiting[work.envelope.message_id] = (work, record)
+        self._elsewhere.add(work.envelope.message_id)
         return None
 
     def _not_started(self, work: WorkDispatch, active: ActiveExecution, error: JobNotStarted) -> DriverResult:
