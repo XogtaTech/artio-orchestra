@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed: the console opens your project
+
+It opened a project called `finance`, whatever a deployment's own was called. It opens
+the one in its address now (`?project=<id>`), or else the one that
+`master.api.console.project` names in the Helm chart (`ARTIO_ORCHESTRA_CONSOLE_PROJECT`
+without it). With neither it asks. The address follows the project you apply, so a reload
+or a link opens the same one. It names a project and gives no access to it.
+
 ## v1.8.0
 
 **A file releases one run, and an Agent waits for its database.** What an operator does:

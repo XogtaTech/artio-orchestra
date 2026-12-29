@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { cancelRun, cancelRunRequest, consoleAuthState, createCalendar, createEnvironment, createJob, createSchedule, deleteSchedule, publishEvent, requestJobRun, setJobEnabled, setResourceCapacity, transportLabel } from "./api";
+import { cancelRun, cancelRunRequest, consoleAuthState, createCalendar, createEnvironment, createJob, createSchedule, deleteSchedule, initialProject, publishEvent, rememberProject, requestJobRun, setJobEnabled, setResourceCapacity, transportLabel } from "./api";
 import { navigation, NavigationPalette, useTheme } from "./components/Navigation";
 import type { Page } from "./components/Navigation";
 import { useDashboard } from "./useDashboard";
@@ -13,8 +13,8 @@ const BUS_LABEL = transportLabel();
 
 export function App() {
   const [page, setPage] = useState<Page>("overview");
-  const [projectInput, setProjectInput] = useState("finance");
-  const [projectId, setProjectId] = useState("finance");
+  const [projectInput, setProjectInput] = useState(initialProject);
+  const [projectId, setProjectId] = useState(projectInput);
   const [operatorId, setOperatorId] = useState("artio-orchestra-ui");
   const { theme } = useTheme();
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -44,6 +44,7 @@ export function App() {
     document.title = `${title} · Artio Orchestra Orchestration`;
   }, [title]);
   const content = useMemo(() => {
+    if (!projectId) return <Empty message="Enter a project above and press Apply. A platform operator can have the console open one by itself." />;
     if (loading) return <LoadingState />;
     if (error && !dashboard.data) return <ErrorState message={error} retry={refresh} />;
     switch (page) {
@@ -64,7 +65,7 @@ export function App() {
   function chooseProject(event: React.FormEvent) {
     event.preventDefault();
     const normalized = projectInput.trim();
-    if (normalized) { setProjectId(normalized); setProjectInput(normalized); setRunStatus(""); }
+    if (normalized) { setProjectId(normalized); setProjectInput(normalized); setRunStatus(""); rememberProject(normalized); }
   }
 
   return (
@@ -73,7 +74,7 @@ export function App() {
       <a className="skip-link" href="#main">Skip to main content</a>
       <aside className="rail">
         <a className="brand" href="#main" aria-label="Artio Orchestra home" onClick={() => navigate("overview")}>
-          <span className="brand-mark" aria-hidden="true">R</span>
+          <img className="brand-mark" src="/apple-touch-icon.png" alt="" />
           <span><strong>Artio Orchestra</strong><small>by XogtaTech</small></span>
         </a>
         <button className="secondary-button mobile-nav-toggle" aria-expanded={navOpen} aria-controls="primary-navigation" onClick={() => setNavOpen(!navOpen)}>Menu · {navigation.find((item) => item.id === page)?.label}</button>
@@ -91,13 +92,13 @@ export function App() {
         </nav>
         <div className="rail-footer">
           <span className="eyebrow">Control plane</span>
-          <span className={`health ${dashboard.status}`} role="status"><i />{({ checking: "Checking API…", connected: "Connected to API", unavailable: "API unavailable", stale: "Stale data" })[dashboard.status]}</span>
+          <span className={`health ${dashboard.status}`} role="status"><i />{!projectId ? "No project chosen" : ({ checking: "Checking API…", connected: "Connected to API", unavailable: "API unavailable", stale: "Stale data" })[dashboard.status]}</span>
           <small>{dashboard.updatedAt === undefined ? "No successful update yet" : <>Last updated <time dateTime={new Date(dashboard.updatedAt).toISOString()}>{new Date(dashboard.updatedAt).toLocaleTimeString()}</time></>}</small>
         </div>
       </aside>
       <main id="main" tabIndex={-1} aria-label="Main content">
         <header className="topbar">
-          <div className="page-heading"><div className="breadcrumb"><span>Artio Orchestra</span><span aria-hidden="true">/</span><span>{projectId}</span><span aria-hidden="true">/</span><span>{navigation.find((item) => item.id === page)?.group}</span></div><h1>{title}</h1></div>
+          <div className="page-heading"><div className="breadcrumb"><span>Artio Orchestra</span><span aria-hidden="true">/</span><span>{projectId || "no project"}</span><span aria-hidden="true">/</span><span>{navigation.find((item) => item.id === page)?.group}</span></div><h1>{title}</h1></div>
           <div className="topbar-actions">
             <form onSubmit={chooseProject} className="project-form">
               <label htmlFor="project">Project</label>

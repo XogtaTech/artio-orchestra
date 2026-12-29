@@ -10,17 +10,9 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>Overview · Artio Orchestra Orchestration</title>
     <!-- Runtime configuration is served by the Master API in production;
-         local dev and tests fall back to built-in defaults. -->
-    <script>
-      (function () {
-        var bootstrap = document.createElement("script");
-        bootstrap.src = "/ui-config.js";
-        bootstrap.onerror = function () {
-          window.__ARTIO_ORCHESTRA_CONFIG_MISSING__ = true;
-        };
-        document.head.appendChild(bootstrap);
-      })();
-    </script>
+         local dev and tests fall back to built-in defaults. A plain script, so that it has run
+         before the console, a module, starts. -->
+    <script src="/ui-config.js"></script>
   </head>
   <body>
     <div id="root"></div>

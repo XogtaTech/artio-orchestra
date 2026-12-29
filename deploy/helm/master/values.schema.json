@@ -177,6 +177,9 @@
               "properties": {
                 "enabled": {
                   "type": "boolean"
+                },
+                "project": {
+                  "type": "string"
                 }
               },
               "additionalProperties": false

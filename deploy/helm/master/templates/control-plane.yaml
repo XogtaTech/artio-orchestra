@@ -75,6 +75,10 @@ spec:
               value: /app/console-dist
             - name: ARTIO_ORCHESTRA_BUS_LABEL
               value: {{ ternary "PostgreSQL" "Kafka" (eq .Values.transport "postgres") | quote }}
+            {{- with dig "console" "project" "" .Values.master.api }}
+            - name: ARTIO_ORCHESTRA_CONSOLE_PROJECT
+              value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             - name: ARTIO_ORCHESTRA_OIDC_ISSUER
               value: {{ .Values.master.auth.issuer | quote }}

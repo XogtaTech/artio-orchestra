@@ -5,7 +5,7 @@ button { color: inherit; }
 .app-shell { min-height: 100vh; display: grid; grid-template-columns: 224px minmax(0, 1fr); }
 .rail { position: sticky; top: 0; height: 100vh; padding: 24px 16px; background: var(--rail); border-right: 1px solid var(--hairline); display: flex; flex-direction: column; }
 .brand { color: var(--text); display: flex; gap: 10px; align-items: center; text-decoration: none; padding: 0 8px 28px; }
-.brand-mark { width: 30px; height: 30px; display: grid; place-items: center; border-radius: var(--radius); color: white; background: var(--accent); font-weight: 750; }
+.brand-mark { width: 30px; height: 30px; border-radius: var(--radius); }
 .brand strong, .brand small { display: block; }.brand strong { font-size: 16px; }.brand small { margin-top: 1px; color: var(--text-tertiary); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; }
 nav { display: grid; gap: 4px; }.nav-item { width: 100%; padding: 9px 10px; display: flex; gap: 10px; align-items: center; border: 0; border-radius: var(--radius); background: transparent; color: var(--text-secondary); text-align: left; cursor: pointer; }.nav-item:hover { background: var(--hairline); color: var(--text); }.nav-item.active { background: var(--surface); color: var(--accent); box-shadow: var(--shadow); }.nav-item span { width: 18px; font-size: 17px; text-align: center; }
 .rail-footer { margin-top: auto; padding: 14px 8px 0; border-top: 1px solid var(--hairline); display: grid; gap: 7px; }.health { color: var(--text-secondary); font-size: 12px; }.health i { display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--success); }
@@ -57,7 +57,7 @@ input::placeholder, textarea::placeholder { color: var(--text-tertiary); opacity
 .form-grid label, .repeat-row label, .disclosure-body label { text-transform: none; letter-spacing: .01em; color: var(--text-secondary); }
 .secondary-button:hover, .icon-button:hover { border-color: var(--accent); background: var(--accent-soft); }
 .primary-button:hover { filter: brightness(.94); }
-[data-theme="dark"] .primary-button, [data-theme="dark"] .brand-mark { color: #102449; }
+[data-theme="dark"] .primary-button { color: #102449; }
 .link-button:hover { text-decoration: underline; }
 .rail { padding: 24px 14px 16px; overflow-y: auto; }
 .brand { padding-bottom: 20px; }
