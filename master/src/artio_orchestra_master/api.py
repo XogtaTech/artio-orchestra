@@ -2851,7 +2851,7 @@ def _mount_console(application: FastAPI) -> None:
 
     Enabled by pointing ``ARTIO_ORCHESTRA_CONSOLE_DIST`` at the built ``ui/dist``
     directory (the production image ships it). The console reads its runtime
-    configuration — bus label and auth expectations — from ``/ui-config.js``
+    configuration — bus label, auth expectations, the project it opens — from ``/ui-config.js``
     so one image serves every transport/auth topology without rebuilds.
     """
     dist = os.environ.get("ARTIO_ORCHESTRA_CONSOLE_DIST", "").strip()
@@ -2876,6 +2876,9 @@ def _mount_console(application: FastAPI) -> None:
             "busLabel": bus_label,
             "authMode": auth_mode,
         }
+        project = os.environ.get("ARTIO_ORCHESTRA_CONSOLE_PROJECT", "").strip()
+        if project:
+            config["project"] = project
         body = "window.__ARTIO_ORCHESTRA_CONFIG__ = {};".format(json.dumps(config))
         return Response(
             content=body,

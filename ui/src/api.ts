@@ -6,6 +6,7 @@ interface ArtioOrchestraRuntimeConfig {
   apiBase?: string;
   busLabel?: string;
   authMode?: string;
+  project?: string;
 }
 
 function runtimeConfig(): ArtioOrchestraRuntimeConfig {
@@ -18,6 +19,20 @@ function resolveApiBase(): string {
   const configured = runtimeConfig().apiBase;
   if (configured && configured.trim()) return configured.trim();
   return import.meta.env.VITE_ARTIO_ORCHESTRA_API_URL ?? "/api";
+}
+
+// The project that the console opens: the one in its address (?project=...), or else the
+// one this deployment names. With neither it asks, and guesses no name.
+export function initialProject(): string {
+  const asked = new URLSearchParams(window.location.search).get("project")?.trim();
+  return asked || runtimeConfig().project?.trim() || import.meta.env.VITE_ARTIO_ORCHESTRA_PROJECT?.trim() || "";
+}
+
+// The address follows the project, so a reload and a link open the same one.
+export function rememberProject(projectId: string): void {
+  const address = new URL(window.location.href);
+  address.searchParams.set("project", projectId);
+  window.history.replaceState(window.history.state, "", address);
 }
 
 export function transportLabel(): string {

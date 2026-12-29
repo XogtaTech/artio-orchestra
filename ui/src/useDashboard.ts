@@ -18,7 +18,7 @@ export function useDashboard(projectId: string, operatorId: string) {
   const [now, setNow] = useState(Date.now);
 
   const refresh = useCallback(async (options?: { background?: boolean }) => {
-    if (!mounted.current || currentScope.current !== scope || document.visibilityState === "hidden") return;
+    if (!projectId || !mounted.current || currentScope.current !== scope || document.visibilityState === "hidden") return;
     if (options?.background && inFlight.current) return;
     const requestGeneration = ++generation.current;
     const isCurrent = () => mounted.current && currentScope.current === scope && requestGeneration === generation.current;

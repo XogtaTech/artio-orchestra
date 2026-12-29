@@ -34,6 +34,8 @@ master:
       # token (window.__ARTIO_ORCHESTRA_API_TOKEN__) via their identity proxy until the
       # browser OIDC flow ships; header mode works out of the box.
       enabled: true
+      # The project it opens when its address names none (?project=...). Empty: it asks.
+      project: ""
 
   auth:
     mode: jwks

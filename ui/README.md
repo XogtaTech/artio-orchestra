@@ -71,6 +71,12 @@ cover all eleven routes, visible project/operator controls and document overflow
 desktop checks cover command navigation and focus restoration. These checks use
 intercepted fixture responses and do not qualify a deployed Master or cloud runtime.
 
+The console opens the project in its address, `?project=<id>`. Without one it opens
+the deployment's: `master.api.console.project` in the Helm chart,
+`ARTIO_ORCHESTRA_CONSOLE_PROJECT` for the Master, `VITE_ARTIO_ORCHESTRA_PROJECT` for
+`npm run dev`. With neither it asks and requests nothing. Apply puts the project into the
+address, so a reload or a link opens the same one.
+
 The typed client uses `VITE_ARTIO_ORCHESTRA_API_URL` (default `/api`) and sends
 `X-Artio-Orchestra-Project-ID` plus `X-Artio-Orchestra-Operator-ID`. During local development Vite
 proxies `/api` to `http://localhost:8080`.

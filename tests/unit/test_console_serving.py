@@ -52,3 +52,12 @@ def test_misconfigured_dist_fails_closed(monkeypatch) -> None:
     monkeypatch.setenv("ARTIO_ORCHESTRA_CONSOLE_DIST", "/nonexistent-dist")
     with pytest.raises(RuntimeError, match="expected a built ui/dist"):
         api_module._mount_console(FastAPI())
+
+
+def test_ui_config_names_the_project_the_console_opens(tmp_path, monkeypatch) -> None:
+    (tmp_path / "index.html").write_text("<html></html>")
+    application = build(tmp_path, monkeypatch, ARTIO_ORCHESTRA_CONSOLE_PROJECT=" retail-banking ")
+
+    text = TestClient(application).get("/ui-config.js").text
+
+    assert json.loads(text.split("=", 1)[1].rstrip(";"))["project"] == "retail-banking"
