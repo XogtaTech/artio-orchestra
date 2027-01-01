@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v1.8.1
+
+Nothing to do at the upgrade: no table changes, and the one new setting is optional.
 
 ### Changed: the console opens your project
 
