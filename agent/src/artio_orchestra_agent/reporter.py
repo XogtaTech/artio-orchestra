@@ -13,6 +13,7 @@ from artio_orchestra_core import (
     OutcomeStatus,
     WorkDispatch,
 )
+from artio_orchestra_core.outcome_attributes import storable_outcome
 from artio_orchestra_kafka import MessageBus, TopicNames
 from artio_orchestra_kafka.outcome_size import publish_outcome
 
@@ -48,24 +49,6 @@ def _not_before(started_at: datetime, ended_at: datetime) -> datetime:
         )
         return started_at
     return ended_at
-
-
-def _whole_characters(outcome: Outcome) -> Outcome:
-    """The outcome with each half of a character written out (``\\ud83d``). A
-    control file can hold one, and a file's name something like it. Neither
-    the journal nor a message can: every attempt to report the run failed."""
-    def whole(text: str) -> str:
-        return text.encode("utf-8", "backslashreplace").decode("utf-8")
-
-    return replace(
-        outcome,
-        error=whole(outcome.error) if outcome.error else outcome.error,
-        outputs={whole(name): whole(value) for name, value in outcome.outputs.items()},
-        metrics={whole(name): value for name, value in outcome.metrics.items()},
-        artifact_refs=[whole(each) for each in outcome.artifact_refs],
-        produced_datasets=[whole(each) for each in outcome.produced_datasets],
-        downstream_signals=[whole(each) for each in outcome.downstream_signals],
-    )
 
 
 class OutcomeReporter:
@@ -222,7 +205,7 @@ class OutcomeReporter:
         """How a cancelled run ended, not published yet. ``remark``: what is
         not known to be over."""
         ended_at = _not_before(started_at, ended_at)
-        return _whole_characters(Outcome(
+        return storable_outcome(Outcome(
             envelope=Envelope(
                 message_id=str(uuid4()),
                 correlation_id=command.target_message_id,
@@ -263,7 +246,7 @@ class OutcomeReporter:
         if ended_at is not None:
             ended_at = _not_before(started_at, ended_at)
             duration_ms = int((ended_at - started_at).total_seconds() * 1000)
-        return _whole_characters(Outcome(
+        return storable_outcome(Outcome(
             envelope=Envelope(
                 message_id=str(uuid4()),
                 correlation_id=work.envelope.message_id,

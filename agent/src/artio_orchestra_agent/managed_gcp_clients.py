@@ -6,6 +6,7 @@ from artio_orchestra_agent.drivers import DriverResult
 from artio_orchestra_agent.governance import managed_handoff
 from artio_orchestra_agent.managed_results import store_result
 from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
+from artio_orchestra_agent.provider_retry import SubmissionUnknown, submit_once
 from artio_orchestra_agent.remote_drivers import RemoteStatus
 
 
@@ -50,12 +51,12 @@ class CloudFunctionManagedClient:
         name = "projects/{}/locations/{}/functions/{}".format(
             project_id, location, function_id
         )
-        response = self._client.call_function(
+        response = submit_once(lambda: self._client.call_function(
             request={"name": name, "data": input_data}
-        )
+        ))
         execution_id = str(getattr(response, "execution_id", "")).strip()
         if not execution_id:
-            raise RuntimeError("Cloud Functions returned no execution identifier")
+            raise SubmissionUnknown("Cloud Functions returned no execution identifier")
         handle = json.dumps(
             {
                 "project_id": project_id,

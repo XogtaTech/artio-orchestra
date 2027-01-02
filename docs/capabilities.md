@@ -93,10 +93,12 @@ runs, and what it does not, is in the README; the limits are in the README's
 - Resumable managed-service execution within a live Agent process across
 	Databricks, Lambda, Dataflow, Cloud Functions, EMR, Dataproc, Glue, Azure
 	Synapse, and Azure Functions, with stable run correlation, driver cancellation,
-	and terminal acknowledgement. Managed clients are constructed from chart
-	values (`ARTIO_ORCHESTRA_MANAGED_RUNTIMES`, optional `artio-orchestra[aws|gcp|azure]` SDK extras),
+	and terminal acknowledgement. The clients for Lambda, Glue and EMR are constructed
+	from chart values (`ARTIO_ORCHESTRA_MANAGED_RUNTIMES`, with the `artio-orchestra[aws]` extra
+	in the image); the others are built by a deployment's own code. They
 	retry transient provider faults with capped exponential backoff (client
-	errors fail fast), paginate reconciliation scans, and persist synchronous
+	errors fail fast; a job is submitted again only to a service that recognises it, or
+	after it was looked for), paginate reconciliation scans, and persist synchronous
 	invocation results durably so agent restarts still deliver terminal
 	outcomes. Live provider-API validation remains deployment-owned.
 - Local executions stream stdout/stderr to per-run log files while running,

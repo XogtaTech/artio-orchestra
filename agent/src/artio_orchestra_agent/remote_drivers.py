@@ -9,7 +9,7 @@ from artio_orchestra_core import ExecutionMode, RuntimeType
 from artio_orchestra_agent.drivers import DriverResult, JobNotStarted, TakenOver
 from artio_orchestra_agent.generic_dag import ExecutionPlan
 from artio_orchestra_agent.governance import GovernanceHandoffManager
-from artio_orchestra_agent.provider_retry import is_definite
+from artio_orchestra_agent.provider_retry import SubmissionUnknown, is_definite, kind_of
 
 LOGGER = logging.getLogger(__name__)
 
@@ -153,6 +153,20 @@ class ManagedServiceDriver:
                 if type(error) is not ValueError:
                     raise
                 raise JobNotStarted(str(error)) from error
+            except SubmissionUnknown as error:
+                return self._not_submitted(
+                    plan, governance_attributes if governed else b"",
+                    "the service did not say whether it took the job ({}), and would run it again if it were sent "
+                    "again. It may be running there, or have run".format(error))
+            except Exception as error:
+                # A job that is not there, or that the Agent may not start, is
+                # not there for the next process either. To raise would stop
+                # this one, and each after it, and the run would never end.
+                if not is_definite(error):
+                    raise
+                return self._not_submitted(
+                    plan, governance_attributes if governed else b"",
+                    "the service refused to start the job ({})".format(kind_of(error)))
             if not handle:
                 raise RuntimeError("managed service returned an empty execution handle")
             # Known here first: if the journal does not answer, this process
@@ -226,6 +240,11 @@ class ManagedServiceDriver:
             if governed
             else result
         )
+
+    @staticmethod
+    def _not_submitted(plan: ExecutionPlan, attributes: bytes, error: str) -> DriverResult:
+        LOGGER.warning("the %s job of dispatch %s: %s", plan.runtime_type.value, plan.message_id, error)
+        return DriverResult(exit_code=1, extra_attributes=attributes, error=error)
 
     def cancel(self, message_id: str) -> None:
         self._unanswered.pop(message_id, None)

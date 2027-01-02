@@ -1,5 +1,78 @@
 # Changelog
 
+## Unreleased
+
+### Before you upgrade
+
+- Upgrade the Master and the Agents in any order. No table changes.
+- **Jobs that leave a process behind on purpose** (a service started with `nohup`): the run
+  now ends when that process does. Start such a service outside the job's process group
+  (`setsid`), or give the job a `timeout_seconds`.
+- **Azure Functions that answer `202 Accepted`:** their runs were `SUCCESS` and are `FAILED`
+  now. Have the function answer when its work is done.
+
+### Security
+
+Nothing in this version cures a weakness.
+
+### Fixed: runs that were reported otherwise than they ended, or never ended
+
+- **The run of a job that printed a NUL to its error output never ended.** PostgreSQL does
+  not store one. The Master gave the outcome up after five attempts, and the run stayed
+  `RUNNING` and kept its job's slot. A NUL is written as `\x00` now, by the Agent, and by
+  the Master for Agents that are not upgraded yet. For a run that is open because of it,
+  upgrade the Master and replay its dead letter.
+- **A full disk under the log directory made jobs fail.** The Agent stopped reading the
+  job's output, so the job's next line failed, and what it said of its rows was lost. It
+  now reads on without the log file, and warns.
+- **A job whose first process had started a loader in the background and ended was a
+  success while the loader ran,** if that wrote its output elsewhere
+  (`loader > its.log 2>&1 &`). The run is over when all of the job's processes are. The
+  time limit and a cancellation end them all, as before.
+- **A retry on a host whose clock is behind was passed over** when it ended, by that clock,
+  before the attempt it retried: a run whose retry succeeded stayed `FAILED`, and what
+  depends on it did not start.
+- An outcome that is too large for one message of Kafka always arrives. The last, short
+  form still had parts without a limit of their own: what a job's run state held beside the
+  fields that are used, a very long address of the evidence, and a very large number of
+  empty signals.
+- An Agent knows a job that an earlier process of it left running by when its first process
+  started. That is taken as the job starts; it was taken later when the database did not
+  answer, and could be missing. On macOS it does not depend on the language and time zone
+  of the Agent any more. Where it is missing, the job is waited for: it was taken for gone,
+  and could be started beside itself.
+
+### Fixed: managed jobs that were started twice, or judged too early
+
+- **Lambda, Azure Functions, Synapse and Cloud Functions are asked once.** After an error
+  500, or no answer, the Agent sent the same job to the first three up to four times, and
+  stopped at an error of the fourth. These services run a job again each time, and it may
+  have loaded its rows before the error. The AWS library
+  repeated by itself, too: a Lambda function that took more than a minute was invoked again
+  while it ran. Such a run is `FAILED` now and says that its end is not known. A governed
+  one waits for a person. A request that the service turned away because there were too many
+  is sent again.
+- Glue and EMR: before a job is submitted again after an error, the Agent looks whether the
+  first submission was taken. On an EMR cluster it looked at the last 50 steps only.
+- A job that the service refuses to start, because it does not exist there or the Agent may
+  not start it, ends its run as `FAILED`. It stopped the Agent, five times over, and its run
+  stayed open.
+- EMR: a run is over when all its steps are. It was `FAILED` at the first step that failed,
+  while the cluster went on with the next.
+- Dataproc: a job that Dataproc starts again by itself (`ATTEMPT_FAILURE`), or that is being
+  cancelled, is not over.
+- Azure Functions: `202 Accepted` is no success: the work was taken on, and how it ends is
+  not known.
+
+### Known
+
+- A Lambda function has 90 seconds.
+- A Glue job with `MaxRetries` is started again by Glue itself, which Orchestra does not see:
+  set it to 0.
+- A dispatch that fails five times because of the Agent's host, such as a full disk, goes to
+  the dead letters, and its run stays open until it is replayed.
+- Jobs of different runs are compared by the clocks of their hosts: keep those in step.
+
 ## v1.8.1
 
 Nothing to do at the upgrade: no table changes, and the one new setting is optional.
