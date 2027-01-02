@@ -8,6 +8,8 @@
 - **Jobs that leave a process behind on purpose** (a service started with `nohup`): the run
   now ends when that process does. Start such a service outside the job's process group
   (`setsid`), or give the job a `timeout_seconds`.
+- **Azure Functions that answer `202 Accepted`:** their runs were `SUCCESS` and are `FAILED`
+  now. Have the function answer when its work is done.
 
 ### Security
 
@@ -40,8 +42,33 @@ Nothing in this version cures a weakness.
   of the Agent any more. Where it is missing, the job is waited for: it was taken for gone,
   and could be started beside itself.
 
+### Fixed: managed jobs that were started twice, or judged too early
+
+- **Lambda, Azure Functions, Synapse and Cloud Functions are asked once.** After an error
+  500, or no answer, the Agent sent the same job to the first three up to four times, and
+  stopped at an error of the fourth. These services run a job again each time, and it may
+  have loaded its rows before the error. The AWS library
+  repeated by itself, too: a Lambda function that took more than a minute was invoked again
+  while it ran. Such a run is `FAILED` now and says that its end is not known. A governed
+  one waits for a person. A request that the service turned away because there were too many
+  is sent again.
+- Glue and EMR: before a job is submitted again after an error, the Agent looks whether the
+  first submission was taken. On an EMR cluster it looked at the last 50 steps only.
+- A job that the service refuses to start, because it does not exist there or the Agent may
+  not start it, ends its run as `FAILED`. It stopped the Agent, five times over, and its run
+  stayed open.
+- EMR: a run is over when all its steps are. It was `FAILED` at the first step that failed,
+  while the cluster went on with the next.
+- Dataproc: a job that Dataproc starts again by itself (`ATTEMPT_FAILURE`), or that is being
+  cancelled, is not over.
+- Azure Functions: `202 Accepted` is no success: the work was taken on, and how it ends is
+  not known.
+
 ### Known
 
+- A Lambda function has 90 seconds.
+- A Glue job with `MaxRetries` is started again by Glue itself, which Orchestra does not see:
+  set it to 0.
 - A dispatch that fails five times because of the Agent's host, such as a full disk, goes to
   the dead letters, and its run stays open until it is replayed.
 - Jobs of different runs are compared by the clocks of their hosts: keep those in step.

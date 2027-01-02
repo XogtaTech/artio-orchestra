@@ -1,10 +1,11 @@
 """Bounded retry policy for managed-service provider API calls.
 
 Provider SDKs throttle aggressively (AWS ThrottlingException, HTTP 429/503,
-Databricks rate limits). Submitting, polling, and cancelling runs are all
-idempotent-or-safe operations in Artio Orchestra's handle model, so transient provider
-errors are retried here with capped exponential backoff instead of failing
-the execution.
+Databricks rate limits). Polling and cancelling can be repeated, and so can a
+submission that the service recognises by its request id, or that is looked
+for before each attempt: transient provider errors are retried here with capped
+exponential backoff instead of failing the execution. A service that runs a job
+once for each request is asked through ``submit_once``.
 """
 
 import random
@@ -32,7 +33,14 @@ TRANSIENT_MARKERS = (
     "502",
     "503",
     "504",
+    "readtimeout",
+    "connecttimeout",
+    "endpointconnection",
+    "connectionclosed",
 )
+
+#: The service turned the request away before it did anything for it.
+_TURNED_AWAY = ("throttl", "ratelimit", "rate limit", "toomanyrequests", "requestlimitexceeded", "429")
 
 NON_TRANSIENT_MARKERS = (
     "accessdenied",
@@ -75,7 +83,34 @@ def is_definite(error: BaseException) -> bool:
     return _DEFINITE.search(_text(error)) is not None
 
 
+class SubmissionUnknown(RuntimeError):
+    """A job was submitted, and whether the service took it is not known. It
+    must not be submitted again: the service would run it again."""
+
+
+def submit_once(operation: Callable[[], Any]) -> Any:
+    """Submit to a service that does not recognise a request it had before.
+    An error 500, or no answer, can come after the job has run."""
+    try:
+        return operation()
+    except Exception as error:
+        if any(marker in _text(error) for marker in _TURNED_AWAY):
+            raise
+        raise SubmissionUnknown(kind_of(error)) from error
+
+
+def kind_of(error: BaseException) -> str:
+    """What kind of error it is, without its message: a library's can carry a
+    URL or a credential."""
+    response = getattr(error, "response", None)
+    code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+    return "{} {}".format(type(error).__name__, code) if re.fullmatch(r"[\w.]{1,80}", str(code or "")) else (
+        type(error).__name__)
+
+
 def is_transient(error: BaseException) -> bool:
+    if isinstance(error, SubmissionUnknown):
+        return False
     text = _text(error)
     if any(marker in text for marker in NON_TRANSIENT_MARKERS):
         return False

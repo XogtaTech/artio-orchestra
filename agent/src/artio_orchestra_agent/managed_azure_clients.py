@@ -5,7 +5,7 @@ from artio_orchestra_agent.drivers import DriverResult
 from artio_orchestra_agent.governance import managed_handoff
 from artio_orchestra_agent.managed_results import store_result
 from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
-from artio_orchestra_agent.provider_retry import call_with_retries
+from artio_orchestra_agent.provider_retry import SubmissionUnknown, call_with_retries, submit_once
 from artio_orchestra_agent.remote_drivers import RemoteStatus
 
 
@@ -35,7 +35,8 @@ class AzureFunctionManagedClient:
         if governance is not None:
             payload["artio_orchestra_governance_handoff"] = governance
         headers = {"Idempotency-Key": request_id} if request_id else None
-        response = self._retry(lambda: self._client.post(endpoint, json=payload, headers=headers))
+        response = self._retry(
+            lambda: submit_once(lambda: self._client.post(endpoint, json=payload, headers=headers)))
         invocation_id = _invocation_id(response)
         handle = json.dumps(
             {"endpoint": endpoint, "invocation_id": invocation_id},
@@ -43,7 +44,9 @@ class AzureFunctionManagedClient:
             sort_keys=True,
         )
         status_code = int(getattr(response, "status_code", 0))
-        succeeded = 200 <= status_code < 300
+        # 202 says that the work was taken on, not that it is done, as a
+        # durable function answers. How it ends cannot be seen from here.
+        succeeded = 200 <= status_code < 300 and status_code != 202
         body = str(getattr(response, "text", "") or "")
         result = DriverResult(
             exit_code=0 if succeeded else 1,
@@ -55,6 +58,9 @@ class AzureFunctionManagedClient:
             error=(
                 None
                 if succeeded
+                else "Azure Functions accepted the work (HTTP 202) and did not say how it ended: it may still be "
+                "running there. Orchestra runs functions that answer when they are done"
+                if status_code == 202
                 else "Azure Functions invocation failed: HTTP {}".format(status_code)
             ),
         )
@@ -131,7 +137,7 @@ def _invocation_id(response: Any) -> str:
         or ""
     ).strip()
     if not invocation_id:
-        raise RuntimeError("Azure Functions returned no invocation identifier")
+        raise SubmissionUnknown("Azure Functions returned no invocation identifier")
     return invocation_id
 
 
