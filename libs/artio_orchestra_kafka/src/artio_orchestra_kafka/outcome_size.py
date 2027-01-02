@@ -13,7 +13,7 @@ from dataclasses import replace
 from typing import Any, Dict, Iterable, Iterator, Optional
 
 from artio_orchestra_core import Outcome, OutcomeStatus
-from artio_orchestra_core.outcome_attributes import EVIDENCE_KEY, RUN_STATE_KEY
+from artio_orchestra_core.outcome_attributes import EVIDENCE_KEY, RUN_STATE_FLAGS, RUN_STATE_KEY, RUN_STATE_TEXTS
 from artio_orchestra_identity.own_link import EGRESS_PROXY_ATTRIBUTE
 
 from artio_orchestra_kafka.kafka_bus import MessageTooLarge
@@ -26,6 +26,9 @@ LOGGER = logging.getLogger(__name__)
 SHORTENED_BYTES = 32_768
 #: What is kept of each text in the last form.
 _LAST_TEXT = 1024
+#: What says where the evidence lies has about one KiB. It holds texts from the
+#: definition of the job, so it can have more, and is left out at the very last.
+_POINTER_BYTES = 16_384
 
 #: A job that depends on this one runs with these outputs as its parameters:
 #: they go whole or not at all.
@@ -63,10 +66,13 @@ def shorter(outcome: Outcome) -> Iterator[Outcome]:
     yield _how_it_ended(outcome)
     if _parameters(outcome):
         yield _how_it_ended(outcome, parameters=False)
+    if len(outcome.envelope.extra_attributes) > _POINTER_BYTES:
+        yield _how_it_ended(outcome, parameters=False, pointer=False)
 
 
 def _size(texts: Iterable[str]) -> int:
-    return sum(len(text.encode("utf-8", "replace")) for text in texts)
+    # An empty one takes room in a message too.
+    return sum(len(text.encode("utf-8", "replace")) + 4 for text in texts)
 
 
 def _parameters(outcome: Outcome) -> Dict[str, str]:
@@ -116,7 +122,7 @@ def _without_long_lists(outcome: Outcome) -> Outcome:
     return replace(outcome, **kept, metrics={}, outputs={**outcome.outputs, "artio_orchestra_shortened": dropped})
 
 
-def _how_it_ended(outcome: Outcome, parameters: bool = True) -> Outcome:
+def _how_it_ended(outcome: Outcome, parameters: bool = True, pointer: bool = True) -> Outcome:
     """The status, and what is acted on: whether the rows may be sent again,
     the parameters and the signals. A run that succeeded, and whose evidence,
     parameters or signals cannot be sent, is committed-pending: it is not run
@@ -124,13 +130,16 @@ def _how_it_ended(outcome: Outcome, parameters: bool = True) -> Outcome:
     said = _object(outcome.envelope.extra_attributes)
     evidence, state = said.get(EVIDENCE_KEY), said.get(RUN_STATE_KEY)
     inline = isinstance(evidence, dict) and "bundle" in evidence
+    size = len(json.dumps(
+        evidence["bundle"] if inline else evidence, ensure_ascii=False).encode("utf-8", "replace"))
+    unsent = inline or (isinstance(evidence, dict) and not pointer)
     signals = outcome.downstream_signals if _size(outcome.downstream_signals) <= SHORTENED_BYTES else []
     missing, advice = [], []
     if outcome.downstream_signals and not signals:
         missing.append("{} signals ({}, ...)".format(
             len(outcome.downstream_signals), ", ".join(_start(each) for each in outcome.downstream_signals[:3])))
         advice.append("{} were not sent. Start the jobs that wait for them with Run now.".format(missing[-1]))
-    if not parameters:
+    if not parameters and _parameters(outcome):
         names = sorted(_parameters(outcome))
         missing.append("{} parameters ({}{})".format(
             len(names), ", ".join(_start(each) for each in names[:3]), ", ..." if len(names) > 3 else ""))
@@ -141,27 +150,27 @@ def _how_it_ended(outcome: Outcome, parameters: bool = True) -> Outcome:
         error = "[artio-orchestra: too large for one message of Kafka, and not sent: {}. What depends on them does not run]{}".format(
             " and ".join(missing), "\n" + error if error else "")
     status = outcome.status
-    if status is OutcomeStatus.SUCCESS and (inline or missing):
+    if status is OutcomeStatus.SUCCESS and (unsent or missing):
         status = OutcomeStatus.COMMITTED_PENDING
     kept: Dict[str, Any] = {}
-    if isinstance(evidence, dict) and not inline:
-        kept[EVIDENCE_KEY] = evidence  # it says where the bundle is, and is small
+    if isinstance(evidence, dict) and not unsent:
+        kept[EVIDENCE_KEY] = evidence  # it says where the bundle is
     if isinstance(evidence, dict) or isinstance(state, dict) or status is not outcome.status:
         state = state if isinstance(state, dict) else {}
         pending = state.get("pending") if isinstance(state.get("pending"), list) else []
         outstanding = [item for item in ("checkpoint", "evidence", "archive") if item in pending]
         state = {
-            name: value if isinstance(value, bool) else _end(value, _LAST_TEXT)
-            for name, value in state.items() if isinstance(value, (bool, str))
+            **{name: state[name] for name in RUN_STATE_FLAGS if isinstance(state.get(name), bool)},
+            **{name: _end(state[name], _LAST_TEXT) for name in RUN_STATE_TEXTS if isinstance(state.get(name), str)},
         }
         if status is not outcome.status:
             state["rows_must_not_be_resent"] = True
-        if inline:
+        if unsent:
             state.setdefault("rows_must_not_be_resent", True)
             state.update({
                 "bundle_received": False, "evidence": "failed",
-                "evidence_error": "the evidence bundle has {} bytes, and was too large for one message of Kafka".format(
-                    len(json.dumps(evidence["bundle"], ensure_ascii=False).encode("utf-8", "replace"))),
+                "evidence_error": "the {} has {} bytes, and was too large for one message of Kafka".format(
+                    "evidence bundle" if inline else "account of where the evidence lies", size),
             })
             outstanding = [*outstanding, *(["evidence"] if "evidence" not in outstanding else [])]
         if advice and status is OutcomeStatus.COMMITTED_PENDING:

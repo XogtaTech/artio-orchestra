@@ -28,7 +28,7 @@ from artio_orchestra_agent.generic_dag import ExecutionPlan
 from artio_orchestra_agent.governance import GovernanceHandoff, GovernanceHandoffManager
 from artio_orchestra_agent.isolation import Isolation, job_environment
 from artio_orchestra_agent.isolation import unavailable as isolation_unavailable
-from artio_orchestra_agent.local_process import JobProcess, end_groups
+from artio_orchestra_agent.local_process import JobProcess, end_groups, group_exists
 from artio_orchestra_agent.run_state import OUTPUT_CUT
 
 LOGGER = logging.getLogger(__name__)
@@ -170,6 +170,19 @@ class _BoundedCapture:
         """Mirror every drained chunk to an append-mode binary file."""
         self._log_file = log_file
 
+    def _log(self, chunk: bytes) -> None:
+        """A log that cannot be written must not end the job: with nobody at
+        the other end of its pipe it fails at its next line. Nor may what it
+        said be lost: how its run is reported is read from it."""
+        if self._log_file is None:
+            return
+        try:
+            self._log_file.write(chunk)
+            self._log_file.flush()
+        except (OSError, ValueError) as error:  # a full disk; closed, as its job is over
+            LOGGER.warning("the log file of a job is not written any further (%s); the job goes on", error)
+            self._log_file = None
+
     def run(self) -> None:
         # read1 returns whatever is available instead of waiting for a full
         # buffer, so streamed output reaches the log while the job runs.
@@ -180,9 +193,7 @@ class _BoundedCapture:
                 if not chunk:
                     break
                 self._received += len(chunk)
-                if self._log_file is not None:
-                    self._log_file.write(chunk)
-                    self._log_file.flush()
+                self._log(chunk)
                 room = self._head_limit - len(self._buffer)
                 if room > 0:
                     self._buffer.extend(chunk[:room])
@@ -388,24 +399,37 @@ class _LocalProcess:
     captures: Optional[tuple] = None
     readers: Optional[list] = None
     log_file: Optional[Any] = None
-    #: Its process is in the journal, or has no journal to be in.
+    #: Its first process, as the journal has it.
+    identity: Optional[JobProcess] = None
+    #: That is in the journal, or there is no journal for it to be in.
     journalled: bool = False
+    #: It was said that the job waits for what its first process left.
+    said: bool = False
 
     def running(self) -> bool:
-        """Its first process, or whatever still holds its output: that one
-        can have started the loader in the background and ended. Its time
-        limit and a cancellation end it, and nothing else."""
+        """Its first process, whatever still holds its output, or is left of
+        its process group: that one can have started the loader in the
+        background and ended. Its time limit and a cancellation end it, and
+        nothing else."""
         if self.process.poll() is None:
             return True
         for reader in self.readers or []:
             reader.join(timeout=0.2)
-        return any(reader.is_alive() for reader in self.readers or [])
+        left = any(reader.is_alive() for reader in self.readers or []) or group_exists(self.process.pid)
+        if left and not self.said:
+            self.said = True
+            LOGGER.info("the first process of a job, %d, has ended and others it started still run: waiting for them",
+                        self.process.pid)
+        return left
 
     def collect(self, timeout: Optional[float] = None) -> tuple:
         for reader in self.readers or []:
             reader.join(timeout)
         if self.log_file is not None:
-            self.log_file.close()
+            try:
+                self.log_file.close()
+            except OSError as error:  # what was written last did not fit on the disk
+                LOGGER.warning("the log file of a job is not complete: %s", error)
             self.log_file = None
         stdout, stderr = (capture.value() for capture in self.captures or (None, None))
         return stdout, stderr
@@ -551,9 +575,13 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
             if log_file is not None:
                 log_file.close()
             raise
+        # Now, while the number is certainly its own: the journal may not
+        # answer before the process has ended.
+        identity = JobProcess.of(process.pid)
         captures, readers = _drain(process, log_file=log_file)
         return _LocalProcess(
             process=process,
+            identity=identity,
             started_at=monotonic(),
             timeout_seconds=prepared.timeout_seconds,
             governance_handoff=handoff,
@@ -566,8 +594,8 @@ class InterruptibleLocalCommandDriver(LocalCommandDriver):
         """False when another process has the dispatch by now. If the journal
         does not answer it is tried again: only a later Agent process needs it."""
         try:
-            ours = self.journal is None or self.journal.job_started(
-                message_id, JobProcess.of(execution.process.pid).to_text())
+            identity = execution.identity or JobProcess.of(execution.process.pid)
+            ours = self.journal is None or self.journal.job_started(message_id, identity.to_text())
         except Exception as error:  # noqa: BLE001 - the job runs
             LOGGER.warning("the process of dispatch %s is not in the journal (%s)", message_id, type(error).__name__)
             return True

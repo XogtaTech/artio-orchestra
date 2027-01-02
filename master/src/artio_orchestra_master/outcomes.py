@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from artio_orchestra_core import ContractCodec, ContractDecodeError, MessageType, Outcome, OutcomeStatus
+from artio_orchestra_core.outcome_attributes import storable_outcome
 from artio_orchestra_kafka import ConsumerRetryCoordinator, DeadLetterPublisher, MessageBus, TopicNames
 from artio_orchestra_master import run_evidence
 from artio_orchestra_master.governance import GovernanceEvidenceRejected
@@ -71,7 +72,7 @@ class OutcomeConsumer:
         """Dead-letter an outcome that failed every attempt. One that carries
         evidence still ends its run."""
         try:
-            outcome = self._codec.decode_outcome(record.value)
+            outcome = storable_outcome(self._codec.decode_outcome(record.value))
         except (ContractDecodeError, ValueError):
             outcome = None
         if outcome is not None and run_evidence.EVIDENCE_KEY in run_evidence.attributes(outcome):
@@ -80,7 +81,8 @@ class OutcomeConsumer:
 
     def _process_record(self, record) -> Optional[Outcome]:
         try:
-            outcome = self._codec.decode_outcome(record.value)
+            # An Agent of an earlier version sends a NUL that a job printed.
+            outcome = storable_outcome(self._codec.decode_outcome(record.value))
             if record.key != outcome.envelope.project_id:
                 raise ValueError("outcome project does not match Kafka record key")
         except (ContractDecodeError, ValueError) as error:

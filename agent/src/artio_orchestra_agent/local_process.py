@@ -79,6 +79,7 @@ class JobProcess:
     """A job's first process, as the journal keeps it."""
 
     pid: int
+    #: Empty when that could not be seen.
     started: str
     host: str
     #: The boot and the process namespace the number belongs to.
@@ -106,7 +107,7 @@ class JobProcess:
         if (self.host, self.space) != (_host(), _space()):
             return None
         started = _started(self.pid)
-        if started is not None and started != self.started:
+        if self.started and started is not None and started != self.started:
             return False  # the number is another process's by now
         # A number is not given out again while a group has it.
         return group_exists(self.pid)
@@ -149,13 +150,17 @@ def _stat(pid: int) -> Optional[List[str]]:
 def _started(pid: int) -> Optional[str]:
     if (_PROC / "self" / "stat").exists():
         fields = _stat(pid)
-        return fields[19] if fields is not None and fields[0] not in ("Z", "X") else None
+        return fields[19] if fields is not None else None
     return (_ps("-o", "lstart=", "-p", str(pid)) or "").strip() or None
 
 
 def _ps(*arguments: str) -> Optional[str]:
     try:
         return subprocess.run(  # nosec B603 B607 -- fixed options and a number, no shell
-            ["ps", *arguments], capture_output=True, text=True, timeout=10, check=False).stdout
+            ["ps", *arguments], capture_output=True, text=True, timeout=10, check=False,
+            # It writes a start time for its reader: an Agent with another
+            # language or time zone, or after the clocks went forward, would
+            # not know its own job again.
+            env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}).stdout
     except (OSError, subprocess.SubprocessError):
         return None

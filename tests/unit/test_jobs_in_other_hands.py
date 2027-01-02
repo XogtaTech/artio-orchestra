@@ -230,7 +230,7 @@ def test_a_result_that_cannot_be_stored_is_tried_for_as_long_as_the_limit(
     """Here a round of the loop takes ten seconds."""
     bus, store, clock = InMemoryBus(), PostgresExecutionStore(postgres_dsn), [0.0]
     bus.close = lambda: None
-    request = governed(code="pass")
+    request = governed(code="import time; time.sleep(1)")
     publish(bus, request)
     consumer = agent(bus, InterruptibleLocalCommandDriver(), store)
     assert consumer.process_once() is None
