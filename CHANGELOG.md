@@ -1,5 +1,51 @@
 # Changelog
 
+## Unreleased
+
+### Before you upgrade
+
+- Upgrade the Master and the Agents in any order. No table changes.
+- **Jobs that leave a process behind on purpose** (a service started with `nohup`): the run
+  now ends when that process does. Start such a service outside the job's process group
+  (`setsid`), or give the job a `timeout_seconds`.
+
+### Security
+
+Nothing in this version cures a weakness.
+
+### Fixed: runs that were reported otherwise than they ended, or never ended
+
+- **The run of a job that printed a NUL to its error output never ended.** PostgreSQL does
+  not store one. The Master gave the outcome up after five attempts, and the run stayed
+  `RUNNING` and kept its job's slot. A NUL is written as `\x00` now, by the Agent, and by
+  the Master for Agents that are not upgraded yet. For a run that is open because of it,
+  upgrade the Master and replay its dead letter.
+- **A full disk under the log directory made jobs fail.** The Agent stopped reading the
+  job's output, so the job's next line failed, and what it said of its rows was lost. It
+  now reads on without the log file, and warns.
+- **A job whose first process had started a loader in the background and ended was a
+  success while the loader ran,** if that wrote its output elsewhere
+  (`loader > its.log 2>&1 &`). The run is over when all of the job's processes are. The
+  time limit and a cancellation end them all, as before.
+- **A retry on a host whose clock is behind was passed over** when it ended, by that clock,
+  before the attempt it retried: a run whose retry succeeded stayed `FAILED`, and what
+  depends on it did not start.
+- An outcome that is too large for one message of Kafka always arrives. The last, short
+  form still had parts without a limit of their own: what a job's run state held beside the
+  fields that are used, a very long address of the evidence, and a very large number of
+  empty signals.
+- An Agent knows a job that an earlier process of it left running by when its first process
+  started. That is taken as the job starts; it was taken later when the database did not
+  answer, and could be missing. On macOS it does not depend on the language and time zone
+  of the Agent any more. Where it is missing, the job is waited for: it was taken for gone,
+  and could be started beside itself.
+
+### Known
+
+- A dispatch that fails five times because of the Agent's host, such as a full disk, goes to
+  the dead letters, and its run stays open until it is replayed.
+- Jobs of different runs are compared by the clocks of their hosts: keep those in step.
+
 ## v1.8.1
 
 Nothing to do at the upgrade: no table changes, and the one new setting is optional.
