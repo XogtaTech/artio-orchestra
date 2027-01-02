@@ -45,6 +45,7 @@ from artio_orchestra_agent.local_triggers import (
     LocalResourceManager,
 )
 from artio_orchestra_agent.reporter import OutcomeReporter
+from artio_orchestra_agent.run_state import COMMITTED_PENDING_EXIT_CODE
 from artio_orchestra_agent.runtime_credentials import (
     RuntimeCredentialSession,
     RuntimeCredentialSessionFactory,
@@ -658,6 +659,10 @@ class WorkConsumer:
         }
         if ran_with:
             result = replace(result, outputs={**ran_with, **dict(result.outputs or {})})
+        expired_at = getattr(active.credential_session, "expires_at", None)
+        if result.exit_code not in (0, COMMITTED_PENDING_EXIT_CODE) and expired_at is not None and expired_at <= ended_at:
+            result = replace(result, error="{}\n{}".format(
+                result.error or "", _OUTLIVED.format(expired_at.isoformat(timespec="seconds"))).lstrip("\n"))
         outcome = self._reporter.finished(
             work,
             active.run_id,
@@ -1071,6 +1076,10 @@ class WorkConsumer:
 
 _NOT_STARTED = "the job could not be started: {}"
 _REFUSED = "the run's identity was refused: {}"
+_OUTLIVED = (
+    "[artio-orchestra: the run's token or cloud credentials had expired at {}, before its job failed. They are not "
+    "renewed while a job runs: what it asked of a vault or a cloud after that was refused]"
+)
 _EXPIRED = "an earlier Agent process had started this run, and how it ended is not known; not started again: {}"
 
 

@@ -198,8 +198,15 @@ container; output longer than 1 MiB, of which the middle is cut out and could ha
 named a run; a managed job that was submitted; a run whose bundle says so; and a run
 of which an earlier attempt was started and nobody knows how that one ended.
 
-The Master takes a governed failure without the field as `true`. Agents before
-v1.7.0 left it out where they could not tell.
+The Master takes a governed failure without the field as `true`, and an answer that
+an Agent gives as it is. **Agents before v1.7.0 are not to be relied on for it.** They
+left the field out in some cases where they could not tell, and said `false` in others:
+for a job that failed without naming an `artio-run` run, such as a load of your own; for
+one whose first runs had committed and whose last had not; for a run of which an earlier
+attempt may have committed. And they start a local job again that was running when they
+ended, for which an ordinary restart is enough, or a database that is restarted under them.
+Upgrading the Master cures none of that: upgrade the Agents, at a time when none of them
+has a local job.
 
 ### A job that can be repeated
 

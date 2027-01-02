@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -169,3 +169,29 @@ def test_the_journal_has_the_process_as_it_was_when_it_started(postgres_dsn, mon
 
     assert to_its_end(consumer).status is OutcomeStatus.SUCCESS
     assert kept[0].pid == process.pid and kept[0].started and kept[0].at <= seen.at
+
+
+# ── a job longer than its token ────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("lasts", "exit_code", "said"), ((-1, 1, True), (3600, 1, False), (-1, 0, False)))
+def test_a_run_that_failed_after_its_token_had_expired_says_so(lasts, exit_code, said) -> None:
+    class Identity:
+        expires_at = datetime.now(timezone.utc) + timedelta(seconds=lasts)
+
+        def __init__(self, plan):
+            self.plan = plan
+
+        def close(self):
+            pass
+
+    class Identities:
+        open = staticmethod(Identity)
+
+    bus = InMemoryBus()
+    publish(bus, plain("import sys; sys.stderr.write('vault: 401'); sys.exit({})".format(exit_code)))
+
+    ended = to_its_end(agent(bus, InterruptibleLocalCommandDriver(), identities=Identities()))
+
+    assert ended.error.startswith("vault: 401")
+    assert ("had expired at" in ended.error) is said
