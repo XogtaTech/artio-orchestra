@@ -6,7 +6,7 @@ from artio_orchestra_agent.drivers import DriverResult
 from artio_orchestra_agent.governance import managed_handoff
 from artio_orchestra_agent.managed_results import store_result
 from artio_orchestra_agent.postgres_managed_results import PostgresManagedResultStore
-from artio_orchestra_agent.provider_retry import call_with_retries
+from artio_orchestra_agent.provider_retry import SubmissionUnknown, call_with_retries, submit_once
 from artio_orchestra_agent.remote_drivers import RemoteStatus
 
 
@@ -57,12 +57,12 @@ class LambdaManagedClient:
                     sort_keys=True,
                 ).encode("utf-8")
             ).decode("ascii")
-        response = self._retry(lambda: self._client.invoke(**request))
+        response = self._retry(lambda: submit_once(lambda: self._client.invoke(**request)))
         request_id = str(
             response.get("ResponseMetadata", {}).get("RequestId", "")
         ).strip()
         if not request_id:
-            raise RuntimeError("Lambda returned no request identifier")
+            raise SubmissionUnknown("Lambda returned no request identifier")
         handle = json.dumps(
             {"function_name": function_name, "request_id": request_id},
             separators=(",", ":"),
@@ -150,14 +150,21 @@ class GlueManagedClient:
                 governance, separators=(",", ":"), sort_keys=True
             )
         if request_id:
-            existing = self._find_existing_run(job_name, request_id)
-            if existing is not None:
-                return existing
             arguments[self.REQUEST_ID_ARGUMENT] = request_id
         request = {"JobName": job_name}
         if arguments:
             request["Arguments"] = arguments
-        response = self._retry(lambda: self._client.start_job_run(**request))
+
+        def start():
+            # Before every attempt: one that ended with an error 500, or
+            # without an answer, can have started the run.
+            existing = self._find_existing_run(job_name, request_id) if request_id else None
+            return existing or self._started(job_name, self._client.start_job_run(**request))
+
+        return self._retry(start)
+
+    @staticmethod
+    def _started(job_name: str, response: Mapping[str, Any]) -> str:
         run_id = str(response.get("JobRunId", "")).strip()
         if not run_id:
             raise RuntimeError("Glue returned no job run identifier")
@@ -202,7 +209,9 @@ class GlueManagedClient:
         return None
 
     def poll_status(self, handle: str) -> RemoteStatus:
-        state = self._job_run(handle).get("JobRunState", "").upper()
+        state = str(self._job_run(handle).get("JobRunState") or "").upper()
+        if not state:
+            raise RuntimeError("Glue returned no job run state")
         if state in {"STARTING", "WAITING"}:
             return RemoteStatus.PENDING
         if state in {"RUNNING", "STOPPING"}:

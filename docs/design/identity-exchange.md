@@ -44,7 +44,10 @@ pass-through; `oidc-exchange:` is new and opt-in.
   tokens `lifetime_seconds` (1 h unless the organisation allows up to 12 h),
   Entra tokens whatever Entra issues (typically 60–90 min, not requestable).
   A run that outlives its credentials fails at the cloud; the Agent logs a
-  warning when a job's timeout is longer than the credentials' life.
+  warning when a job's timeout is longer than the credentials' life, and a run
+  that failed after they had expired says so in its error. The same holds for
+  a vault workload token, which lasts an hour at most, counted from the
+  dispatch: see [A run longer than its token](#a-run-longer-than-its-token).
 - **Revocation.** None of the three APIs lets the holder revoke what it was
   issued. The bound is expiry; see [cloud-side controls](#cloud-side-controls).
 - **REMOTE execution.** Exchanged credentials are delivered as files to a
@@ -386,6 +389,43 @@ job's timeout outlasts the token. The token is in no log, argument or
 environment value: `ARTIO_ORCHESTRA_RUNTIME_IDENTITY_REF`, which runners
 read, carries only `oidc-exchange` for an exchange handle, never the handle.
 An Agent without the switch fails such runs before they start.
+
+### A run longer than its token
+
+A token is minted once, at dispatch, and lasts `token_ttl_seconds`, an hour at
+most. A vault refuses it after that, so:
+
+- a job that still asks a vault for values when its token has expired fails.
+  Split the work into runs that reveal within the hour;
+- a job that waits for a file, or in a queue, uses up its token while it
+  waits. If it has expired by then, the run fails before the job starts.
+
+Renewing it needs no change in the engines: they read the file again for every
+request. It needs a way to ask the Master, which alone has the signing key. This
+is the design, not built yet:
+
+1. *Ask.* When half of the token's life is over, and when a run starts with an
+   expired one, the Agent process that holds the run's execution lease asks, on
+   the outcome topic, which it may already write: dispatch, attempt, and the
+   public half of a key pair it made for this run.
+2. *Decide.* The Master answers only while the run is `RUNNING` in its own
+   records on that dispatch and attempt, and only for the Agent it was
+   dispatched to. It goes through the same gates as at dispatch (delegation
+   grant, profile, environment, project), with the identity the dispatch was
+   made with, so a grant that was withdrawn ends the renewals. A limit per
+   profile (`renew_for_seconds`, none by default) ends them too.
+3. *Answer.* The new token, with a `jti` of its own, goes out on the control
+   topic, encrypted to that key: with several replicas another one can read it
+   from the topic first, and leaves it in the journal for the one that has the
+   run. So no readable token is in the topic, the journal or a dead letter.
+4. *Hand over.* The Agent verifies it as it does the first, and that the run is
+   still its own and not over; then it writes a new file beside the old one and
+   renames it over it. Nothing asks once the run has ended, was cancelled, or is
+   another process's: the key pair is in memory only, and goes with the run.
+
+It is a new message in both directions and a new record in the dispatch, so Master
+and Agents have to be upgraded in that order, and an Agent asks only a Master that
+says it can answer.
 
 ### How the vaults trust it
 

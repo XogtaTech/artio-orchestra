@@ -4,7 +4,7 @@ from typing import Any, Mapping
 
 from artio_orchestra_agent.drivers import DriverResult
 from artio_orchestra_agent.governance import managed_handoff
-from artio_orchestra_agent.provider_retry import call_with_retries
+from artio_orchestra_agent.provider_retry import SubmissionUnknown, call_with_retries, submit_once
 from artio_orchestra_agent.remote_drivers import RemoteStatus
 
 
@@ -108,10 +108,21 @@ class EmrManagedClient:
         if request_id:
             marker = _emr_request_marker(request_id)
             steps = _marked_emr_steps(steps, marker)
-            existing = self._find_existing_steps(cluster_id, marker, len(steps))
-            if existing is not None:
-                return existing
-        response = self._retry(lambda: self._client.add_job_flow_steps(JobFlowId=cluster_id, Steps=steps))
+
+        def add():
+            # Before every attempt: one that ended with an error 500, or
+            # without an answer, can have added the steps.
+            existing = self._find_existing_steps(cluster_id, marker, len(steps)) if request_id else None
+            return existing or self._added(
+                cluster_id, self._client.add_job_flow_steps(JobFlowId=cluster_id, Steps=steps))
+
+        return self._retry(add)
+
+    #: A cluster lists its steps newest first, 50 at a time.
+    MAX_SCAN_PAGES = 20
+
+    @staticmethod
+    def _added(cluster_id: str, response: Mapping[str, Any]) -> str:
         step_ids = [str(value) for value in response.get("StepIds", ()) if value]
         if not step_ids:
             raise RuntimeError("EMR returned no step identifiers")
@@ -125,11 +136,16 @@ class EmrManagedClient:
         list_steps = getattr(self._client, "list_steps", None)
         if list_steps is None:
             return None
-        response = list_steps(ClusterId=cluster_id)
-        matches = [
-            step for step in response.get("Steps", ())
-            if str(step.get("Name", "")).startswith(marker)
-        ]
+        matches, page = [], {}
+        for _ in range(self.MAX_SCAN_PAGES):
+            response = list_steps(ClusterId=cluster_id, **page)
+            matches += [
+                step for step in response.get("Steps", ())
+                if str(step.get("Name", "")).startswith(marker)
+            ]
+            if len(matches) >= count or not response.get("Marker"):
+                break
+            page = {"Marker": response["Marker"]}
         if len(matches) != count:
             return None
         step_ids = [str(step.get("Id", "")) for step in matches]
@@ -146,15 +162,14 @@ class EmrManagedClient:
             self._step_state(cluster_id, step_id)
             for cluster_id, step_id in self._steps(handle)
         ]
+        if any(state not in {"COMPLETED", "FAILED", "INTERRUPTED", "CANCELLED"} for state in states):
+            # After one that failed the cluster can go on with the next.
+            return RemoteStatus.PENDING if all(state == "PENDING" for state in states) else RemoteStatus.RUNNING
         if any(state in {"FAILED", "INTERRUPTED"} for state in states):
             return RemoteStatus.FAILED
         if any(state == "CANCELLED" for state in states):
             return RemoteStatus.CANCELLED
-        if all(state == "COMPLETED" for state in states):
-            return RemoteStatus.SUCCEEDED
-        if any(state in {"RUNNING", "CANCEL_PENDING"} for state in states):
-            return RemoteStatus.RUNNING
-        return RemoteStatus.PENDING
+        return RemoteStatus.SUCCEEDED
 
     def fetch_result(self, handle: str) -> DriverResult:
         steps = self._steps(handle)
@@ -278,8 +293,11 @@ class DataprocManagedClient:
         state = self._job_state(handle)
         if state in {"PENDING", "SETUP_DONE"}:
             return RemoteStatus.PENDING
-        if state in {"RUNNING", "CANCEL_PENDING"}:
+        # ATTEMPT_FAILURE: Dataproc itself starts a restartable job again.
+        if state in {"RUNNING", "CANCEL_PENDING", "CANCEL_STARTED", "ATTEMPT_FAILURE"}:
             return RemoteStatus.RUNNING
+        if state in {"", "STATE_UNSPECIFIED"}:
+            raise RuntimeError("Dataproc returned no job state")
         if state == "DONE":
             return RemoteStatus.SUCCEEDED
         if state == "CANCELLED":
@@ -340,10 +358,11 @@ class AzureSynapseManagedClient:
         request_id_field = target_ref.get("request_id_field", "").strip()
         if request_id and request_id_field:
             _set_request_id(payload, request_id_field, request_id)
-        response = self._retry(lambda: self._client.create_spark_batch_job(spark_pool, payload))
+        response = self._retry(
+            lambda: submit_once(lambda: self._client.create_spark_batch_job(spark_pool, payload)))
         job_id = getattr(response, "id", None)
         if job_id is None:
-            raise RuntimeError("Azure Synapse returned no batch identifier")
+            raise SubmissionUnknown("Azure Synapse returned no batch identifier")
         return json.dumps(
             {"spark_pool": spark_pool, "batch_id": str(job_id)},
             separators=(",", ":"),

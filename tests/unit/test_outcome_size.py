@@ -226,3 +226,33 @@ def test_the_alert_says_which_signals_are_missing_and_asks_for_a_bundle_only_whe
     assert "Start the jobs that wait for them with Run now" in alert.message
     assert ("submit the bundle" in alert.message) is governed_run
     assert ("start by themselves, without what was not sent" in alert.message) is governed_run
+
+
+@pytest.mark.parametrize("status", (OutcomeStatus.SUCCESS, OutcomeStatus.FAILED))
+@pytest.mark.parametrize("what", ("state", "pointer", "signals", "all"))
+def test_the_last_form_is_small_whatever_the_run_had(status, what) -> None:
+    """Nothing in it has a size that somebody else decides."""
+    state = {"rows_must_not_be_resent": status is OutcomeStatus.SUCCESS, "data": "committed"}
+    pointer = {"schema_version": "1.0.0", "transport": "URI", "evidence_uri": "s3://g/1.json"}
+    signals = []
+    if what in ("state", "all"):
+        state.update({"key-{}".format(number): "x" * 100 for number in range(20_000)})
+    if what in ("pointer", "all"):
+        pointer["context"] = {"dataset_id": "d" * 1_200_000}
+    if what in ("signals", "all"):
+        signals = [""] * 1_100_000
+    run = ended(status, outputs={"param.day": "2027-01-02"}, downstream_signals=signals)
+    run = replace(run, envelope=replace(run.envelope, extra_attributes=attributes_json(
+        {EVIDENCE_KEY: pointer, RUN_STATE_KEY: state})))
+
+    arrived, attributes = sent(run)
+
+    assert len(CODEC.encode(list(shorter(run))[-1])) < 200_000
+    assert attributes[RUN_STATE_KEY]["rows_must_not_be_resent"] is (status is OutcomeStatus.SUCCESS)
+    lost = what != "state"
+    assert arrived.status is (OutcomeStatus.COMMITTED_PENDING if lost and status is OutcomeStatus.SUCCESS else status)
+    if what in ("pointer", "all"):
+        assert EVIDENCE_KEY not in attributes
+        assert "where the evidence lies has 1200" in attributes[RUN_STATE_KEY]["evidence_error"]
+    else:
+        assert attributes[EVIDENCE_KEY] == pointer

@@ -275,9 +275,27 @@ class PostgresSchedulerStateStore:
             )
             return True
 
+    def _not_before_its_earlier_attempts(self, outcome: Outcome, observed_at: datetime) -> datetime:
+        """A retry comes after the attempt it retries, whatever the clock of
+        the host it ran on says: an outcome that looks older than what is
+        recorded is passed over, and a retry that succeeded in a minute, on a
+        host two minutes behind, left its run failed."""
+        if not outcome.attempt_number:
+            return observed_at
+        row = self._connection.execute(
+            """
+            SELECT updated_at FROM scheduler_run_attempts
+            WHERE project_id = %s AND schedule_instance_id = %s AND attempt_number < %s
+            ORDER BY attempt_number DESC LIMIT 1
+            """,
+            (outcome.envelope.project_id, outcome.schedule_instance_id, outcome.attempt_number),
+        ).fetchone()
+        return observed_at if row is None else max(observed_at, datetime.fromisoformat(row["updated_at"]))
+
     def _record_outcome(self, outcome: Outcome, evidence: Optional[Mapping[str, Any]]) -> bool:
         project_id = outcome.envelope.project_id
-        observed_at = (outcome.ended_at or outcome.started_at or outcome.envelope.timestamp)
+        observed_at = self._not_before_its_earlier_attempts(
+            outcome, outcome.ended_at or outcome.started_at or outcome.envelope.timestamp)
         normalized = observed_at.astimezone(timezone.utc).isoformat()
         inserted = self._connection.execute(
             """

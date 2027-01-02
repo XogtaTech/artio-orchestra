@@ -24,6 +24,7 @@ from uuid import NAMESPACE_URL, uuid5
 from artio_orchestra_core import Outcome, OutcomeStatus
 from artio_orchestra_core.outcome_attributes import EVIDENCE_KEY as EVIDENCE_KEY
 from artio_orchestra_core.outcome_attributes import RUN_STATE_KEY as RUN_STATE_KEY
+from artio_orchestra_core.outcome_attributes import RUN_STATE_FLAGS, RUN_STATE_TEXTS, storable
 
 #: What makes a dispatch, or the job it is made from, governed.
 GOVERNANCE_KEY = "artio_orchestra_governance"
@@ -53,11 +54,6 @@ MAXIMUM_INLINE_BUNDLE_BYTES = 512 * 1024
 
 _MAXIMUM_TEXT = 4096
 _MAXIMUM_DQ = 200
-_RUN_STATE_TEXT = (
-    "native_run_id", "contract", "run_dir", "state_path", "data", "checkpoint",
-    "checkpoint_error", "evidence", "evidence_error", "archive_error", "guidance",
-    "updated_at", "state_unavailable",
-)
 
 
 class BundleDoesNotBelongToRun(ValueError):
@@ -85,13 +81,11 @@ def run_state(outcome: Outcome) -> Optional[Dict[str, Any]]:
     if not isinstance(state, dict):
         return None
     out: Dict[str, Any] = {}
-    for name in _RUN_STATE_TEXT:
+    for name in RUN_STATE_TEXTS:
         value = state.get(name)
         if isinstance(value, str) and value:
-            out[name] = value[:_MAXIMUM_TEXT]
-    if isinstance(state.get("rows_must_not_be_resent"), bool):
-        out["rows_must_not_be_resent"] = state["rows_must_not_be_resent"]
-    for name in ("bundle_received", "repeatable"):
+            out[name] = storable(value)[:_MAXIMUM_TEXT]
+    for name in RUN_STATE_FLAGS:
         if isinstance(state.get(name), bool):
             out[name] = state[name]
     pending = state.get("pending")
@@ -106,7 +100,8 @@ def may_have_committed(outcome: Outcome) -> bool:
     Nothing runs it, or anything that compensates for it, by itself.
 
     A governed run whose Agent does not say counts as one: an Agent before
-    v1.7.0 leaves the field out of failures it cannot answer for. One of a job
+    v1.7.0 leaves the field out of some failures it cannot answer for. In
+    others it says that the rows may be sent again, and is believed. One of a job
     that is declared repeatable does not: it does no harm twice."""
     if outcome.status is not OutcomeStatus.FAILED:
         return False

@@ -68,8 +68,13 @@ list is non-empty. The agent image must include the AWS SDK extra
 (`pip install 'artio-orchestra[aws]'`); Databricks, Dataproc, and Azure Synapse require
 provider-specific session wiring in the image entrypoint and are deliberately
 not enabled through values alone. Invocation results persist next to the
-execution journal on the state PVC, so an agent restart between submit and
-finalize still delivers the terminal outcome.
+execution journal in PostgreSQL, so an agent restart between submit and
+finalize still delivers the terminal outcome. A Lambda function has 90 seconds to
+answer: a longer one is not invoked again, and its run ends as `FAILED`, saying that
+its end is not known.
+
+A Glue job with `MaxRetries` is started again by Glue itself, as a run that the Agent
+does not know: set it to 0, and let Orchestra retry.
 
 `agent.logs.enabled` streams per-run stdout/stderr to files under
 `agent.logs.path` (default `/var/lib/artio-orchestra/logs`) on the existing state claim,

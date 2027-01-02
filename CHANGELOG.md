@@ -1,6 +1,96 @@
 # Changelog
 
-## v1.8.1
+## Unreleased
+
+### Before you upgrade
+
+- Upgrade the Master and the Agents in any order. No table changes.
+- **Jobs that leave a process behind on purpose** (a service started with `nohup`): the run
+  now ends when that process does. Start such a service outside the job's process group
+  (`setsid`), or give the job a `timeout_seconds`.
+- **Azure Functions that answer `202 Accepted`:** their runs were `SUCCESS` and are `FAILED`
+  now. Have the function answer when its work is done.
+
+### Security
+
+Nothing in this version cures a weakness.
+
+### Fixed: runs that were reported otherwise than they ended, or never ended
+
+- **The run of a job that printed a NUL to its error output never ended.** PostgreSQL does
+  not store one. The Master gave the outcome up after five attempts, and the run stayed
+  `RUNNING` and kept its job's slot. A NUL is written as `\x00` now, by the Agent, and by
+  the Master for Agents that are not upgraded yet. For a run that is open because of it,
+  upgrade the Master and replay its dead letter.
+- **A full disk under the log directory made jobs fail.** The Agent stopped reading the
+  job's output, so the job's next line failed, and what it said of its rows was lost. It
+  now reads on without the log file, and warns.
+- **A job whose first process had started a loader in the background and ended was a
+  success while the loader ran,** if that wrote its output elsewhere
+  (`loader > its.log 2>&1 &`). The run is over when all of the job's processes are. The
+  time limit and a cancellation end them all, as before.
+- **A retry on a host whose clock is behind was passed over** when it ended, by that clock,
+  before the attempt it retried: a run whose retry succeeded stayed `FAILED`, and what
+  depends on it did not start.
+- An outcome that is too large for one message of Kafka always arrives. The last, short
+  form still had parts without a limit of their own: what a job's run state held beside the
+  fields that are used, a very long address of the evidence, and a very large number of
+  empty signals.
+- An Agent knows a job that an earlier process of it left running by when its first process
+  started. That is taken as the job starts; it was taken later when the database did not
+  answer, and could be missing. On macOS it does not depend on the language and time zone
+  of the Agent any more. Where it is missing, the job is waited for: it was taken for gone,
+  and could be started beside itself.
+
+### Fixed: managed jobs that were started twice, or judged too early
+
+- **Lambda, Azure Functions, Synapse and Cloud Functions are asked once.** After an error
+  500, or no answer, the Agent sent the same job to the first three up to four times, and
+  stopped at an error of the fourth. These services run a job again each time, and it may
+  have loaded its rows before the error. The AWS library
+  repeated by itself, too: a Lambda function that took more than a minute was invoked again
+  while it ran. Such a run is `FAILED` now and says that its end is not known. A governed
+  one waits for a person. A request that the service turned away because there were too many
+  is sent again.
+- Glue and EMR: before a job is submitted again after an error, the Agent looks whether the
+  first submission was taken. On an EMR cluster it looked at the last 50 steps only.
+- A job that the service refuses to start, because it does not exist there or the Agent may
+  not start it, ends its run as `FAILED`. It stopped the Agent, five times over, and its run
+  stayed open.
+- EMR: a run is over when all its steps are. It was `FAILED` at the first step that failed,
+  while the cluster went on with the next.
+- Dataproc: a job that Dataproc starts again by itself (`ATTEMPT_FAILURE`), or that is being
+  cancelled, is not over.
+- Azure Functions: `202 Accepted` is no success: the work was taken on, and how it ends is
+  not known.
+
+### Changed
+
+- A run that failed after its vault token or its cloud credentials had expired says so in its
+  error.
+- The security scan is the current one (`71edf3c9`): it also looks up everything that a
+  Maven module depends on.
+
+### Documentation
+
+- What is said of Agents before v1.7.0 was too little. They start a local job again also
+  when the database is restarted under them, and can say that rows may be sent again when
+  they may not (docs/governance-handoff.md; the upgrade steps of v1.7.0 below).
+- docs/architecture.md is brought up to date. It names five open points.
+- Each version here has its date.
+
+### Known
+
+- A vault token is not renewed while a job runs. It lasts an hour at most, counted from the
+  dispatch, also while a job waits for its file: reveal within the hour, or split the work.
+- A Lambda function has 90 seconds.
+- A Glue job with `MaxRetries` is started again by Glue itself, which Orchestra does not see:
+  set it to 0.
+- A dispatch that fails five times because of the Agent's host, such as a full disk, goes to
+  the dead letters, and its run stays open until it is replayed.
+- Jobs of different runs are compared by the clocks of their hosts: keep those in step.
+
+## v1.8.1 — 2027-01-02
 
 Nothing to do at the upgrade: no table changes, and the one new setting is optional.
 
@@ -12,7 +102,7 @@ the one in its address now (`?project=<id>`), or else the one that
 without it). With neither it asks. The address follows the project you apply, so a reload
 or a link opens the same one. It names a project and gives no access to it.
 
-## v1.8.0
+## v1.8.0 — 2026-12-28
 
 **A file releases one run, and an Agent waits for its database.** What an operator does:
 
@@ -119,7 +209,7 @@ releases one run and its retry.
 - A bundle delivered later that was too large together with its run's output was tried every
   15 seconds without end. It goes out with the output cut.
 
-## v1.7.1
+## v1.7.1 — 2026-12-27
 
 ### Fixed: files that were never loaded, without a word
 
@@ -148,7 +238,7 @@ one. Upgrade the Agents; the Master is unchanged, and the order does not matter.
 - A control file that is refused still holds up those after it: each dispatch ends
   `SKIPPED` and names it. Correct it, or move it away.
 
-## v1.7.0
+## v1.7.0 — 2026-12-27
 
 **A governed run that may have loaded rows is not run again by itself any more. A
 person decides.** Until now several kinds of failure, and every stop of an Agent
@@ -183,11 +273,14 @@ load them twice.
   person").
 
 **Upgrade the Master first, then every replica of every Agent.** A Master of this
-version protects governed runs of earlier Agents too, and adds columns to the Agents'
-journal that an Agent's role may not be allowed to add. Between the two steps a
+version takes a failed governed run of an earlier Agent that does not say whether its rows
+may be sent again as one that must not be; where such an Agent says that they may, it is
+believed, and it could be wrong (docs/governance-handoff.md). The Master also adds columns
+to the Agents' journal that an Agent's role may not be allowed to add. Between the two steps a
 governed run that fails, and whose Agent does not say whether its rows may be sent
-again, is alerted on instead of retried. Stop the earlier Agents when no local job
-runs: they still leave theirs to be run a second time. Replace all replicas of an
+again, is alerted on instead of retried. Begin when no local job runs, before you touch
+the Master or its database: an earlier Agent leaves its jobs to be run a second time when
+it stops, and also when the database is restarted under it. Replace all replicas of an
 Agent together: an earlier one does not say what it has in hand.
 
 **File watches without a control file:** move files that have been loaded out of the
@@ -327,7 +420,7 @@ publishes it from there and does not run the job.
 - A job's processes are those of its process group. One that a job moves out of the
   group (`setsid`) is not seen, and is not ended with it.
 
-## v1.6.7
+## v1.6.7 — 2026-12-24
 
 ### Fixed: a failed run was retried without end
 
@@ -560,7 +653,7 @@ safe.
 - The Google Cloud Functions client can keep its results in the journal
   database too. It kept them only in memory, so a restart lost them.
 
-## v1.6.6
+## v1.6.6 — 2026-12-23
 
 ### Security: an accepted bundle's signature is kept, exported and verifiable offline
 
@@ -634,7 +727,7 @@ processes then refuse to start against the database. Let a running
 table while it links the existing records as they stand. The service account
 of an `s3://` archive needs `s3:ListBucket` for `audit-log verify`.
 
-## v1.6.5
+## v1.6.5 — 2026-12-22
 
 ### Security: a sandbox where bubblewrap cannot apply `--disable-userns` is used once a nested user namespace is proven harmless (pentest round 5, R5-1)
 
@@ -675,7 +768,7 @@ Agent never claimed isolation it did not have.
   cover the decision everywhere. CI runs the first as the runner's non-root
   user and again as root under `sudo`, required in both, with no skips.
 
-## v1.6.4
+## v1.6.4 — 2026-12-22
 
 ### Security: a LOCAL_POD job's sandbox drops every capability; an Agent running as root never claims isolation (pentest round 4, R4-1)
 
@@ -714,7 +807,7 @@ capabilities.
   user is not root, and runs the root tests under `sudo`
   (`ARTIO_ORCHESTRA_TEST_REQUIRE_ROOT_SANDBOX=1`).
 
-## v1.6.3
+## v1.6.3 — 2026-12-22
 
 ### Fixed: scheduled runs and retries receive their vault workload token; a refused token fails one run, not the Agent
 
@@ -751,7 +844,7 @@ Agent exited.
   refusal on the spot fallback fails only that run. On v1.6.2, ten of the
   eleven fail; the manual-run test passes, as the demo showed.
 
-## v1.6.2
+## v1.6.2 — 2026-12-21
 
 ### Security: an unisolated LOCAL_POD job cannot read the Agent's process
 
@@ -795,7 +888,7 @@ does not restrict ptrace.
   requires `ci-required` and the six `security-scan` checks of
   `security.yml`; the comments now say so and name them.
 
-## v1.6.1
+## v1.6.1 — 2026-12-21
 
 ### Fixed: the release publishes every chart when GHCR is slow to serve a manifest
 
@@ -816,7 +909,7 @@ does not restrict ptrace.
   check that only https is used outside the test's loopback registry.
 - v1.6.1 is v1.6.0 with that fix: use v1.6.1's images and charts.
 
-## v1.6.0
+## v1.6.0 — 2026-12-21
 
 ### Security: a LOCAL_POD job cannot read another run's credentials or the Agent's secrets
 
@@ -1001,7 +1094,7 @@ Pentest 2026-12-21, findings E-9, E-10 and E-11.
 - `ci/check.sh` needs network access (PyPI for ruff, npm for the UI, the
   Apache Airflow chart repository for `helm dependency build`).
 
-## v1.5.0
+## v1.5.0 — 2026-12-21
 
 ### Changed: base images at their current builds
 
@@ -1381,7 +1474,7 @@ governance history on every export. `EvidenceSegmentExporter` replaces
 - `/metrics` gains per-project last successful export, backlog, failures and
   restore-verification result. See docs/retention.md.
 
-## v1.4.0
+## v1.4.0 — 2026-12-19
 
 ### Removed: compatibility with earlier Artio releases
 
@@ -1418,7 +1511,7 @@ earlier releases is gone:
   SP3 are not supported (Impala 4.0, Spark 3.4 or older); the path is an
   upgrade to 7.3.1 SP3.
 
-## v1.3.0
+## v1.3.0 — 2026-12-19
 
 ### Added
 
@@ -1450,7 +1543,7 @@ earlier releases is gone:
   CREATE on the schema even when the table exists, so an Agent on a
   least-privilege role previously failed at start.
 
-## v1.2.2
+## v1.2.2 — 2026-12-18
 
 ### Added
 
@@ -1466,7 +1559,7 @@ earlier releases is gone:
   development, pytest 9.2.0, for published advisories.
 - Console toolchain: vite 6.4.6, vitest 4.1.12.
 
-## v1.2.1
+## v1.2.1 — 2026-12-16
 
 ### Fixed
 
@@ -1484,7 +1577,7 @@ earlier releases is gone:
   `appVersion` is the latest release, `1.2.1`. `image.tag` still overrides it,
   and the on-prem overlay no longer pins `0.1.0`.
 
-## v1.2.0
+## v1.2.0 — 2026-12-13
 
 ### Upgrade notes
 
